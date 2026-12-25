@@ -18,5 +18,12 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3.mtp-v2" />
     <PackageReference Include="AwAUI.Headless" />
+    <PackageReference Include="AwAUI.Svg" />
+    <PackageReference Include="AwAUI.Arc.StreamMark" />
+    <PackageReference Include="AwAUI.Arc.StreamMark.Mermaid" />
+    <PackageReference Include="AwAUI.Arc.StreamMark.RaTeX" />
+    <PackageReference Include="RaTeX" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="sqlite-vec" />
   </ItemGroup>
 </Project>

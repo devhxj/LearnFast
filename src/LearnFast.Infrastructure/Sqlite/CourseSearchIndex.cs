@@ -1,0 +1,440 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using LearnFast.Core.Chunking;
+using Microsoft.Data.Sqlite;
+
+namespace LearnFast.Infrastructure.Sqlite;
+
+/// <summary>写入检索索引的单条资料片段。</summary>
+public sealed record IndexChunkRecord(
+    string ChunkId,
+    string SourceId,
+    string PageOrSegment,
+    string LocatorJson,
+    string HeadingPath,
+    string Text,
+    float[]? Embedding = null);
+
+/// <summary>检索命中的片段与得分。</summary>
+public sealed record SearchHit(
+    string ChunkId,
+    string SourceId,
+    string PageOrSegment,
+    string LocatorJson,
+    string HeadingPath,
+    string Text,
+    double Score);
+
+/// <summary>
+/// 每门课独立的 <c>index.sqlite</c> 混合检索引擎（V9）。
+/// </summary>
+/// <remarks>
+/// 优先使用 SQLite <c>FTS5</c>；若运行环境未启用 FTS5，则自动切换至纯托管分词写入的 <c>inverted_postings</c> 表。
+/// 向量列使用 <c>sqlite-vec</c>；嵌入不可用时自动降级为纯词法检索。
+/// 重建索引始终在单个事务内提交，异常或取消时整事务回滚以保留旧索引。
+/// </remarks>
+public sealed class CourseSearchIndex : IDisposable
+{
+    private readonly SqliteConnection _connection;
+    private readonly bool _hasFts5;
+    private readonly bool _hasSqliteVec;
+    private readonly int _embeddingDim;
+
+    private CourseSearchIndex(SqliteConnection connection, bool hasFts5, bool hasSqliteVec, int embeddingDim)
+    {
+        _connection = connection;
+        _hasFts5 = hasFts5;
+        _hasSqliteVec = hasSqliteVec;
+        _embeddingDim = embeddingDim;
+    }
+
+    public bool HasFts5 => _hasFts5;
+    public bool HasSqliteVec => _hasSqliteVec;
+
+    public static CourseSearchIndex Open(string dbPath, int embeddingDim = 0)
+    {
+        var dir = Path.GetDirectoryName(dbPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
+        }.ToString());
+
+        conn.Open();
+        using (var pragma = conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+            pragma.ExecuteNonQuery();
+        }
+
+        var hasFts5 = ProbeFts5(conn);
+        var hasVec = embeddingDim > 0 && TryLoadSqliteVec(conn);
+
+        var index = new CourseSearchIndex(conn, hasFts5, hasVec, embeddingDim);
+        index.EnsureSchema();
+        return index;
+    }
+
+    public void RebuildAtomically(
+        IReadOnlyList<IndexChunkRecord> chunks,
+        string chunkerVersion,
+        string sourcesFingerprint,
+        string embeddingModel = "none",
+        bool simulateFailureBeforeCommit = false)
+    {
+        using var tx = _connection.BeginTransaction();
+        try
+        {
+            Exec("DELETE FROM chunks;", tx);
+            Exec("DELETE FROM inverted_postings;", tx);
+            if (_hasFts5)
+            {
+                Exec("DELETE FROM chunks_fts;", tx);
+            }
+
+            if (_hasSqliteVec)
+            {
+                Exec("DELETE FROM chunk_vectors;", tx);
+            }
+
+            using var insertChunk = _connection.CreateCommand();
+            insertChunk.Transaction = tx;
+            insertChunk.CommandText = """
+                INSERT INTO chunks (chunk_id, source_id, page_or_segment, locator_json, heading_path, normalized_text, token_count)
+                VALUES ($id, $src, $page, $loc, $head, $txt, $cnt);
+                """;
+            var pId = insertChunk.Parameters.Add("$id", SqliteType.Text);
+            var pSrc = insertChunk.Parameters.Add("$src", SqliteType.Text);
+            var pPage = insertChunk.Parameters.Add("$page", SqliteType.Text);
+            var pLoc = insertChunk.Parameters.Add("$loc", SqliteType.Text);
+            var pHead = insertChunk.Parameters.Add("$head", SqliteType.Text);
+            var pTxt = insertChunk.Parameters.Add("$txt", SqliteType.Text);
+            var pCnt = insertChunk.Parameters.Add("$cnt", SqliteType.Integer);
+
+            using var insertPosting = _connection.CreateCommand();
+            insertPosting.Transaction = tx;
+            insertPosting.CommandText = "INSERT INTO inverted_postings (term, chunk_id, tf) VALUES ($term, $cid, $tf);";
+            var tTerm = insertPosting.Parameters.Add("$term", SqliteType.Text);
+            var tCid = insertPosting.Parameters.Add("$cid", SqliteType.Text);
+            var tTf = insertPosting.Parameters.Add("$tf", SqliteType.Integer);
+
+            SqliteCommand? insertFts = null;
+            SqliteParameter? fId = null;
+            SqliteParameter? fBody = null;
+            if (_hasFts5)
+            {
+                insertFts = _connection.CreateCommand();
+                insertFts.Transaction = tx;
+                insertFts.CommandText = "INSERT INTO chunks_fts (chunk_id, tokenized_text) VALUES ($id, $body);";
+                fId = insertFts.Parameters.Add("$id", SqliteType.Text);
+                fBody = insertFts.Parameters.Add("$body", SqliteType.Text);
+            }
+
+            SqliteCommand? insertVec = null;
+            SqliteParameter? vId = null;
+            SqliteParameter? vBlob = null;
+            if (_hasSqliteVec)
+            {
+                insertVec = _connection.CreateCommand();
+                insertVec.Transaction = tx;
+                insertVec.CommandText = "INSERT INTO chunk_vectors (chunk_id, embedding) VALUES ($id, $emb);";
+                vId = insertVec.Parameters.Add("$id", SqliteType.Text);
+                vBlob = insertVec.Parameters.Add("$emb", SqliteType.Blob);
+            }
+
+            foreach (var chunk in chunks)
+            {
+                var tokens = LexicalTokenizer.Tokenize(chunk.Text);
+
+                pId.Value = chunk.ChunkId;
+                pSrc.Value = chunk.SourceId;
+                pPage.Value = chunk.PageOrSegment;
+                pLoc.Value = chunk.LocatorJson;
+                pHead.Value = chunk.HeadingPath;
+                pTxt.Value = chunk.Text;
+                pCnt.Value = tokens.Count;
+                insertChunk.ExecuteNonQuery();
+
+                if (tokens.Count > 0)
+                {
+                    if (_hasFts5 && insertFts is not null && fId is not null && fBody is not null)
+                    {
+                        fId.Value = chunk.ChunkId;
+                        fBody.Value = string.Join(' ', tokens);
+                        insertFts.ExecuteNonQuery();
+                    }
+
+                    foreach (var grp in tokens.GroupBy(t => t, StringComparer.Ordinal))
+                    {
+                        tTerm.Value = grp.Key;
+                        tCid.Value = chunk.ChunkId;
+                        tTf.Value = grp.Count();
+                        insertPosting.ExecuteNonQuery();
+                    }
+                }
+
+                if (_hasSqliteVec && chunk.Embedding is { Length: > 0 } emb && emb.Length == _embeddingDim
+                    && insertVec is not null && vId is not null && vBlob is not null)
+                {
+                    vId.Value = chunk.ChunkId;
+                    vBlob.Value = MemoryMarshal.AsBytes(emb.AsSpan()).ToArray();
+                    insertVec.ExecuteNonQuery();
+                }
+            }
+
+            insertFts?.Dispose();
+            insertVec?.Dispose();
+
+            UpsertMeta("chunker_version", chunkerVersion, tx);
+            UpsertMeta("sources_fingerprint", sourcesFingerprint, tx);
+            UpsertMeta("embedding_model", embeddingModel, tx);
+            UpsertMeta("embedding_dim", _embeddingDim.ToString(System.Globalization.CultureInfo.InvariantCulture), tx);
+            UpsertMeta("built_at_utc", DateTimeOffset.UtcNow.ToString("O"), tx);
+
+            if (simulateFailureBeforeCommit)
+            {
+                throw new InvalidOperationException("模拟事务提交前故障，验证旧索引回滚。");
+            }
+
+            tx.Commit();
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
+    public IReadOnlyList<SearchHit> Search(string query, float[]? queryEmbedding = null, int topK = 8, int candidates = 30)
+    {
+        var queryTokens = LexicalTokenizer.Tokenize(query);
+        var lexicalRank = SearchLexical(queryTokens, candidates);
+
+        var rankedLists = new List<IReadOnlyList<string>> { lexicalRank };
+        if (_hasSqliteVec && queryEmbedding is { Length: > 0 } qEmb && qEmb.Length == _embeddingDim)
+        {
+            var vecRank = SearchVector(qEmb, candidates);
+            if (vecRank.Count > 0)
+            {
+                rankedLists.Add(vecRank);
+            }
+        }
+
+        var fused = LexicalTokenizer.ReciprocalRankFusion(rankedLists, topN: topK);
+        if (fused.Count == 0)
+        {
+            return [];
+        }
+
+        var hits = new List<SearchHit>(fused.Count);
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = "SELECT source_id, page_or_segment, locator_json, heading_path, normalized_text FROM chunks WHERE chunk_id = $id;";
+        var pId = cmd.Parameters.Add("$id", SqliteType.Text);
+
+        foreach (var (id, score) in fused)
+        {
+            pId.Value = id;
+            using var reader = cmd.ExecuteReader();
+            if (reader.Read())
+            {
+                hits.Add(new SearchHit(
+                    id,
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    reader.GetString(4),
+                    score));
+            }
+        }
+
+        return hits;
+    }
+
+    public int CountChunks()
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM chunks;";
+        return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public void Dispose() => _connection.Dispose();
+
+    private IReadOnlyList<string> SearchLexical(IReadOnlyList<string> queryTokens, int limit)
+    {
+        if (queryTokens.Count == 0)
+        {
+            return [];
+        }
+
+        var distinct = queryTokens.Distinct(StringComparer.Ordinal).Take(16).ToList();
+        using var cmd = _connection.CreateCommand();
+        var paramNames = new List<string>(distinct.Count);
+        for (var i = 0; i < distinct.Count; i++)
+        {
+            var pname = $"$t{i}";
+            paramNames.Add(pname);
+            cmd.Parameters.AddWithValue(pname, distinct[i]);
+        }
+
+        cmd.Parameters.AddWithValue("$lim", limit);
+        cmd.CommandText = $"""
+            SELECT chunk_id, SUM(tf) AS score
+            FROM inverted_postings
+            WHERE term IN ({string.Join(',', paramNames)})
+            GROUP BY chunk_id
+            ORDER BY score DESC, chunk_id ASC
+            LIMIT $lim;
+            """;
+
+        var ids = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            ids.Add(reader.GetString(0));
+        }
+
+        return ids;
+    }
+
+    private IReadOnlyList<string> SearchVector(float[] queryEmbedding, int limit)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT chunk_id
+            FROM chunk_vectors
+            WHERE embedding MATCH $q AND k = $k
+            ORDER BY distance ASC;
+            """;
+        cmd.Parameters.Add("$q", SqliteType.Blob).Value = MemoryMarshal.AsBytes(queryEmbedding.AsSpan()).ToArray();
+        cmd.Parameters.AddWithValue("$k", limit);
+
+        var ids = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            ids.Add(reader.GetString(0));
+        }
+
+        return ids;
+    }
+
+    private void EnsureSchema()
+    {
+        Exec("""
+            CREATE TABLE IF NOT EXISTS index_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS chunks (
+                chunk_id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                page_or_segment TEXT NOT NULL,
+                locator_json TEXT NOT NULL,
+                heading_path TEXT NOT NULL,
+                normalized_text TEXT NOT NULL,
+                token_count INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS inverted_postings (
+                term TEXT NOT NULL,
+                chunk_id TEXT NOT NULL,
+                tf INTEGER NOT NULL,
+                PRIMARY KEY (term, chunk_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_postings_term ON inverted_postings(term);
+            """);
+
+        if (_hasFts5)
+        {
+            Exec("CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(chunk_id UNINDEXED, tokenized_text);");
+        }
+
+        if (_hasSqliteVec)
+        {
+            Exec($"CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vectors USING vec0(chunk_id TEXT PRIMARY KEY, embedding float[{_embeddingDim}]);");
+        }
+    }
+
+    private void UpsertMeta(string key, string value, SqliteTransaction tx)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO index_meta (key, value) VALUES ($k, $v)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+            """;
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.Parameters.AddWithValue("$v", value);
+        cmd.ExecuteNonQuery();
+    }
+
+    private void Exec(string sql, SqliteTransaction? tx = null)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static bool ProbeFts5(SqliteConnection conn)
+    {
+        try
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CREATE VIRTUAL TABLE temp._fts5_probe USING fts5(x); DROP TABLE temp._fts5_probe;";
+            cmd.ExecuteNonQuery();
+            return true;
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryLoadSqliteVec(SqliteConnection conn)
+    {
+        try
+        {
+            conn.EnableExtensions(true);
+            var candidateNames = new[] { "vec0", "sqlite_vec", "vec0.dll" };
+            var baseDir = AppContext.BaseDirectory;
+            foreach (var file in Directory.EnumerateFiles(baseDir, "*vec0*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    conn.LoadExtension(file);
+                    return true;
+                }
+                catch
+                {
+                    // 继续尝试下一个架构匹配文件。
+                }
+            }
+
+            foreach (var name in candidateNames)
+            {
+                try
+                {
+                    conn.LoadExtension(name);
+                    return true;
+                }
+                catch
+                {
+                    // 忽略加载失败，自动降级为纯词法检索。
+                }
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

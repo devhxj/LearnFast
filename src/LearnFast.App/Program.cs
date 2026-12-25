@@ -18,8 +18,7 @@ public static class Program
 
         if (HasFlag(args, "--ingest-worker"))
         {
-            Console.Error.WriteLine("[ingest-worker] M0 Batch A 骨架占位：读取与 OCR 子进程协议将在 Batch C（V6–V8）接入。");
-            return 0;
+            return LearnFast.Infrastructure.Ingest.IngestWorkerHost.Run(Console.In, Console.Out);
         }
 
         var softwareMode = HasFlag(args, "--software");
