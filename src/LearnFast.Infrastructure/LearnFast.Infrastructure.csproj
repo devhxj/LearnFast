@@ -17,6 +17,7 @@
     <PackageReference Include="sqlite-vec" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" />
     <PackageReference Include="Microsoft.ML.Tokenizers" />
+    <PackageReference Include="LibGit2Sharp" />
     <PackageReference Include="bblanchon.PDFium.Win32" />
     <PackageReference Include="Sdcb.SimdCodecs" />
     <PackageReference Include="Sdcb.SimdPaddleOCR" />
