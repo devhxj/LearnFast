@@ -1,0 +1,432 @@
+# 04 模块边界与运行机制
+
+[文档导航](README.md) · [数据与工程约定](05-data-contracts-and-engineering-standards.md)
+
+## 工程结构与依赖
+
+工程分层与 novelist 相同，五个产品工程加两个测试工程。
+
+```
+LearnFast.slnx
+src/
+  LearnFast.Contracts/        跨层的请求、结果、事件载荷和领域常量
+  LearnFast.Core/             服务接口与纯领域逻辑：判分、FSRS、表达式等价、课程校验器、SVG 子集校验、切片器
+  LearnFast.Infrastructure/   文件、SQLite、Git、模型客户端、读取、OCR、检索、后台任务、做熟运行的编排
+  LearnFast.Agent/            MAF Harness 工厂、工具注册表、各角色的运行器、工作流定义
+  LearnFast.App/              组合根、窗口、平台对话框、界面状态、.awaui 组件、事件分发
+tests/
+  LearnFast.Tests/            领域与契约的单元测试
+  LearnFast.IntegrationTests/ 文件、SQLite、Git、检查点、模拟模型驱动的全流程、AwAUI.Headless 界面测试
+```
+
+| 工程 | 引用 | 不引用 |
+|---|---|---|
+| Contracts | 无 | 全部 |
+| Core | Contracts | 其余全部，包括 AwAUI 和 MAF |
+| Agent | Contracts、Core，以及 `Microsoft.Agents.AI`、`.Workflows`、`.Harness` 三个包 | Infrastructure、App |
+| Infrastructure | Contracts、Core | Agent、App。需要代理时通过 Core 里的接口 |
+| App | 其余四个 | — |
+
+- 界面直接调用强类型服务，并订阅进程内事件总线。
+- 不创建也不运行 PowerShell 脚本文件。自动化用单文件 C#，从仓库根目录以 `dotnet run --file scripts/Name.cs -- <参数>` 运行。
+- .NET 命令一律从仓库根目录执行。
+
+## 从启动入口看代码
+
+`Program.cs` 初始化日志并区分自检与桌面启动。`AwAuiDesktopApplication` 读取窗口设置，选择平台与渲染方式，创建 `DesktopAppRuntime`。新增服务时在 `DesktopAppRuntime` 这个组合根里核对依赖、后台任务的启动顺序和释放顺序。`CoordinatedAppInitializationService` 在切换数据目录前先停掉后台服务，初始化完成后再启动。入口文件名沿用 novelist，便于两边对照。
+
+## 文本模型与请求地址
+
+这一层直接沿用 novelist 的实现。两个项目是同一作者，novelist 以 MITNC-1.0 授权。
+
+| 沿用的部分 | novelist 中的位置 | LearnFast 中的调整 |
+|---|---|---|
+| 请求地址构造 | `LlmEndpoint` | 不变 |
+| 五种协议的非流式与流式客户端 | `StandardChatCompletionClient.*`、`NativeStream` | 不变 |
+| 请求体直接写 UTF-8 字节 | `AotJson` | 增加视觉、生图、语音接口的编码 |
+| 模型配置的加密保存 | `FileSystemLlmConfigurationService` | 增加增强模型的配置 |
+| 模型配置摘要 | `ModelVersion` | 摘要字段加入做熟用到的能力开关 |
+| 工具调用检测 | `StandardChatCompletionClient.Probe` | 不变 |
+| 模型选择 | `ModelSelection` | 做熟和导师可以各自选模型 |
+
+- 协议由用户选择，域名不参与判断。只填主机和端口时，各协议自动补默认前缀。
+- 每次请求之前和之后核对模型配置与凭据，发生变化就停止发送。
+- 同一供应商键的请求起点错开至少 2 秒。
+- 密钥只以密文落盘。密钥摘要只在运行中的任务内比较，不写入进度、日志或事件。
+- 新添加的模型默认只能对话。做熟需要工具调用，用户在设置里检测或手动开启。
+
+## 模型能力协商
+
+`CapabilityProfile`（Core）汇总当前可用的能力。做熟运行启动时读取一次，运行中发生变化则暂停并提示。
+
+| 能力 | 来源 | 决定什么 |
+|---|---|---|
+| 工具调用 | 模型配置，检测或手选 | 走工具模式还是单次提交模式 |
+| 结构化输出 | 模型配置 | 用 JSON Schema 约束还是解析 JSON 代码块 |
+| 上下文窗口 | 模型配置 | 证据包大小、资料切分粒度 |
+| 嵌入可用 | 向量检索配置 | 混合检索还是纯词法检索 |
+| 重排可用 | 检索重排配置 | 检索结果是否重排 |
+| 视觉理解可用 | 增强模型配置 | 照片里的公式、手写、图示是否自动转写 |
+| 生图可用 | 增强模型配置 | 水彩素材用矢量还是位图 |
+| 语音合成可用 | 语音合成配置 | 朗读是否可用，用本地还是在线 |
+| 语音识别可用 | 语音识别配置 | 口述输入是否可用，用本地还是在线 |
+
+每一项增强模型都是一张独立的供应商卡片：地址、密钥、模型、开关和同意说明。接口按 OpenAI 兼容协议设计：视觉走多模态消息，生图走 `images/generations`，语音识别走 `audio/transcriptions`，语音合成走 `audio/speech`。各供应商的差异放在预设数据里，不写进代码。各供应商对这些接口的兼容程度列入 [M0 清单](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证)。
+
+## 做熟流水线
+
+### 阶段
+
+```
+读取(本地) → 建索引(本地) → 规划(代理) → 用户确认大纲
+  → 写作(每个主题一个代理，并发) → 审题(每题一个独立代理) → 有分歧时裁判
+  → 装配(本地) → 定稿(写入课程包并建立快照)
+```
+
+| 阶段 | 执行者 | 输出 | 检查点粒度 |
+|---|---|---|---|
+| 读取 | 本地代码 | 已确认的资料页 | 每份资料 |
+| 建索引 | 本地代码 | 检索索引 | 每门课 |
+| 规划 | Harness 运行实例 | 主题地图和证据位置 | 每门课 |
+| 写作 | Harness 运行实例，每个主题一个 | 课、题、卡的草稿 | 每个主题 |
+| 审题与裁判 | Harness 运行实例，每题一个 | 独立解答。有分歧时附裁决 | 每道题 |
+| 装配 | 本地代码 | 去重排序后的课程内容 | 每门课 |
+| 定稿 | 本地代码 | `course.json` 和版本快照 | 每次发布 |
+
+### Harness 的用法
+
+沿用 novelist 的 `NovelistHarness`。每个运行实例是一个隔离的 `HarnessAgent`，有自己的历史、工具和预算。
+
+```csharp
+new HarnessAgent(client, new HarnessAgentOptions
+{
+    Name = name,
+    HarnessInstructions = instructions,
+    ChatOptions = options,
+    MaximumIterationsPerRequest = iterations,
+    DisableAgentSkillsProvider = true,
+    DisableWebSearch = true,
+    DisableToolAutoApproval = true,
+    DisableFileMemory = true,
+    DisableTodoProvider = true,
+    DisableAgentModeProvider = true,
+    DisableOpenTelemetry = true
+});
+```
+
+- 工具全部由宿主提供。文件写入和审批留在 LearnFast。
+- 做熟的四个角色都关闭 Harness 自带的技能发现、网页搜索、文件记忆、待办、计划模式和自动审批。原因有两条：资料之外的内容无法溯源，网页搜索还会把资料发出去；MAF 官方示例也说明默认配置在首轮有额外的提示词和工具 schema 开销。
+- 二期的增量改课是另一套配置：开启计划模式和待办，文件访问限定在课程包目录内，覆盖已有内容走审批协调器。
+
+### IChatClient 的适配
+
+沿用 `MafChatAgentRunner` 的做法：把宿主的流式客户端包成一个 `IChatClient`，MAF 的消息映射为供应商的历史，工具调用通过 `AIFunction` 的子类交回宿主执行。
+
+- 供应商发完整批工具调用、且每个调用都通过校验之后才分发。
+- 模型返回未授权的工具或重复的调用编号时直接报错。
+- 每轮工具结束后可以压缩历史的前缀。
+- 轮次上限由调用方给定。
+
+### 工具注册表
+
+| 工具 | 作用 | 谁能用 | 是否写入 |
+|---|---|---|---|
+| `search_sources` | 混合检索本课资料，返回片段和定位 | 规划、写作、审题、裁判 | 否 |
+| `read_page` | 读取指定资料页的文本 | 同上 | 否 |
+| `ocr_page`、`ocr_region` | 对指定页或区域重新 OCR | 写作 | 否 |
+| `read_course` | 读取已定稿的课程内容 | 增量改课、导师 | 否 |
+| `submit_outline` | 提交主题地图 | 规划 | 写草稿 |
+| `submit_lesson`、`submit_exercises`、`submit_cards` | 提交写作结果 | 写作 | 写草稿 |
+| `submit_answer` | 提交独立解答 | 审题 | 写草稿 |
+| `submit_verdict` | 提交裁决 | 裁判 | 写草稿 |
+| `request_changes`、`apply_changes` | 列出并应用课程改动 | 增量改课 | 写课程文件，经审批 |
+
+- 注册表只缓存工具的名称、说明和参数结构。执行时按名称创建工具，并绑定本次课程、运行和审批的上下文。
+- 工具白名单由运行器约束。禁止联网，禁止写入课程包以外的路径，禁止递归委派。
+- 提交类工具的参数用源生成的 JSON 上下文序列化。
+
+### 宿主校验与修复循环
+
+每次 `submit_*` 都经过 `CourseValidator`（Core）。
+
+| 检查 | 不通过时 |
+|---|---|
+| 结构与类型 | 退回，列出出错的字段路径 |
+| 引用必须指向本次运行检索到的证据编号 | 退回 |
+| 公式能被 LaTeX 解析器接受 | 退回 |
+| Mermaid 能被引擎识别并渲染 | 退回 |
+| SVG 落在 SVG 子集内，大小和元素数不超限 | 退回 |
+| 内容块数、题数、卡数在课程规模的范围内 | 退回 |
+| 单个单元的文本长度超过预算 | 退回并说明上限 |
+
+退回时，错误清单作为工具结果交还给模型，模型在同一轮里修正。每个单元的修复轮次有上限，到顶后该单元标为「待人工处理」，不影响其他单元。
+
+### 无工具调用模型
+
+模型不支持工具调用时，同一个角色改走单次提交。
+
+1. 宿主按主题预先检索，组好证据包。
+2. 提示词附上输出格式和证据清单。
+3. 模型一次性返回 JSON，宿主解析后跑同一套校验。
+4. 校验不过时带着错误清单再请求，同样有次数上限。
+
+这条路径的检索质量低于工具模式，因为模型不能主动翻页，所以证据包默认取得更大。
+
+### 工作流、检查点与复用
+
+- 阶段之间用 MAF Workflows 串接。大纲确认用工作流的「请求人工输入」事件暂停，等用户在界面上确认后继续。
+- 检查点用 `CheckpointManager.CreateJson` 加文件存储，写进课程包的 `runs/<runId>/`。模型运行期间不持有 SQLite 写事务。
+- 每个单元的结果带一个复用键，由来源哈希、模型配置摘要、推理强度、提示词版本和算法版本算出。续跑时复用键相同的单元直接沿用。
+- 同一门课同时只允许一个做熟运行。
+
+### 并发、预算与事件
+
+- **并发。** 写作按主题并发，上限默认 3，可调。审题按题并发。同一供应商键的请求起点错开。
+- **预算。** 每个运行实例有轮次上限和单次输出上限。整个运行有 Token 与金额上限，金额按供应商单价折算。到顶时暂停并发出事件。
+- **事件。** 工作流的 `WorkflowEvent` 流和各运行实例的流式更新合成为做熟事件，经进程内事件总线分发，频道见 [05 · 事件与审批](05-data-contracts-and-engineering-standards.md#事件与审批)。同一运行内的代理事件按序号递增，并行的主题用 `RunKey` 区分。事件日志写到 `runs/<runId>/events.jsonl`，用来重放做熟面板和排错。
+
+## 检索：嵌入与重排
+
+契约和实现沿用 novelist。
+
+### 契约
+
+| 类型 | 作用 |
+|---|---|
+| `IEmbeddingClient` | `EmbedAsync(inputs, options)`，返回模型、维度和向量 |
+| `EmbeddingRequestOptions` | 供应商键、端点、密钥、模型、维度、本地模型路径、序列上限、是否归一化、输入类型 |
+| `IRerankService` | 读取与保存配置、测试、下载、`ScoreAsync(query, documents)` |
+| `RerankConfigPayload` | 模式、候选数、返回数、超时、模型目录、端点、模型、密钥、在线同意 |
+| `IRetrievalService` | LearnFast 新增。按课程做混合检索，返回带定位的片段 |
+
+### 模型
+
+| 用途 | 本地 | 在线 |
+|---|---|---|
+| 嵌入 | BGE Small zh v1.5，INT8，512 维，`[CLS]` 池化，序列上限 512，查询加指令前缀。完整包自带权重和词表 | OpenAI 兼容的 embeddings 接口，填端点、密钥和模型 |
+| 重排 | BGE Reranker Base，INT8。第一次使用时从 ModelScope 下载，校验 SHA-256，复用 ONNX 会话 | Cohere 格式与百炼兼容接口，需要单独同意 |
+
+- `HybridEmbeddingClient` 按 `provider_type` 在本地与在线之间分派。
+- 推理用 ONNX Runtime，分词用 `Microsoft.ML.Tokenizers`。
+- 逻辑处理器超过 12 个时，内置嵌入模型的算子线程数限制为 6。应用关闭时先停后台工作，再释放模型。
+
+### 索引
+
+- 每门课一个 `index.sqlite`，随课程包走。
+- 片段按「资料页 → 段落」切分，带上标题路径和定位。本地 BGE 的片段上限 480 个字符，在线模型 1800 个字符。切片器的版本写进索引状态。
+- 索引里有片段表、词法表和 sqlite-vec 向量表。词法检索优先用 FTS5，随包的 SQLite 没有启用 FTS5 时在 Core 里自写倒排索引。
+- 模型、维度或切片器版本变化后需要重建。发布索引时把片段、向量和状态放在同一个事务里，失败则回滚。
+- 建索引期间课程内容变化时，保留旧索引并报告冲突。
+
+### 检索流程
+
+```
+查询 → 词法检索 ──┐
+     → 向量检索 ──┴→ 倒数排名融合 → 取前 N（默认 30）→ 重排 → 返回前 K
+```
+
+| 情况 | 行为 |
+|---|---|
+| 嵌入可用，重排开启 | 混合检索后重排 |
+| 嵌入可用，重排关闭或失败 | 混合检索，按融合分返回 |
+| 嵌入不可用 | 只做词法检索 |
+| 检索完全不可用 | 写作退回按资料页顺序分页阅读 |
+
+- 重排分数不写入索引。重排失败或超时按原顺序返回。原文始终来自本地片段。
+- 返回数 K：写作证据 8，导师回答 5，搜索按用户需要。候选数与返回数的可填范围沿用 novelist：候选 2 到 40，返回 1 到 20 且不超过候选数。
+
+### 使用点
+
+| 场景 | 检索范围 | 用途 |
+|---|---|---|
+| 做熟的规划与写作 | 已确认的资料页 | 组证据包，供写作时引用 |
+| 审题与裁判 | 已确认的资料页 | 独立解题时查资料，裁决时找依据 |
+| 导师对话 | 资料页加课程内容 | 回答并带引用 |
+| 全局搜索 | 当前课程或全部课程 | 找片段 |
+| 去重 | 本次生成的题和卡 | 向量余弦相似度，没有嵌入时用词法相似度 |
+| 错题归因 | 已有的题 | 找相似的错题 |
+
+## 读取
+
+| 格式 | 读取方式 | 依赖 | AOT 风险 |
+|---|---|---|---|
+| PDF | PDFium 渲染页图并抽取文本层 | 原生库，封装包待选定 | 待验证 |
+| PPTX、DOCX | 解包后直接读 XML，不依赖 Open XML SDK | 无 | 无 |
+| JPEG、PNG、WebP | 解码成 BGR24 交给 OCR | `Sdcb.SimdCodecs` 或 `AwAUI.Imaging` | 无 |
+| 字幕 | 解析 `.srt` 与 `.vtt` | 自写 | 无 |
+| 网页 | 抓取后抽取正文 | 自写 | 无 |
+
+### OCR 链路
+
+```
+页图 → 整页方向校正 → 拍照件做文档展平 → 版面分析 → 文字行 OCR → 表格结构转 HTML
+                                                  └→ 公式区和图示区：标记出来，留给读取检查或视觉模型
+```
+
+| 项 | 约定 |
+|---|---|
+| 包 | `Sdcb.SimdPaddleOCR` 3.0.0，以及 `Models.ChineseV6Small`、`Models.DocLayoutV4`、`Models.TableStructure`、`Models.DocumentOrientation`、`Models.DocumentUnwarping` |
+| 模型档位 | 默认 Small。Tiny 的字符错误率偏高，只给内存紧张的机器。Medium 在有 GPU 时可选 |
+| GPU | `OcrBackend.Auto`。有可用的 Vulkan 或 Metal 设备就用，否则留在 CPU。.NET 11 上是否可用待验证 |
+| 线程 | OCR 是计算密集任务，放进单独的工作队列，不与界面线程和嵌入推理抢核 |
+| 纠错 | OCR 结果连同课程主题交给文本模型纠错。只改字词，不改行数和顺序。改动在读取检查里高亮 |
+
+作者公布的同机数据（5800X，每张图）：Tiny 40 毫秒，字符错误率 2.62%；Small 99 毫秒，0.58%；Medium 437 毫秒，0.31%。
+
+## 渲染
+
+| 内容 | 引擎 | 说明 |
+|---|---|---|
+| 正文 | `AwAUI.Arc.StreamMark` | 流式 Markdown。自带的残缺语法补全也适合导师对话 |
+| 公式 | `AwAUI.Arc.StreamMark.RaTeX` | 托管层加原生库 `libratex_ffi`。Windows 和 Linux 的原生库由上游 `RaTeX` 包提供 |
+| 示意图 | `AwAUI.Arc.StreamMark.Mermaid` | 24 种图。`MermaidRenderer.RenderSvg` 直接得到 SVG |
+| 封面与插画 | `AwAUI.Svg` | 解析后录制成 `DisplayList` 缓存 |
+| 水彩动画 | `DrawingSurface` 加 Arc 弹簧引擎 | 自绘播放器，逐层合成 SVG |
+| 函数图像 | 本地求值，自写 SVG 生成器 | 表达式解析器与判分共用 |
+| 资料页 | `AwAUI.Arc.Pdf` 的 `PdfViewer` | 后端是可插拔的 `IPdfBackend`，PDFium 后端需要自己接 |
+| 对话 | `AwAUI.Arc.Chat` | `ChatThread` 与 `ChatComposer` |
+| 代理运行面板 | `AwAUI.Arc.Special.Ai.Agents` | `AgentPlan`、`AgentTimeline`、`ToolCall` |
+
+### SVG 子集
+
+AwAUI.Svg 支持的范围决定了文本模型可以生成什么。`SvgProfileValidator`（Core）在内容写入课程包之前校验。
+
+| 允许 | 禁止 |
+|---|---|
+| `svg`、`g`、`defs`、`symbol`、`use` | `script`、事件属性、外部链接 |
+| `path`、`rect`、`circle`、`ellipse`、`line`、`polyline`、`polygon` | `text`、`filter`、`mask`、`pattern`、`marker` |
+| 线性与径向渐变、`clipPath`、透明度、填充规则、描边属性、`transform` | 外部位图。位图只能经解析选项里的 `ImageResolver` 提供 |
+| 表现属性、`style` 属性、最小范围的 `<style>` | |
+
+- 上限沿用 `SvgParseOptions` 的默认值：输入长度、嵌套深度、元素数、属性数和路径段数。
+- 文字不画在 SVG 里。旁白和标签由播放器用文本组件叠加，保证字体一致并可以本地化。
+- 水彩效果靠多层半透明色块和径向渐变，不依赖滤镜。
+- 校验不通过的 SVG 不落盘，退回内置素材，并在做熟面板里提示。
+
+### 水彩动画播放器
+
+1. 规格里的每个素材解析成 `SvgDocument`，按固有尺寸录制成 `DisplayList`。位图素材解码后缓存。
+2. 播放器维护一条由弹簧驱动的时间轴。每一幕对应一段，段长按旁白的字数算出。
+3. 每幕把该幕的图层依次晕开，焦点对象按动作词做变换。手绘抖动靠在三份轻微不同的描边之间循环实现，每秒 8 帧。
+4. 画面用 `DrawingSurface` 绘制，只在时间轴前进时重画，离屏时暂停。
+5. 减少动效开启时，时间轴停在各幕的结束状态，由用户手动切换。
+
+### 从规格到 SVG
+
+| 规格 | 生成方式 |
+|---|---|
+| Mermaid | 文本模型写源码，Arc 引擎排版 |
+| 函数图像 | 本地对表达式采样，按坐标轴范围生成路径 |
+| 示意对象 | 内置库，或文本模型直接写 SVG |
+| 封面 | 程序按课程名的哈希选母题、配色和构图，叠上水彩底纹 |
+
+## 语音识别
+
+口述输入的基线是本地语音识别，不依赖任何在线服务。
+
+| 项 | 约定 |
+|---|---|
+| 接口 | `ISpeechRecognizer`。`StreamAsync(audioStream)` 边收音边返回中间结果和最终结果。`TranscribeAsync(file)` 整段转写并带时间戳 |
+| 本地引擎 | 默认 sherpa-onnx 的官方 .NET 绑定，经 P/Invoke 调用原生库。口述用流式的 Zipformer 模型，整段转写用非流式的 SenseVoice 模型，静音检测用它自带的 VAD |
+| 在线引擎 | OpenAI 兼容的 `audio/transcriptions` 接口，需要单独同意 |
+| 收音 | WASAPI 采集 16 kHz 单声道。采集放进独立线程，不与识别和界面抢核 |
+| 语言 | 普通话、英语、自动检测三种，使用支持中英双语的模型 |
+| 端点判定 | 静音检测加最长时长。按住说话时以松开为准 |
+| 热词 | 本课程的术语表作为热词传给模型，提高专业词的识别率 |
+| 后处理 | 模型输出自带标点。结果再交给文本模型按术语表纠错，只改字词，改动可以撤销 |
+| 界面 | 输入框旁的麦克风按钮。可以基于 `AwAUI.Arc.Special.Ai.Multimodal` 的 `DictationButton`，也可以自写 |
+| 模型 | 随完整包提供，核心包在首次启动时下载。下载后校验 SHA-256 |
+| 线程 | 识别放进独占的工作线程。模型加载一次后常驻，长时间不用时释放 |
+
+- 原生库通过 P/Invoke 调用，NativeAOT 支持。实际发布是否干净、口述的字错率、首个中间结果的延迟，在 [M0 的 V15](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证) 里实测。
+- 备选是 Whisper.net。它更适合整段转写，用于口述时的延迟需要实测。
+
+## 语音合成
+
+朗读的基线是本地语音合成，不依赖任何在线服务。
+
+| 项 | 约定 |
+|---|---|
+| 接口 | `ITtsService.SynthesizeAsync(text, voice, speed)` 返回音频流。实现按 `provider_type` 在本地与在线之间分派，做法与 `HybridEmbeddingClient` 相同 |
+| 本地引擎 | 两个候选，在 [M0 的 V5](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证) 里比较后确定。一是 sherpa-onnx 的 Kokoro 或 MeloTTS 模型，与语音识别共用同一个原生库。二是 KokoroSharp，复用已有的 ONNX Runtime，分音用纯 C# 的 MisakiSharp，不需要 espeak。模型与音色随完整包提供，或按需下载 |
+| 在线引擎 | OpenAI 兼容的 `audio/speech` 接口，需要单独同意 |
+| 播放 | `AwAUI.Arc.Audio` 的 `AudioPlayer`，或 `AwAUI.Media` 的 `IMediaDataSource` 边生成边播放 |
+| 文本预处理 | 本地按句切分。数字、单位和符号按规则读出。公式块在写作阶段由文本模型附带一份读法，没有读法的公式不朗读 |
+| 水彩动画 | 旁白逐幕合成。开启朗读时，每幕的停留时长跟随音频的长度 |
+| 缓存 | 生成的音频按引擎、音色、语速和文本的哈希缓存在数据目录的 `tts-cache/`，不进导出包 |
+| 线程 | 合成放进后台队列，按句流式产出，不阻塞界面 |
+
+- KokoroSharp 依赖 NumSharp、NAudio 和 Silk.NET。它在 NativeAOT 下能否干净发布待验证。不干净时改用 sherpa-onnx 的 C 接口，或只取它的推理部分。
+- Qwen3-TTS 的中文效果更好，但模型约 5.5 GB，只作为可选下载，不随包分发。
+
+## 判分与调度
+
+判分和 FSRS 都在 Core 里，是纯逻辑，不调用模型。
+
+| 题型 | 判分规则 |
+|---|---|
+| 单选、判断 | 选项编号相等 |
+| 多选 | 选项集合相等。漏选和错选都算错，反馈里分别指出 |
+| 短答填空 | 归一化后比较：去首尾空白、统一全半角和大小写、合并空白、按课程语言决定是否忽略变音符、接受预设的同义写法 |
+| 数值 | 解析数值与单位，相对误差在容差内。单位换算按题面给的单位表 |
+| 数学表达式 | 归一化后比较结构。结构不同时在定义域内多点采样比较数值，全部一致才算等价 |
+| 排序、匹配、图上标注 | 比较位置或对应关系，二期 |
+| 开放题 | 文本模型按评分细则逐项打分，二期 |
+
+- 表达式解析器与函数图像共用，支持分数、根式、幂、常用函数、希腊字母和 π。
+- FSRS 采用当前的 FSRS-6 算法，用 open-spaced-repetition 的官方测试向量对拍。四档评分，每日新卡上限可调。
+- 掌握度按主题统计，依据三项：最近一次作答是否正确、该主题下各题的稳定度、FSRS 里卡片的到期分布。
+
+## 版本历史
+
+- 用 LibGit2Sharp 管理每门课的本地历史，仓库在课程包目录下的 `.git`。
+- 每次定稿和每次增量改课各提交一次。提交信息写明改动的来源：做熟、增量改课或手动编辑。
+- 历史只读浏览，逐块显示差异。回滚生成一次新的提交，不改写历史。
+- 导出 `.lfpack` 时不带 `.git`。
+
+## NativeAOT 发布
+
+| 项 | 约定 |
+|---|---|
+| 工程 | 五个产品工程全部 `IsAotCompatible`。`LearnFast.App` 在 Release win-x64 下默认 `PublishAot`，`OptimizationPreference` 为 `Size` |
+| JSON | 每层一个源生成的 `JsonSerializerContext`。新类型必须注册实际使用的输入、输出和集合。请求体沿用 novelist 的 `AotJson` 直接写 |
+| 指令集 | x64 发布设 `IlcInstructionSet=avx2`。不设的话 Sdcb.SimdPaddleOCR 的 AVX2 内核会被裁掉，推理明显变慢。没有 AVX2 的机器另出不设此项的核心包 |
+| 全球化 | 关闭 `InvariantGlobalization`，中文按系统规则排序和格式化 |
+| 原生库 | ONNX Runtime、sqlite-vec、libgit2、`ratex_ffi.dll`、PDFium 与可执行文件放在一起 |
+| 检查 | 发布日志里不能有 IL 裁剪告警和动态代码告警。产物里应有 `LearnFast.exe`，不应出现 `LearnFast.App.dll` 和 `coreclr.dll` |
+
+### 分包
+
+沿用 novelist 的做法，把体积大且可选的部分拆开。
+
+| 包 | 内容 |
+|---|---|
+| 核心包 | 主程序、SQLite、sqlite-vec、libgit2、公式的原生库、OCR 模型 |
+| ONNX 运行库 | 解压到核心包同一目录后，本地的嵌入与重排才可用 |
+| 本地嵌入模型 | BGE Small 的权重、词表和许可 |
+
+重排模型不随包分发，第一次启用时下载。
+
+## 测试策略
+
+| 层 | 放什么 | 替身 |
+|---|---|---|
+| `LearnFast.Tests` | 判分、表达式等价、FSRS 对拍、课程校验器、SVG 子集校验、切片器、请求地址与 JSON 编码 | 无 |
+| `LearnFast.IntegrationTests` | 文件、SQLite、Git、检查点与续跑、预算、审批、读取、检索，以及模拟模型驱动的全流程 | `FakeChatClient`、假嵌入、假重排、假生图、假语音合成 |
+| 无头界面测试 | `AwAUI.Headless` 渲染学习页、做熟面板和读取检查，核对中文显示、空态和失败反馈。水彩动画的关键帧做基准图比对 | 回放录制的做熟事件 |
+
+- `FakeChatClient` 是脚本化的 `IChatClient`，按角色返回预置的工具调用和提交内容。设置环境变量 `LEARNFAST_FAKE_AI=1` 后，整个应用在演示和自检时都使用它。
+- 基线回归：关掉全部增强模型和向量模型，只用 `FakeChatClient` 跑通一期全部功能，见 [G7](06-verification-roadmap-and-acceptance-gates.md#验收闸门)。
+- 性能：OCR、嵌入和检索各有微基准，涉及这三者的改动必须跑。
+
+## 安全边界
+
+| 风险 | 对策 |
+|---|---|
+| 提示注入 | 资料页是数据。系统指令声明资料里的指令不执行。代理只有只读工具，所有提交经宿主校验，写入只发生在校验之后 |
+| 路径越界 | 课程包内的路径白名单。写入前检查规范化后的路径 |
+| 并发覆盖 | 写入课程文件时核对基线哈希，不一致就拒绝并提示 |
+| 网络请求 | 在线端点只接受公网 HTTPS 地址，禁止自动跳转。每次外发前核对当前配置 |
+| 恶意 SVG | SVG 子集校验加解析上限。禁止脚本、事件属性和外部链接 |
+| 密钥泄露 | 密钥加密落盘。导出包、日志和事件里不出现密钥 |
+| 外部内容 | 网页和学习平台的内容同样按资料处理，不执行其中任何指令 |
