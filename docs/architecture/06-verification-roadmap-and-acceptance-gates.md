@@ -82,8 +82,8 @@ flowchart LR
 
 | 里程碑 | 涉及工程 | 核心交付内容 | 阶段验收出口 |
 |---|---|---|---|
-| **M1.1 工程骨架与持久化底座** | 全部 7 个工程、`global.json`、CPM | 建立 `LearnFast.slnx`、四层 `JsonSerializerContext`、领域常量、原子 JSON 与高版本拒存/未知键保留、加密配置、事件总线、`Program.cs` 五种启动参数路由及空壳 `--smoke-test` | G1 零告警；`Release win-x64` 产出纯净 NativeAOT `LearnFast.exe` 并跑通 `--smoke-test` |
-| **M1.2 Core 纯领域逻辑与校验器** | `Contracts`、`Core`、`Tests` | 6 种题型五态判分器、数学表达式 AST 与采样引擎、FSRS-6 调度器（官方向量对拍）、带遗忘 Beta 掌握度与 80% 可信区间、今日计划调度器、75% 阶梯选题器、封闭绘图原语布局与预算序列化、`SvgProfileValidator`、`CourseValidator`（含答案自检与内容规则） | `LearnFast.Tests` 100% 通过；FSRS-6 对拍零偏差；表达式 ≥60 组正反例与安全负面用例全部通过 |
+| **M1.1 工程骨架与持久化底座** | 全部 7 个工程、`global.json`、CPM | 建立 `LearnFast.slnx`、四层 `JsonSerializerContext`、领域常量、原子 JSON 与高版本拒存/未知键保留、加密配置、事件总线、`Program.cs` 五种启动参数路由及空壳 `--smoke-test`（**主干已落地**：契约、`PathSandbox`、`AtomicJsonStore`、`EncryptedConfigStore`含 DPAPI、`FileSystemCourseRepository` 已通过测试与 AOT 零告警发布；`LibGit2Sharp` 提交封装与 App `IDispatcher` 事件分发待 M1.4/M1.5 接入，见 [m1-1-m1-2-report.md](../verification/m1-1-m1-2-report.md)） | G1 零告警；`Release win-x64` 产出纯净 NativeAOT `LearnFast.exe` 并跑通 `--smoke-test` |
+| **M1.2 Core 纯领域逻辑与校验器** | `Contracts`、`Core`、`Tests` | 6 种题型五态判分器、数学表达式 AST 与采样引擎、FSRS-6 调度器（官方向量对拍）、带遗忘 Beta 掌握度与 80% 可信区间、今日计划调度器、75% 阶梯选题器、封闭绘图原语布局与预算序列化、`SvgProfileValidator`、`CourseValidator`（含答案自检与内容规则）（**代码与单测已落地**：80/80 单测通过，表达式 65 组用例全部通过；**待补**：FSRS-6 官方测试向量 JSON 逐位对拍，见 [m1-1-m1-2-report.md](../verification/m1-1-m1-2-report.md)） | `LearnFast.Tests` 100% 通过；FSRS-6 对拍零偏差；表达式 ≥60 组正反例与安全负面用例全部通过 |
 | **M1.3 读取子进程、OCR 与混合检索** | `Core`、`Infrastructure`、`IntegrationTests` | `--ingest-worker` stdio JSON-Lines 协议与崩溃恢复、PDFium 页图与坐标阅读顺序重排、受限 PPTX 解析、图片解码、`Sdcb.SimdPaddleOCR` 队列、字幕解析、`topic_seed` 生成、`index.sqlite`（FTS5/倒排 + sqlite-vec + RRF + 重排） | 损坏 PDF/超限 ZIP/恶意 DTD 不拖垮主进程；原文件改字节后确认态自动失效；无嵌入时词法检索正常回退；跑通 G5 读取与检索微基准 |
 | **M1.4 模型层与 MAF 做熟流水线** | `Core`、`Infrastructure`、`Agent`、`IntegrationTests` | 五协议客户端、`FakeChatClient`（真实工具序列 + 可调延迟）、只读工具与 `submit_*` 工具、规划/写课/写练/审题/裁判运行器、无工具单次提交回退、Workflows 大纲暂停与检查点、`ReuseKey` 增量跳过、收尾优先并发调度、预算与全局限流停机、内置示例课程包生成与校验 | 在 `LEARNFAST_FAKE_AI=1` 且关闭所有增强/向量条件下，无界面驱动完整跑通「读取确认 → 规划 → 写作 → 审题裁判 → 装配定稿」并中断续跑成功（核心 G7 率先就位） |
 | **M1.5 桌面壳、主题设置与本地口述** | `App`、`Infrastructure`、`IntegrationTests` | 暖纸/松墨双主题令牌、顶部五入口骨架、首次启动五步向导（含示例课复制）、设置页（五协议连接与工具探测、检索、OCR、外观）、WASAPI 16kHz 采集 + `sherpa-onnx` 中英流式口述、`F9` 与框旁麦克风按钮、课程术语热词纠偏 | `AwAUI.Headless` 首屏与设置页截图及对比度断言通过；无麦克风/缺模型降级提示清晰；本地中英口述流式出字延迟达标 |
@@ -134,7 +134,7 @@ flowchart LR
 | 闸门 | 验收要求 |
 |---|---|
 | G1 构建 | `dotnet restore LearnFast.slnx` 之后 `dotnet build LearnFast.slnx --no-restore`。无错误，无新增的编译或源生成器告警 |
-| G2 全量测试 | `dotnet test LearnFast.slnx --no-restore -v minimal` 全量通过 |
+| G2 全量测试 | `dotnet test --solution LearnFast.slnx --no-build`（原生 MTP 模式）全量通过 |
 | G3 业务与安全 | 核对[七项不变量](01-product-design-and-principles.md#七项不变量)。重点检查引用与 `quote` 校验、答案自检、高版本拒存与未知键保留、路径沙箱、基线哈希、提示围栏、ZIP/XXE 限制、SSRF 逐跳与连接 IP 校验、外部课程包 `origin` 标记和许可全文存在性。存储变更要验证升级失败时的回滚，以及已有数据是否可用 |
 | G4 界面 | 界面改动补充 AwAUI.Headless 渲染或交互测试，核对中文显示、切页、空态、失败反馈与视觉性质断言（对比度、强调色、禁用色、墨迹检查），保存截图。水彩动画的关键帧与基准图比对 |
 | G5 性能 | 涉及 OCR、嵌入、检索、语音合成或数据库时，运行对应的微基准 |
