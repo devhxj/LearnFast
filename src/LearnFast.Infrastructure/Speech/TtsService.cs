@@ -1,0 +1,175 @@
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using LearnFast.Contracts.App;
+using LearnFast.Contracts.Course;
+using LearnFast.Core.Abstractions;
+using LearnFast.Infrastructure.Llm;
+
+namespace LearnFast.Infrastructure.Speech;
+
+/// <summary>语音合成不可用异常（携带结构化原因码，供界面提示降级原因）。</summary>
+public sealed class TtsUnavailableException(string code, string message) : InvalidOperationException(message)
+{
+    public string Code { get; } = code;
+}
+
+/// <summary>本地 TTS 推理后端接缝（独立分包携带 <c>sherpa-onnx</c> Kokoro/MeloTTS 权重后注入）。</summary>
+public interface ILocalTtsBackend
+{
+    bool IsReady { get; }
+    Task<byte[]> SynthesizeWavAsync(string text, string voice, double speed, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// 按 <c>provider_type</c>（<c>disabled</c> / <c>local</c> / <c>online</c>）分派的语音合成服务（二期 M2.4）。
+/// </summary>
+/// <remarks>
+/// 音频按 <c>SHA-256(provider_type | model | voice | speed | text)</c> 缓存在数据目录 <c>tts-cache/</c>，绝不写入课程包或导出包；
+/// 没有 <see cref="ContentBlockPayload.SpokenText"/> 的公式块不会送入朗读。
+/// </remarks>
+public sealed partial class TtsService : ITtsService, IDisposable
+{
+    private readonly Func<EnhancerProviderCardPayload> _configProvider;
+    private readonly string _cacheDirectory;
+    private readonly ILocalTtsBackend? _localBackend;
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+
+    public TtsService(
+        Func<EnhancerProviderCardPayload> configProvider,
+        string dataDirectory,
+        ILocalTtsBackend? localBackend = null,
+        HttpClient? httpClient = null)
+    {
+        ArgumentNullException.ThrowIfNull(configProvider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
+        _configProvider = configProvider;
+        _cacheDirectory = Path.Combine(Path.GetFullPath(dataDirectory), "tts-cache");
+        _localBackend = localBackend;
+
+        if (httpClient is null)
+        {
+            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _ownsHttp = true;
+        }
+        else
+        {
+            _http = httpClient;
+            _ownsHttp = false;
+        }
+    }
+
+    public string CacheDirectory => _cacheDirectory;
+    public int CacheHits { get; private set; }
+    public int CacheMisses { get; private set; }
+
+    public string ComputeCacheKey(string text, string voice, double speed)
+    {
+        var cfg = _configProvider();
+        var canonical = $"{cfg.ProviderType.ToLowerInvariant()}|{cfg.Model ?? "default"}|{voice}|{speed:F2}|{text}";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+    }
+
+    public async Task<Stream> SynthesizeAsync(
+        string text,
+        string voice,
+        double speed = 1.0,
+        CancellationToken cancellationToken = default)
+    {
+        var cfg = _configProvider();
+        if (!cfg.Enabled || string.Equals(cfg.ProviderType, "disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new TtsUnavailableException("tts_disabled", "朗读功能已在设置中关闭。");
+        }
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            throw new TtsUnavailableException("empty_text", "无可朗读文本。");
+        }
+
+        var clampedSpeed = Math.Clamp(speed, 0.5, 2.0);
+        var effectiveVoice = string.IsNullOrWhiteSpace(voice) ? (cfg.Voice ?? "zh_default") : voice;
+        var key = ComputeCacheKey(text.Trim(), effectiveVoice, clampedSpeed);
+        var cachePath = Path.Combine(_cacheDirectory, $"{key}.audio");
+
+        if (File.Exists(cachePath))
+        {
+            CacheHits++;
+            var cached = await File.ReadAllBytesAsync(cachePath, cancellationToken).ConfigureAwait(false);
+            return new MemoryStream(cached, writable: false);
+        }
+
+        CacheMisses++;
+        byte[] audioBytes;
+
+        if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_localBackend is null || !_localBackend.IsReady)
+            {
+                throw new TtsUnavailableException(
+                    "missing_local_tts_model",
+                    "尚未安装本地朗读模型（sherpa-onnx Kokoro/MeloTTS），可在设置中配置或开启在线朗读。");
+            }
+
+            audioBytes = await _localBackend.SynthesizeWavAsync(text.Trim(), effectiveVoice, clampedSpeed, cancellationToken).ConfigureAwait(false);
+        }
+        else if (string.Equals(cfg.ProviderType, "online", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!cfg.OnlineConsent
+                || string.IsNullOrWhiteSpace(cfg.Endpoint)
+                || string.IsNullOrWhiteSpace(cfg.ApiKey)
+                || !LlmEndpoint.TryValidatePublicHttpsUri(cfg.Endpoint, out _))
+            {
+                throw new TtsUnavailableException("online_tts_not_configured", "在线朗读未配置公网 HTTPS 地址/密钥或未勾选隐私同意。");
+            }
+
+            var url = LlmEndpoint.BuildEnhancerUri(cfg.Endpoint, EnhancerEndpointKind.AudioSpeech);
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
+            var payload = $$$"""{"model":"{{{JsonEncodedText.Encode(cfg.Model ?? "tts-1").Value}}}","input":"{{{JsonEncodedText.Encode(text.Trim()).Value}}}","voice":"{{{JsonEncodedText.Encode(effectiveVoice).Value}}}","speed":{{{clampedSpeed.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}}}}""";
+            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            audioBytes = await resp.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            throw new TtsUnavailableException("unsupported_tts_provider", $"不支持的语音合成模式：{cfg.ProviderType}");
+        }
+
+        Directory.CreateDirectory(_cacheDirectory);
+        var tmp = $"{cachePath}.{Guid.NewGuid():N}.tmp";
+        await File.WriteAllBytesAsync(tmp, audioBytes, cancellationToken).ConfigureAwait(false);
+        File.Move(tmp, cachePath, overwrite: true);
+        return new MemoryStream(audioBytes, writable: false);
+    }
+
+    /// <summary>按句切分长正文以支持流式逐句合成。</summary>
+    public static IReadOnlyList<string> SplitSentences(string text) =>
+        string.IsNullOrWhiteSpace(text)
+            ? []
+            : SentenceSplitRegex().Split(text.Trim())
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .ToList();
+
+    /// <summary>公式朗读文本规则：仅当写作阶段附带 <c>spoken_text</c> 时朗读，否则跳过。</summary>
+    public static string? BuildSpeakableTextForBlock(ContentBlockPayload block) =>
+        block.Type == LearnFast.Contracts.LearnFastDomainConstants.BlockTypes.Formula
+            ? (string.IsNullOrWhiteSpace(block.SpokenText) ? null : block.SpokenText.Trim())
+            : (string.IsNullOrWhiteSpace(block.Markdown ?? block.Text) ? null : (block.Markdown ?? block.Text)!.Trim());
+
+    public void Dispose()
+    {
+        if (_ownsHttp)
+        {
+            _http.Dispose();
+        }
+    }
+
+    [GeneratedRegex(@"(?<=[。！？；.!?;])\s*", RegexOptions.CultureInvariant)]
+    private static partial Regex SentenceSplitRegex();
+}

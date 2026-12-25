@@ -114,3 +114,39 @@ public sealed record DailyPlanItemPayload(
     int EstimatedMinutes,
     double PriorityScore,
     string Reason);
+
+/// <summary>错题本单条展示项（二期 M2.3，按 1/3/7/16/35 天阶段重现）。</summary>
+public sealed record MistakeBookViewItemPayload(
+    string ExerciseId,
+    string TopicId,
+    int StageIndex,
+    int IntervalDays,
+    int WrongCount,
+    DateTimeOffset NextDueUtc,
+    bool IsDue,
+    string PromptPreview);
+
+/// <summary>单日学习热力图格（二期 M2.3）。</summary>
+public sealed record StudyHeatmapDayPayload(string LocalDate, int StudySeconds, int IntensityLevel);
+
+/// <summary>主题掌握度统计行。</summary>
+public sealed record TopicMasteryStatPayload(string TopicId, string Title, double MeanMastery, string Level);
+
+/// <summary>课程或全局学习统计快照（二期 M2.3）。</summary>
+public sealed record LearningStatsPayload(
+    int TotalStudySeconds,
+    int CurrentStreakDays,
+    double AccuracyRatio,
+    int TotalMistakes,
+    int DueMistakes,
+    IReadOnlyList<TopicMasteryStatPayload> TopicStats,
+    IReadOnlyList<StudyHeatmapDayPayload> HeatmapDays);
+
+/// <summary>开放题评分结果（默认单评分者，可选多评分取中位数并交裁判处理分歧，支持用户自评）。</summary>
+public sealed record OpenEndedGradePayload(
+    double NormalizedScore,
+    bool UsedMultiGrader,
+    bool UsedJudgeTieBreak,
+    bool SelfGraded,
+    IReadOnlyList<double> GraderScores,
+    string Feedback);

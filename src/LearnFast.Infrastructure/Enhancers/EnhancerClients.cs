@@ -1,0 +1,143 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using LearnFast.Contracts.App;
+using LearnFast.Infrastructure.Llm;
+
+namespace LearnFast.Infrastructure.Enhancers;
+
+/// <summary>
+/// 增强模型（视觉理解、图像生成）统一接入服务（二期 M2.4，独立开关 + 显式同意 + 公网 HTTPS / 禁重定向校验）。
+/// </summary>
+/// <remarks>
+/// 遵循不变量 1 与 7：未开启、未同意隐私说明或端点不合法时自动返回 <c>null</c>，
+/// 调用方无缝回退到本地 OCR / 封闭绘图原语 / SVG 基线路径。
+/// </remarks>
+public sealed class EnhancerClients : IDisposable
+{
+    private readonly Func<EnhancersConfigPayload> _configProvider;
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+
+    public EnhancerClients(Func<EnhancersConfigPayload> configProvider, HttpClient? httpClient = null)
+    {
+        ArgumentNullException.ThrowIfNull(configProvider);
+        _configProvider = configProvider;
+        if (httpClient is null)
+        {
+            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _ownsHttp = true;
+        }
+        else
+        {
+            _http = httpClient;
+            _ownsHttp = false;
+        }
+    }
+
+    public static bool IsCardReady(EnhancerProviderCardPayload card) =>
+        card.Enabled
+        && card.OnlineConsent
+        && !string.IsNullOrWhiteSpace(card.Endpoint)
+        && !string.IsNullOrWhiteSpace(card.ApiKey)
+        && !string.IsNullOrWhiteSpace(card.Model)
+        && LlmEndpoint.TryValidatePublicHttpsUri(card.Endpoint, out _);
+
+    public async Task<string?> TranscribeImageWithVisionAsync(
+        byte[] imageBytes,
+        string mimeType,
+        string instruction,
+        CancellationToken cancellationToken = default)
+    {
+        var card = _configProvider().Vision;
+        if (!IsCardReady(card))
+        {
+            return null;
+        }
+
+        var url = LlmEndpoint.BuildEnhancerUri(card.Endpoint!, EnhancerEndpointKind.Vision);
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", card.ApiKey);
+
+        var b64 = Convert.ToBase64String(imageBytes);
+        var model = JsonEncodedText.Encode(card.Model!).Value;
+        var instr = JsonEncodedText.Encode(instruction).Value;
+        var body = $$"""
+            {
+              "model": "{{model}}",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    { "type": "text", "text": "{{instr}}" },
+                    { "type": "image_url", "image_url": { "url": "data:{{mimeType}};base64,{{b64}}" } }
+                  ]
+                }
+              ]
+            }
+            """;
+        req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.TryGetProperty("choices", out var choices)
+            && choices.GetArrayLength() > 0
+            && choices[0].TryGetProperty("message", out var msg)
+            && msg.TryGetProperty("content", out var content))
+        {
+            return content.GetString();
+        }
+
+        return null;
+    }
+
+    public async Task<byte[]?> GenerateImageAsync(string prompt, CancellationToken cancellationToken = default)
+    {
+        var card = _configProvider().ImageGeneration;
+        if (!IsCardReady(card))
+        {
+            return null;
+        }
+
+        var url = LlmEndpoint.BuildEnhancerUri(card.Endpoint!, EnhancerEndpointKind.ImageGeneration);
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", card.ApiKey);
+
+        var model = JsonEncodedText.Encode(card.Model!).Value;
+        var safePrompt = JsonEncodedText.Encode(prompt).Value;
+        var body = $$"""{"model":"{{model}}","prompt":"{{safePrompt}}","response_format":"b64_json","size":"512x512"}""";
+        req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.TryGetProperty("data", out var data)
+            && data.GetArrayLength() > 0
+            && data[0].TryGetProperty("b64_json", out var b64))
+        {
+            var str = b64.GetString();
+            return string.IsNullOrWhiteSpace(str) ? null : Convert.FromBase64String(str);
+        }
+
+        return null;
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttp)
+        {
+            _http.Dispose();
+        }
+    }
+}

@@ -144,7 +144,13 @@ public static class AppStrings
             ["search.empty"] = "未找到匹配片段，可尝试更换关键词或重建索引。",
             ["edit.title"] = "增量改课与版本历史",
             ["edit.create_plan"] = "生成改课计划（先预览差异）",
-            ["edit.history_title"] = "只读版本历史"
+            ["edit.history_title"] = "只读版本历史",
+            ["mistakes.title"] = "错题本（1 / 3 / 7 / 16 / 35 天重现）",
+            ["mistakes.empty"] = "当前没有待复习错题，继续保持！",
+            ["mistakes.retry"] = "立即重练",
+            ["stats.title"] = "学习统计与热力图",
+            ["share.title"] = "增强模型、朗读与课程包分享",
+            ["study.read_aloud"] = "朗读"
         };
 
         var source = new DictionaryLocalizationSource().Add("zh-Hans", dict);

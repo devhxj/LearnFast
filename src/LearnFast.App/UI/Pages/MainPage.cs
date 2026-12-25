@@ -35,6 +35,9 @@ public sealed class MainPage : Component
     public const string TabStudy = "study";
     public const string TabSearch = "search";
     public const string TabCourseEdit = "course_edit";
+    public const string TabMistakes = "mistakes";
+    public const string TabStats = "stats";
+    public const string TabShare = "share";
 
     private readonly State<string> _activeTab = new(TabToday);
     private readonly State<string> _themeMode = new("warm_paper");
@@ -66,6 +69,9 @@ public sealed class MainPage : Component
     public IReadOnlyList<CourseEditPlanPayload>? EditPlans { get; init; }
     public IReadOnlyList<CourseCommitSummaryPayload>? CommitHistory { get; init; }
     public CourseCommitDiffPayload? SelectedCommitDiff { get; init; }
+    public IReadOnlyList<MistakeBookViewItemPayload>? MistakeItems { get; init; }
+    public LearningStatsPayload? StatsSnapshot { get; init; }
+    public EnhancersConfigPayload? EnhancersConfig { get; init; }
     public DailyPlanPayload? TodayPlan { get; init; }
     public IReadOnlyList<RetrievalHit>? SearchHits { get; init; }
     public Action<string>? OnOpenReadyTopic { get; init; }
@@ -185,6 +191,18 @@ public sealed class MainPage : Component
                 Commits = CommitHistory ?? [],
                 SelectedDiff = SelectedCommitDiff
             },
+            TabMistakes => new MistakeBookView { Mistakes = MistakeItems ?? [], Palette = palette },
+            TabStats => new LearningStatsView
+            {
+                Stats = StatsSnapshot ?? new LearningStatsPayload(0, 0, 0, 0, 0, [], []),
+                Palette = palette
+            },
+            TabShare => new EnhancersAndShareView
+            {
+                Config = EnhancersConfig ?? _runtime?.EnhancersConfig ?? new EnhancersConfigPayload(),
+                Palette = palette,
+                StatusMessage = _statusBanner.Value
+            },
             TabCourses => BuildCoursesView(palette),
             TabReview => BuildReview(palette),
             TabExam => BuildExam(palette),
@@ -296,6 +314,9 @@ public sealed class MainPage : Component
         row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => _activeTab.Value = TabIngestReview));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => _activeTab.Value = TabCookPanel));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("edit.title"), p.Ochre, () => _activeTab.Value = TabCourseEdit));
+        row.Children.Add(BuildActionButton(p, "错题本", p.Cinnabar, () => _activeTab.Value = TabMistakes));
+        row.Children.Add(BuildActionButton(p, "学习统计", p.Indigo, () => _activeTab.Value = TabStats));
+        row.Children.Add(BuildActionButton(p, "增强与分享", p.MutedInk, () => _activeTab.Value = TabShare));
         wrap.Children.Add(row);
         return wrap;
     }

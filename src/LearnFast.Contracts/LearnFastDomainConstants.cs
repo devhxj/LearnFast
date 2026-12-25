@@ -120,6 +120,7 @@ public static class LearnFastDomainConstants
         public const string Image = "image";
         public const string Pptx = "pptx";
         public const string Docx = "docx";
+        public const string Audio = "audio";
         public const string Subtitle = "subtitle";
         public const string TopicSeed = "topic_seed";
     }
@@ -204,7 +205,7 @@ public static class LearnFastDomainConstants
         public const string Film = "film";
     }
 
-    /// <summary>一期六种练习题型。</summary>
+    /// <summary>一期与二期练习题型。</summary>
     public static class ExerciseTypes
     {
         public const string SingleChoice = "single_choice";
@@ -213,6 +214,11 @@ public static class LearnFastDomainConstants
         public const string ShortAnswer = "short_answer";
         public const string Numeric = "numeric";
         public const string Expression = "expression";
+        public const string Ordering = "ordering";
+        public const string Matching = "matching";
+        public const string DiagramLabeling = "diagram_labeling";
+        public const string CurvePrediction = "curve_prediction";
+        public const string OpenEnded = "open_ended";
     }
 
     /// <summary>水彩动画动作词。</summary>

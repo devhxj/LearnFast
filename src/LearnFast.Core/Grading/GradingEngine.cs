@@ -35,6 +35,11 @@ public sealed partial class GradingEngine : IGradingEngine
                 LearnFastDomainConstants.ExerciseTypes.ShortAnswer => GradeShortAnswer(exercise, studentResponse),
                 LearnFastDomainConstants.ExerciseTypes.Numeric => GradeNumeric(exercise, studentResponse),
                 LearnFastDomainConstants.ExerciseTypes.Expression => GradeExpression(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.Ordering => GradeOrdering(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.Matching => GradeMatching(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.DiagramLabeling => GradeDiagramLabeling(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.CurvePrediction => GradeCurvePrediction(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.OpenEnded => GradeOpenEndedLocal(exercise, studentResponse),
                 _ => new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "unsupported_type", $"暂不支持本地判分的题型：{exercise.Type}")
             };
         }
@@ -46,6 +51,16 @@ public sealed partial class GradingEngine : IGradingEngine
 
     public GradingResult SelfCheckAnswerKey(ExercisePayload exercise)
     {
+        if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded)
+        {
+            if (exercise.RubricCriteria is not { Count: > 0 } || exercise.RubricCriteria.Any(c => c.MaxPoints <= 0))
+            {
+                return FormatError("invalid_rubric", "开放题必须配置至少一项正分值的评分细则。");
+            }
+
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "开放题评分细则有效。");
+        }
+
         if (exercise.Answer is not { } ans)
         {
             return new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "missing_answer", "缺少标准答案。");
@@ -59,6 +74,10 @@ public sealed partial class GradingEngine : IGradingEngine
             LearnFastDomainConstants.ExerciseTypes.ShortAnswer => exercise.AcceptedAnswers?.FirstOrDefault() ?? (ans.ValueKind == JsonValueKind.String ? ans.GetString() : null),
             LearnFastDomainConstants.ExerciseTypes.Numeric => $"{ans.GetRawText().Trim('"')}{(string.IsNullOrWhiteSpace(exercise.Unit) ? "" : " " + exercise.Unit)}",
             LearnFastDomainConstants.ExerciseTypes.Expression when ans.ValueKind == JsonValueKind.String => ans.GetString(),
+            LearnFastDomainConstants.ExerciseTypes.Ordering when ans.ValueKind == JsonValueKind.Array => string.Join(',', ans.EnumerateArray().Select(e => e.GetInt32())),
+            LearnFastDomainConstants.ExerciseTypes.Matching when ans.ValueKind == JsonValueKind.Object => string.Join(',', ans.EnumerateObject().Select(p => $"{p.Name}:{p.Value.GetString()}")),
+            LearnFastDomainConstants.ExerciseTypes.DiagramLabeling when ans.ValueKind == JsonValueKind.Object => string.Join(',', ans.EnumerateObject().Select(p => $"{p.Name}:{p.Value.GetString()}")),
+            LearnFastDomainConstants.ExerciseTypes.CurvePrediction when ans.ValueKind == JsonValueKind.Array => string.Join(',', ans.EnumerateArray().Select(e => e.GetDouble().ToString("G15", CultureInfo.InvariantCulture))),
             _ => ans.ToString()
         };
 
@@ -314,6 +333,243 @@ public sealed partial class GradingEngine : IGradingEngine
         }
 
         return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "表达式等价，回答正确。");
+    }
+
+    private static GradingResult GradeOrdering(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.Array } ans)
+        {
+            return FormatError("invalid_answer_key", "排序题标准答案无效。");
+        }
+
+        var expected = ans.EnumerateArray().Select(e => e.GetInt32()).ToList();
+        if (expected.Count == 0)
+        {
+            return FormatError("empty_answer_key", "排序题标准答案不能为空。");
+        }
+
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return FormatError("empty_input", "请按顺序输入编号（如 0,2,1 或 A,C,B）。");
+        }
+
+        var parts = input.Split([',', '，', ' ', ';', '；', '>', '→'], StringSplitOptions.RemoveEmptyEntries);
+        var actual = new List<int>(parts.Length);
+        foreach (var part in parts)
+        {
+            if (!TryParseChoiceIndex(part, expected.Count, out var idx))
+            {
+                return FormatError("invalid_order_item", $"无法识别排序项：{part}");
+            }
+
+            actual.Add(idx);
+        }
+
+        if (actual.Count != expected.Count || actual.Distinct().Count() != actual.Count)
+        {
+            return FormatError("invalid_order_length", $"排序结果须包含全部 {expected.Count} 个不重复编号。");
+        }
+
+        var exact = 0;
+        for (var i = 0; i < expected.Count; i++)
+        {
+            if (actual[i] == expected[i]) exact++;
+        }
+
+        if (exact == expected.Count)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "顺序完全正确。");
+        }
+
+        var ratio = (double)exact / expected.Count;
+        return exact > 0
+            ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_order", $"有 {exact} / {expected.Count} 个位置正确。")
+            : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_order", "顺序有误，请检查先后关系。");
+    }
+
+    private static GradingResult GradeMatching(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.Object } ans)
+        {
+            return FormatError("invalid_answer_key", "匹配题标准答案无效。");
+        }
+
+        var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in ans.EnumerateObject())
+        {
+            expected[prop.Name.Trim()] = (prop.Value.GetString() ?? prop.Value.GetRawText().Trim('"')).Trim();
+        }
+
+        if (expected.Count == 0)
+        {
+            return FormatError("empty_answer_key", "匹配题标准答案不能为空。");
+        }
+
+        if (!TryParseKeyValuePairs(input, out var actual) || actual.Count == 0)
+        {
+            return FormatError("invalid_pairs", "请按 键:值 格式提交配对（例如 0:B,1:A）。");
+        }
+
+        var matched = 0;
+        foreach (var (k, v) in expected)
+        {
+            if (actual.TryGetValue(k, out var picked) && string.Equals(NormalizeShortAnswerGeneral(picked), NormalizeShortAnswerGeneral(v), StringComparison.Ordinal))
+            {
+                matched++;
+            }
+        }
+
+        if (matched == expected.Count && actual.Count == expected.Count)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "全部匹配正确。");
+        }
+
+        var ratio = (double)matched / expected.Count;
+        return matched > 0
+            ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_match", $"已正确匹配 {matched} / {expected.Count} 组。")
+            : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_match", "配对关系不正确。");
+    }
+
+    private static GradingResult GradeDiagramLabeling(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.Object } ans)
+        {
+            return FormatError("invalid_answer_key", "图上标注题标准答案无效。");
+        }
+
+        var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in ans.EnumerateObject())
+        {
+            expected[prop.Name.Trim()] = (prop.Value.GetString() ?? string.Empty).Trim();
+        }
+
+        if (expected.Count == 0)
+        {
+            return FormatError("empty_answer_key", "图上标注答案不能为空。");
+        }
+
+        if (!TryParseKeyValuePairs(input, out var actual) || actual.Count == 0)
+        {
+            return FormatError("invalid_labels", "请按 部件ID:标注文字 格式提交（例如 sun:太阳,panel:太阳能板）。");
+        }
+
+        var matched = 0;
+        foreach (var (partId, label) in expected)
+        {
+            if (actual.TryGetValue(partId, out var picked)
+                && string.Equals(NormalizeShortAnswerGeneral(picked), NormalizeShortAnswerGeneral(label), StringComparison.Ordinal))
+            {
+                matched++;
+            }
+        }
+
+        if (matched == expected.Count)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "全部图示标注正确。");
+        }
+
+        var ratio = (double)matched / expected.Count;
+        return matched > 0
+            ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_labels", $"已正确标注 {matched} / {expected.Count} 个部件。")
+            : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_labels", "图示标注不匹配。");
+    }
+
+    private static GradingResult GradeCurvePrediction(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.Array } ans)
+        {
+            return FormatError("invalid_answer_key", "画预测曲线题标准答案无效。");
+        }
+
+        var expected = ans.EnumerateArray().Select(e => e.GetDouble()).ToList();
+        if (expected.Count == 0)
+        {
+            return FormatError("empty_answer_key", "曲线采样点答案不能为空。");
+        }
+
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return FormatError("empty_input", "请提交预测曲线采样值（如 0,0.5,1,0）。");
+        }
+
+        var rawParts = input.Trim().TrimStart('[').TrimEnd(']')
+            .Split([',', '，', ' ', ';'], StringSplitOptions.RemoveEmptyEntries);
+        if (rawParts.Length != expected.Count)
+        {
+            return FormatError("sample_count_mismatch", $"需要 {expected.Count} 个采样点数值，实际输入 {rawParts.Length} 个。");
+        }
+
+        var tol = ex.Tolerance ?? 0.1;
+        var closeCount = 0;
+        for (var i = 0; i < expected.Count; i++)
+        {
+            if (!double.TryParse(rawParts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var val) || !double.IsFinite(val))
+            {
+                return FormatError("invalid_sample_number", $"第 {i + 1} 个采样值不是有效数字：{rawParts[i]}");
+            }
+
+            if (MathExpressionEngine.NumbersClose(expected[i], val, tol))
+            {
+                closeCount++;
+            }
+        }
+
+        if (closeCount == expected.Count)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "预测曲线与目标吻合。");
+        }
+
+        var ratio = (double)closeCount / expected.Count;
+        return closeCount > 0
+            ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_curve", $"有 {closeCount} / {expected.Count} 个采样点落在容差内。")
+            : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_curve", "预测曲线偏差较大，请结合函数特征检查。");
+    }
+
+    private static GradingResult GradeOpenEndedLocal(ExercisePayload ex, string? input) =>
+        string.IsNullOrWhiteSpace(input)
+            ? FormatError("empty_input", "作答为空，请输入解答或选择对照参考答案自评。")
+            : FormatError("requires_rubric_grader", "开放题需经评分细则模型评分或由学习者对照参考答案自评。");
+
+    private static bool TryParseKeyValuePairs(string? input, out Dictionary<string, string> map)
+    {
+        map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return false;
+        }
+
+        var trimmed = input.Trim();
+        if (trimmed.StartsWith('{'))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    map[prop.Name.Trim()] = (prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : prop.Value.GetRawText()) ?? string.Empty;
+                }
+
+                return true;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        foreach (var pair in trimmed.Split([',', '，', ';', '；', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var sep = pair.IndexOfAny([':', '：', '=']);
+            if (sep <= 0 || sep >= pair.Length - 1)
+            {
+                return false;
+            }
+
+            map[pair[..sep].Trim()] = pair[(sep + 1)..].Trim();
+        }
+
+        return true;
     }
 
     private static bool TryParseChoiceIndex(string? input, int optionCount, out int index)

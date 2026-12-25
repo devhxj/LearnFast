@@ -10,8 +10,11 @@ using LearnFast.Core.Scheduling;
 using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Cook;
 using LearnFast.Infrastructure.Editing;
+using LearnFast.Infrastructure.Enhancers;
 using LearnFast.Infrastructure.Git;
+using LearnFast.Infrastructure.Grading;
 using LearnFast.Infrastructure.Llm;
+using LearnFast.Infrastructure.Packaging;
 using LearnFast.Infrastructure.Persistence;
 using LearnFast.Infrastructure.Retrieval;
 using LearnFast.Infrastructure.Speech;
@@ -70,6 +73,7 @@ public sealed class DesktopAppRuntime : IDisposable
         Onboarding = LoadJsonSync(Path.Combine(ConfigDirectory, "onboarding.json"), ContractsJsonContext.Default.OnboardingStatePayload)
             ?? new OnboardingStatePayload();
         AsrConfig = new AsrConfigPayload();
+        EnhancersConfig = new EnhancersConfigPayload();
         LlmConfig = new LlmProviderConfigPayload
         {
             ProviderKey = "deepseek",
@@ -101,6 +105,11 @@ public sealed class DesktopAppRuntime : IDisposable
             BuildCapabilitySnapshot,
             GitHistory);
         CourseEdits = new CourseEditService(CourseRepository, Grading, GitHistory);
+        Tts = new TtsService(() => EnhancersConfig.Tts, DataDirectory);
+        AudioTranscriber = new AudioIngestTranscriber(SpeechRecognizer, CourseRepository);
+        Enhancers = new EnhancerClients(() => EnhancersConfig);
+        Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
+        OpenEndedGrader = new OpenEndedGradingService(CreateTutorChatClient);
     }
 
     public string ConfigDirectory { get; }
@@ -121,11 +130,17 @@ public sealed class DesktopAppRuntime : IDisposable
     public HybridRetrievalService RetrievalService { get; }
     public TutorService TutorService { get; }
     public CourseEditService CourseEdits { get; }
+    public TtsService Tts { get; }
+    public AudioIngestTranscriber AudioTranscriber { get; }
+    public EnhancerClients Enhancers { get; }
+    public LfpackArchiveService Lfpack { get; }
+    public OpenEndedGradingService OpenEndedGrader { get; }
 
     public AppSettingsPayload Settings { get; private set; }
     public UiThemePayload Theme { get; private set; }
     public OnboardingStatePayload Onboarding { get; private set; }
     public AsrConfigPayload AsrConfig { get; private set; }
+    public EnhancersConfigPayload EnhancersConfig { get; private set; }
     public LlmProviderConfigPayload LlmConfig { get; private set; }
 
     public CapabilityProfile BuildCapabilitySnapshot() => new()
@@ -135,7 +150,11 @@ public sealed class DesktopAppRuntime : IDisposable
         SupportsReasoningEffort = LlmConfig.SupportsReasoningEffort,
         ContextWindowTokens = LlmConfig.ContextWindowTokens,
         LocalAsrAvailable = SherpaOnnxRuntimeProbe.Probe(AsrConfig.LocalModelDir).IsReady,
-        OnlineAsrAvailable = string.Equals(AsrConfig.ProviderType, "online", StringComparison.OrdinalIgnoreCase) && AsrConfig.OnlineConsent
+        OnlineAsrAvailable = string.Equals(AsrConfig.ProviderType, "online", StringComparison.OrdinalIgnoreCase) && AsrConfig.OnlineConsent,
+        VisionAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Vision),
+        ImageGenerationAvailable = EnhancerClients.IsCardReady(EnhancersConfig.ImageGeneration),
+        LocalTtsAvailable = EnhancersConfig.Tts.Enabled && string.Equals(EnhancersConfig.Tts.ProviderType, "local", StringComparison.OrdinalIgnoreCase),
+        OnlineTtsAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Tts) && string.Equals(EnhancersConfig.Tts.ProviderType, "online", StringComparison.OrdinalIgnoreCase)
     };
 
     public string PreviewLlmRequestUri()
@@ -189,6 +208,13 @@ public sealed class DesktopAppRuntime : IDisposable
         await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "asr", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task SaveEnhancersConfigAsync(EnhancersConfigPayload config, CancellationToken cancellationToken = default)
+    {
+        EnhancersConfig = config;
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.EnhancersConfigPayload);
+        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "enhancers", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<CourseManifestPayload> EnsureOrRestoreSampleCourseAsync(CancellationToken cancellationToken = default)
     {
         await BuiltinSampleCourseFactory.SaveIntoRepositoryAsync(CourseRepository, cancellationToken).ConfigureAwait(false);
@@ -199,6 +225,8 @@ public sealed class DesktopAppRuntime : IDisposable
     public void Dispose()
     {
         SpeechRecognizer.Dispose();
+        Tts.Dispose();
+        Enhancers.Dispose();
         _embeddingClient.Dispose();
         _rerankService.Dispose();
     }

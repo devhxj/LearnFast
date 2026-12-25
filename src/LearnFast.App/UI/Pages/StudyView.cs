@@ -19,6 +19,7 @@ public sealed class StudyView : Component
     public bool ShowTutorSidebar { get; set; }
     public Action? OnStateChanged { get; init; }
     public Action<string>? OnOpenSideQuestion { get; init; }
+    public Action? OnReadAloudStep { get; init; }
 
     protected override Node Build()
     {
@@ -40,6 +41,7 @@ public sealed class StudyView : Component
         modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_free"), State.Mode == StudyWalkMode.Free, () => { State.Mode = StudyWalkMode.Free; OnStateChanged?.Invoke(); }));
         modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); }));
         modeRow.Children.Add(ModePill(p, AppStrings.Get("nav.tutor"), ShowTutorSidebar, () => { ShowTutorSidebar = !ShowTutorSidebar; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.read_aloud"), false, () => OnReadAloudStep?.Invoke()));
         top.Children.Add(modeRow);
         root.Children.Add(top);
 

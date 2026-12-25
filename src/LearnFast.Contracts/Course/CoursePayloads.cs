@@ -126,10 +126,19 @@ public sealed record ExercisePayload
     public string Solution { get; init; } = string.Empty;
     public IReadOnlyList<string> Refs { get; init; } = [];
     public ExerciseReviewPayload Review { get; init; } = new();
+    public IReadOnlyList<RubricCriterionPayload>? RubricCriteria { get; init; }
+    public IReadOnlyList<DiagramLabelTargetPayload>? LabelTargets { get; init; }
+    public IReadOnlyList<double>? PredictionSamplePoints { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
+
+/// <summary>开放题评分细则单条维度（二期 M2.3）。</summary>
+public sealed record RubricCriterionPayload(string Id, string Title, double MaxPoints, string? Description = null);
+
+/// <summary>图上标注题目标锚点（绑定封闭绘图原语的 <c>part_id</c>，二期 M2.3）。</summary>
+public sealed record DiagramLabelTargetPayload(string PartId, string Label);
 
 /// <summary>表达式题变量的采样定义域。</summary>
 public sealed record VariableDomainPayload
@@ -159,16 +168,29 @@ public sealed record CardPayload
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
-/// <summary>二期预留：带占位符与固定种子的练习模板契约。</summary>
+/// <summary>二期参数化练习模板（固定种子确定性生成，不调用模型）。</summary>
 public sealed record ExerciseTemplatePayload
 {
     public required string Id { get; init; }
     public required string TopicId { get; init; }
     public required string Pattern { get; init; }
     public int DefaultSeed { get; init; }
+    public string? ExerciseType { get; init; }
+    public string? AnswerExpression { get; init; }
+    public double? Tolerance { get; init; }
+    public string? Unit { get; init; }
+    public Dictionary<string, TemplateParameterSpecPayload>? Parameters { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
+}
+
+/// <summary>模板占位符取值规则（整数区间或离散选项）。</summary>
+public sealed record TemplateParameterSpecPayload
+{
+    public int? Min { get; init; }
+    public int? Max { get; init; }
+    public IReadOnlyList<string>? Choices { get; init; }
 }
 
 /// <summary>可溯源引用定位契约。</summary>

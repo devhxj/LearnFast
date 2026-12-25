@@ -94,6 +94,18 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(CourseUndoFileEntryPayload))]
 [JsonSerializable(typeof(CourseCommitSummaryPayload))]
 [JsonSerializable(typeof(CourseCommitDiffPayload))]
+[JsonSerializable(typeof(RubricCriterionPayload))]
+[JsonSerializable(typeof(DiagramLabelTargetPayload))]
+[JsonSerializable(typeof(TemplateParameterSpecPayload))]
+[JsonSerializable(typeof(MistakeBookViewItemPayload))]
+[JsonSerializable(typeof(StudyHeatmapDayPayload))]
+[JsonSerializable(typeof(TopicMasteryStatPayload))]
+[JsonSerializable(typeof(LearningStatsPayload))]
+[JsonSerializable(typeof(OpenEndedGradePayload))]
+[JsonSerializable(typeof(EnhancerProviderCardPayload))]
+[JsonSerializable(typeof(EnhancersConfigPayload))]
+[JsonSerializable(typeof(LfpackEntryPayload))]
+[JsonSerializable(typeof(LfpackManifestPayload))]
 public sealed partial class ContractsJsonContext : JsonSerializerContext
 {
 }
