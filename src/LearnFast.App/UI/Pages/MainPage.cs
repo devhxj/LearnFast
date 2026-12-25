@@ -1,61 +1,437 @@
 using AwA.Arc.Motion;
 using AwAUI;
 using AwAUI.UI;
+using LearnFast.App.Composition;
+using LearnFast.App.UI.Components;
+using LearnFast.App.UI.Localization;
+using LearnFast.App.UI.Styles;
+using LearnFast.Contracts.App;
+using LearnFast.Infrastructure.Speech;
 
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>
-/// M0 Batch A 最小桌面壳页面（暖纸语义色令牌），用于验证 AwAUI 与 AwA.Arc 在 NativeAOT 下可启动并响应交互。
+/// M1.5 桌面主壳：顶部五入口导航（今日/课程/复习/模拟考/导师）、暖纸/松墨双主题、
+/// 首次启动五步向导（含示例课复制与麦克风检测）与完整设置视图。
 /// </summary>
 public sealed class MainPage : Component
 {
-    private readonly State<int> _clicks = new(0);
+    public const string TabToday = "today";
+    public const string TabCourses = "courses";
+    public const string TabReview = "review";
+    public const string TabExam = "exam";
+    public const string TabTutor = "tutor";
+    public const string TabSettings = "settings";
+    public const string TabOnboarding = "onboarding";
+
+    private readonly State<string> _activeTab = new(TabToday);
+    private readonly State<string> _themeMode = new("warm_paper");
+    private readonly State<int> _onboardingStep = new(1);
+    private readonly State<string> _statusBanner = new(string.Empty);
+    private readonly State<bool> _sampleCourseReady = new(false);
+    private readonly State<string> _selectedProtocol = new("chat_completions");
+    private readonly State<string> _motionLevel = new("system");
+    private readonly State<int> _micVersion = new(0);
+
+    private DesktopAppRuntime? _runtime;
+    private bool _initialized;
 
     public bool SoftwareMode { get; init; }
+    public DesktopAppRuntime? Runtime { get; init; }
+    public string InitialTab { get; init; } = TabToday;
+    public string InitialThemeMode { get; init; } = "warm_paper";
+
+    private void EnsureInitializedFromProps()
+    {
+        if (_initialized)
+        {
+            return;
+        }
+
+        _initialized = true;
+        _runtime = Runtime;
+        _activeTab.Value = InitialTab;
+        _themeMode.Value = Runtime?.Theme.Mode is { Length: > 0 } m && InitialThemeMode == "warm_paper" ? m : InitialThemeMode;
+        _onboardingStep.Value = Runtime?.Onboarding.CurrentStep ?? 1;
+        _sampleCourseReady.Value = Runtime?.Onboarding.SampleCourseCopied ?? false;
+        _selectedProtocol.Value = Runtime?.LlmConfig.Protocol ?? "chat_completions";
+        _motionLevel.Value = Runtime?.Theme.MotionLevel ?? "system";
+    }
+
+    protected override void OnMount()
+    {
+        base.OnMount();
+        EnsureInitializedFromProps();
+    }
 
     protected override Node Build()
     {
+        EnsureInitializedFromProps();
+        var palette = ThemePalette.Resolve(_themeMode.Value);
+        var tab = _activeTab.Value;
         var spring = SpringSpec.FromVisual(0.28, 0.15);
-        var modeText = SoftwareMode ? "软件渲染 (--software)" : "默认渲染 (GPU 优先，自动回退软件)";
+
+        var body = tab switch
+        {
+            TabSettings => BuildSettingsView(palette),
+            TabOnboarding => BuildOnboardingView(palette),
+            TabCourses => BuildEmptyCard(palette, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample),
+            TabReview => BuildEmptyCard(palette, AppStrings.Get("review.empty_title"), AppStrings.Get("review.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses),
+            TabExam => BuildEmptyCard(palette, AppStrings.Get("exam.empty_title"), AppStrings.Get("exam.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses),
+            TabTutor => BuildEmptyCard(palette, AppStrings.Get("tutor.phase2_title"), AppStrings.Get("tutor.phase2_desc"), AppStrings.Get("nav.today"), () => _activeTab.Value = TabToday),
+            _ => BuildTodayView(palette, spring)
+        };
 
         return new Div
         {
-            Style = "display: flex; flex-direction: column; gap: 16px; padding: 32px; background-color: #F5EFE4; color: #2A2823; min-height: 100%;",
+            Style = $"display: flex; flex-direction: column; min-height: 100%; background-color: {palette.Paper}; color: {palette.Ink};",
             Children =
             {
-                new Text("LearnFast · M0 Batch A")
-                {
-                    Style = "font-size: 26px; font-weight: 600; color: #2A2823;"
-                },
-                new Text("把原始课件做熟成打开就能学的课程包。")
-                {
-                    Style = "font-size: 15px; color: #6B655A;"
-                },
+                BuildTopBar(palette, tab),
                 new Div
                 {
-                    Style = "padding: 16px 20px; border-radius: 10px; background-color: #FCF8F0; border: 1px solid #E3DACB; display: flex; flex-direction: column; gap: 8px;",
+                    Style = "display: flex; flex-direction: column; gap: 16px; padding: 24px 32px; flex: 1;",
                     Children =
                     {
-                        new Text($"渲染模式：{modeText}")
-                        {
-                            Style = "font-size: 14px; color: #2E5E78;"
-                        },
-                        new Text($"Arc 弹簧刚度：{spring.Stiffness:F1} · 阻尼：{spring.Damping:F2}")
-                        {
-                            Style = "font-size: 13px; color: #6B655A;"
-                        },
-                        new Div
-                        {
-                            Style = "margin-top: 8px; padding: 8px 16px; border-radius: 6px; background-color: #2E5E78; color: #FCF8F0; width: 160px; cursor: pointer;",
-                            OnClick = _ => _clicks.Value++,
-                            Children =
-                            {
-                                Text.Bind(() => $"交互冒烟点击：{_clicks.Value}")
-                            }
-                        }
+                        body,
+                        BuildStatusFooter(palette)
                     }
                 }
             }
         };
+    }
+
+    private Node BuildTopBar(ThemePalette p, string activeTab)
+    {
+        (string Id, string Label, string Hint)[] navItems =
+        [
+            (TabToday, AppStrings.Get("nav.today"), "Ctrl+1"),
+            (TabCourses, AppStrings.Get("nav.courses"), "Ctrl+2"),
+            (TabReview, AppStrings.Get("nav.review"), "Ctrl+3"),
+            (TabExam, AppStrings.Get("nav.exam"), "Ctrl+4"),
+            (TabTutor, AppStrings.Get("nav.tutor"), "Ctrl+5")
+        ];
+
+        var bar = new Div
+        {
+            Style = $"display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: 12px 24px; background-color: {p.Card}; border-bottom: 1px solid {p.Border}; gap: 16px;"
+        };
+
+        var leftGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 12px;" };
+        leftGroup.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 18px; font-weight: 700; color: {p.Ink}; margin-right: 8px;" });
+
+        foreach (var item in navItems)
+        {
+            var isSelected = activeTab == item.Id;
+            leftGroup.Children.Add(new Div
+            {
+                Style = $"padding: 6px 12px; border-radius: 8px; cursor: pointer; background-color: {(isSelected ? p.Paper : p.Card)}; border: 1px solid {(isSelected ? p.Indigo : p.Border)};",
+                OnClick = _ => _activeTab.Value = item.Id,
+                Children =
+                {
+                    new Text(item.Label)
+                    {
+                        Style = $"font-size: 14px; font-weight: {(isSelected ? "600" : "400")}; color: {(isSelected ? p.Indigo : p.Ink)};"
+                    }
+                }
+            });
+        }
+
+        var rightGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px;" };
+        rightGroup.Children.Add(new Div
+        {
+            Style = $"padding: 6px 10px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
+            OnClick = _ => ToggleTheme(),
+            Children =
+            {
+                new Text(p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine"))
+                {
+                    Style = $"font-size: 13px; color: {p.Ink};"
+                }
+            }
+        });
+
+        rightGroup.Children.Add(new Div
+        {
+            Style = $"padding: 6px 10px; border-radius: 8px; background-color: {(activeTab == TabOnboarding ? p.Paper : p.Card)}; border: 1px solid {p.Border}; cursor: pointer;",
+            OnClick = _ => _activeTab.Value = TabOnboarding,
+            Children = { new Text("向导") { Style = $"font-size: 13px; color: {p.MutedInk};" } }
+        });
+
+        rightGroup.Children.Add(new Div
+        {
+            Style = $"padding: 6px 12px; border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer;",
+            OnClick = _ => _activeTab.Value = TabSettings,
+            Children =
+            {
+                new Text(AppStrings.Get("nav.settings"))
+                {
+                    Style = $"font-size: 13px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};"
+                }
+            }
+        });
+
+        bar.Children.Add(leftGroup);
+        bar.Children.Add(rightGroup);
+        return bar;
+    }
+
+    private Node BuildTodayView(ThemePalette p, SpringSpec spring)
+    {
+        var modeText = SoftwareMode ? "软件渲染 (--software)" : "默认渲染 (GPU 优先)";
+        var sampleText = _sampleCourseReady.Value ? AppStrings.Get("courses.sample_ready") : AppStrings.Get("today.empty_desc");
+
+        var card = BuildEmptyCard(
+            p,
+            AppStrings.Get("today.empty_title"),
+            sampleText,
+            AppStrings.Get("today.open_sample"),
+            TriggerCopySample);
+
+        var info = new Div
+        {
+            Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 6px;",
+            Children =
+            {
+                new Text(AppStrings.Get("app.tagline")) { Style = $"font-size: 14px; color: {p.Ink};" },
+                new Text($"渲染：{modeText} · 弹簧刚度：{spring.Stiffness:F1} · 主题：{p.ModeId}") { Style = $"font-size: 12px; color: {p.MutedInk};" }
+            }
+        };
+
+        var root = new Div { Style = "display: flex; flex-direction: column; gap: 16px;" };
+        root.Children.Add(card);
+        root.Children.Add(info);
+        if (_runtime is not null)
+        {
+            _ = _micVersion.Value;
+            root.Children.Add(new DictationMicButton
+            {
+                Controller = _runtime.Dictation,
+                Palette = p,
+                OnProbeRequested = ProbeMicrophone,
+                OnUndoRequested = UndoDictation
+            });
+        }
+
+        return root;
+    }
+
+    private Node BuildOnboardingView(ThemePalette p)
+    {
+        var step = Math.Clamp(_onboardingStep.Value, 1, 5);
+        var stepTitle = step switch
+        {
+            1 => AppStrings.Get("onboarding.step1"),
+            2 => AppStrings.Get("onboarding.step2"),
+            3 => AppStrings.Get("onboarding.step3"),
+            4 => AppStrings.Get("onboarding.step4"),
+            _ => AppStrings.Get("onboarding.step5")
+        };
+        var stepDetail = step switch
+        {
+            1 => $"配置目录与数据目录分离，当前数据目录：{_runtime?.DataDirectory ?? "默认应用数据目录"}",
+            2 => "默认预设 DeepSeek，也可添加五种协议任意供应商；无模型同样可离线打开示例课。",
+            3 => "选择中英自动/固定语言并探测麦克风。若无麦克风，可稍后在设置页补齐，界面将持续提示。",
+            4 => "点击下方按钮复制原创示例课程《三角函数与单位圆》（覆盖全部 8 类内容块与 6 种题型）。",
+            _ => "准备就绪！随时可进入今日计划或新建第一门课。"
+        };
+
+        var panel = new Div
+        {
+            Style = $"padding: 24px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 14px;",
+            Children =
+            {
+                new Text(AppStrings.Get("onboarding.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" },
+                new Text($"{stepTitle}（第 {step} / 5 步）") { Style = $"font-size: 16px; font-weight: 600; color: {p.Indigo};" },
+                new Text(stepDetail) { Style = $"font-size: 14px; color: {p.MutedInk};" }
+            }
+        };
+
+        if (step == 3)
+        {
+            panel.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.probe_mic"), p.Indigo, ProbeMicrophone));
+        }
+        else if (step == 4)
+        {
+            panel.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.copy_sample"), p.Moss, TriggerCopySample));
+        }
+
+        var controls = new Div { Style = "display: flex; flex-direction: row; gap: 10px; margin-top: 8px;" };
+        if (step > 1)
+        {
+            controls.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.prev"), p.MutedInk, () => _onboardingStep.Value = step - 1));
+        }
+
+        if (step < 5)
+        {
+            controls.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.next"), p.Indigo, () => _onboardingStep.Value = step + 1));
+        }
+        else
+        {
+            controls.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.finish"), p.Moss, () => _activeTab.Value = TabToday));
+        }
+
+        panel.Children.Add(controls);
+        return panel;
+    }
+
+    private Node BuildSettingsView(ThemePalette p)
+    {
+        var urlPreview = _runtime?.PreviewLlmRequestUri() ?? "https://api.deepseek.com/v1/chat/completions";
+        var sections = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
+        sections.Children.Add(new Text(AppStrings.Get("settings.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
+
+        // 1. 文本模型（五协议）
+        var protoRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
+        foreach (var proto in new[] { "chat_completions", "responses", "anthropic_messages", "google_interactions", "google_generate_content" })
+        {
+            var isCur = _selectedProtocol.Value == proto;
+            protoRow.Children.Add(new Div
+            {
+                Style = $"padding: 4px 10px; border-radius: 6px; cursor: pointer; background-color: {(isCur ? p.Indigo : p.Paper)}; border: 1px solid {p.Border};",
+                OnClick = _ => _selectedProtocol.Value = proto,
+                Children = { new Text(proto) { Style = $"font-size: 12px; color: {(isCur ? p.Card : p.Ink)};" } }
+            });
+        }
+
+        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.llm"),
+            new Text($"{AppStrings.Get("settings.preview_url")}：{urlPreview}") { Style = $"font-size: 12px; color: {p.MutedInk};" },
+            protoRow,
+            BuildActionButton(p, AppStrings.Get("settings.probe_tools"), p.Indigo, () => _statusBanner.Value = "工具探测需填写真实供应商密钥；离线演示已自动启用 FakeChatClient。")));
+
+        // 2. 检索与重排 / OCR / 口述
+        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.retrieval"),
+            new Text("嵌入与重排默认关闭，纯词法 FTS5 / 倒排表基线立即可用。") { Style = $"font-size: 13px; color: {p.MutedInk};" }));
+
+        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.ocr"),
+            new Text("内嵌 ChineseV6Small 纯 C# 模型（AVX2 加速，无 GPU 要求）。") { Style = $"font-size: 13px; color: {p.MutedInk};" }));
+
+        var speechProbeMsg = _runtime?.Dictation.StatusMessage ?? AppStrings.Get("mic.hold_hint");
+        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.speech"),
+            new Text(speechProbeMsg) { Style = $"font-size: 13px; color: {p.MutedInk};" },
+            BuildActionButton(p, AppStrings.Get("onboarding.probe_mic"), p.Indigo, ProbeMicrophone)));
+
+        // 3. 外观与动效 + 示例课恢复
+        var appearRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.warm"), p.Indigo, () => SetTheme("warm_paper")));
+        appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.pine"), p.Indigo, () => SetTheme("pine_ink")));
+        appearRow.Children.Add(BuildActionButton(p, $"动效：{_motionLevel.Value}", p.MutedInk, CycleMotionLevel));
+        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.appearance"), appearRow));
+
+        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.data"),
+            new Text($"数据目录：{_runtime?.DataDirectory ?? "默认位置"}") { Style = $"font-size: 12px; color: {p.MutedInk};" },
+            BuildActionButton(p, AppStrings.Get("settings.restore_sample"), p.Moss, TriggerCopySample)));
+
+        return sections;
+    }
+
+    private static Node BuildSettingsCard(ThemePalette p, string title, params Node[] contents)
+    {
+        var card = new Div
+        {
+            Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;",
+            Children = { new Text(title) { Style = $"font-size: 15px; font-weight: 600; color: {p.Ink};" } }
+        };
+
+        foreach (var node in contents)
+        {
+            card.Children.Add(node);
+        }
+
+        return card;
+    }
+
+    private static Node BuildEmptyCard(ThemePalette p, string title, string desc, string ctaLabel, Action onCta) => new Div
+    {
+        Style = $"padding: 28px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 12px;",
+        Children =
+        {
+            new Text(title) { Style = $"font-size: 20px; font-weight: 600; color: {p.Ink};" },
+            new Text(desc) { Style = $"font-size: 14px; color: {p.MutedInk};" },
+            BuildActionButton(p, ctaLabel, p.Indigo, onCta)
+        }
+    };
+
+    private static Node BuildActionButton(ThemePalette p, string label, string bgHex, Action onClick) => new Div
+    {
+        Style = $"padding: 8px 16px; border-radius: 8px; background-color: {bgHex}; color: {p.Card}; cursor: pointer; align-self: flex-start;",
+        OnClick = _ => onClick(),
+        Children = { new Text(label) { Style = $"font-size: 13px; color: {p.Card};" } }
+    };
+
+    private Node BuildStatusFooter(ThemePalette p) =>
+        string.IsNullOrWhiteSpace(_statusBanner.Value)
+            ? new Div()
+            : new Div
+            {
+                Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Indigo};",
+                Children = { new Text(_statusBanner.Value) { Style = $"font-size: 13px; color: {p.Ink};" } }
+            };
+
+    private void ToggleTheme() => SetTheme(_themeMode.Value == "pine_ink" ? "warm_paper" : "pine_ink");
+
+    private void SetTheme(string mode)
+    {
+        _themeMode.Value = mode;
+        if (_runtime is not null)
+        {
+            _ = _runtime.SaveThemeAsync(_runtime.Theme with { Mode = mode });
+        }
+    }
+
+    private void CycleMotionLevel()
+    {
+        var next = _motionLevel.Value switch
+        {
+            "system" => "full",
+            "full" => "reduced",
+            "reduced" => "off",
+            _ => "system"
+        };
+        _motionLevel.Value = next;
+    }
+
+    private void ProbeMicrophone()
+    {
+        if (_runtime is null)
+        {
+            _statusBanner.Value = "尚未初始化运行时，无法探测麦克风。";
+            return;
+        }
+
+        var result = _runtime.Dictation.RefreshAvailability();
+        _micVersion.Value++;
+        _statusBanner.Value = _runtime.Dictation.StatusMessage;
+        _ = _runtime.SaveOnboardingAsync(_runtime.Onboarding with { MicChecked = true, MicAvailable = result.IsAvailable });
+    }
+
+    private void UndoDictation()
+    {
+        if (_runtime?.Dictation.UndoLastCorrection() is not null)
+        {
+            _micVersion.Value++;
+            _statusBanner.Value = _runtime.Dictation.StatusMessage;
+        }
+    }
+
+    private void TriggerCopySample()
+    {
+        if (_runtime is null)
+        {
+            _sampleCourseReady.Value = true;
+            _statusBanner.Value = "演示模式：内置示例课《三角函数与单位圆》已就绪。";
+            return;
+        }
+
+        try
+        {
+            var manifest = _runtime.EnsureOrRestoreSampleCourseAsync().GetAwaiter().GetResult();
+            _sampleCourseReady.Value = true;
+            _statusBanner.Value = $"示例课程《{manifest.Title}》已写入数据目录。";
+        }
+        catch (Exception ex)
+        {
+            _statusBanner.Value = $"恢复示例课失败：{ex.Message}";
+        }
     }
 }

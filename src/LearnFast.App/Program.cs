@@ -35,7 +35,13 @@ public static class Program
             builder.UseSoftwareRenderer();
         }
 
-        return builder.Run(args, _ => new MainPage { SoftwareMode = softwareMode });
+        using var runtime = new LearnFast.App.Composition.DesktopAppRuntime();
+        return builder.Run(args, _ => new MainPage
+        {
+            SoftwareMode = softwareMode,
+            Runtime = runtime,
+            InitialTab = runtime.Onboarding.Completed ? MainPage.TabToday : MainPage.TabOnboarding
+        });
     }
 
     private static bool HasFlag(string[] args, string flag) =>
