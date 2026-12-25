@@ -143,6 +143,67 @@ public static class CourseExporter
         return sb.ToString();
     }
 
+    /// <summary>导出可直接打印或「另存为 PDF」的封闭转义 HTML 试卷（零脚本、无外链）。</summary>
+    public static string ExportPrintableExamHtml(
+        CourseManifestPayload manifest,
+        ExamInstancePayload exam,
+        IReadOnlyDictionary<string, ExercisePayload> exercisesById,
+        bool includeAnswerKey = true)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(exam);
+        ArgumentNullException.ThrowIfNull(exercisesById);
+
+        var htmlLang = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(manifest.Language) ? "zh-Hans" : manifest.Language);
+        var sb = new StringBuilder();
+        sb.AppendLine("<!doctype html>");
+        sb.AppendLine($"<html lang=\"{htmlLang}\"><head><meta charset=\"utf-8\">");
+        sb.AppendLine($"<title>{System.Net.WebUtility.HtmlEncode(manifest.Title)} - {System.Net.WebUtility.HtmlEncode(exam.ExamId)}</title>");
+        sb.AppendLine("<style>body{font-family:system-ui,sans-serif;max-width:780px;margin:24px auto;padding:0 16px;color:#2A2823;line-height:1.6}h1{border-bottom:1px solid #C8C1B4;padding-bottom:8px}.q{margin:18px 0;break-inside:avoid}.opts{margin:6px 0 0 20px}@media print{body{margin:0;max-width:none}.page-break{page-break-before:always}}</style>");
+        sb.AppendLine("</head><body>");
+        sb.AppendLine($"<h1>{System.Net.WebUtility.HtmlEncode(manifest.Title)} — {System.Net.WebUtility.HtmlEncode(exam.ExamId)}</h1>");
+        sb.AppendLine($"<p>Seed: {exam.Seed} · Questions: {exam.QuestionIds.Count}</p>");
+
+        for (var i = 0; i < exam.QuestionIds.Count; i++)
+        {
+            if (!exercisesById.TryGetValue(exam.QuestionIds[i], out var ex))
+            {
+                continue;
+            }
+
+            sb.AppendLine($"<section class=\"q\"><h3>{i + 1}. {System.Net.WebUtility.HtmlEncode(ex.Prompt)}</h3>");
+            if (ex.Options is { Count: > 0 })
+            {
+                sb.AppendLine("<ol class=\"opts\" type=\"A\">");
+                foreach (var opt in ex.Options)
+                {
+                    sb.AppendLine($"<li>{System.Net.WebUtility.HtmlEncode(opt)}</li>");
+                }
+
+                sb.AppendLine("</ol>");
+            }
+
+            sb.AppendLine("</section>");
+        }
+
+        if (includeAnswerKey)
+        {
+            sb.AppendLine("<section class=\"page-break\"><h2>Answer Key</h2><ol>");
+            for (var i = 0; i < exam.QuestionIds.Count; i++)
+            {
+                if (exercisesById.TryGetValue(exam.QuestionIds[i], out var ex))
+                {
+                    sb.AppendLine($"<li><code>{System.Net.WebUtility.HtmlEncode(ex.Answer?.GetRawText() ?? "-")}</code> — {System.Net.WebUtility.HtmlEncode(ex.Solution)}</li>");
+                }
+            }
+
+            sb.AppendLine("</ol></section>");
+        }
+
+        sb.AppendLine("</body></html>");
+        return sb.ToString();
+    }
+
     /// <summary>导出 RFC 4180 闪卡 CSV，并中和 Excel 公式注入前缀（= / + / - / @）。</summary>
     public static string ExportFlashcardsCsv(IReadOnlyList<CardPayload> cards)
     {

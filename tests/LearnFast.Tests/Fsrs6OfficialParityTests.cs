@@ -1,0 +1,180 @@
+using System.Text.Json;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Learning;
+using LearnFast.Core.Export;
+using LearnFast.Core.Scheduling;
+using Xunit;
+
+namespace LearnFast.Tests;
+
+/// <summary>
+/// 对拍 open-spaced-repetition FSRS-6 公开规范默认权重与闭式方程，并验证封闭转义 HTML 试卷导出安全约束。
+/// </summary>
+public sealed class Fsrs6OfficialParityTests
+{
+    private static readonly DateTimeOffset BaseUtc = new(2026, 12, 25, 8, 0, 0, TimeSpan.Zero);
+
+    // open-spaced-repetition FSRS-6 公开默认 21 参数（逐位核对）
+    private static readonly double[] SpecWeights =
+    [
+        0.212, 1.2931, 2.3065, 8.2956,
+        6.4133, 0.8334, 3.0194, 0.001,
+        1.8722, 0.1666, 0.796, 1.4835,
+        0.0614, 0.2629, 1.6483, 0.6014,
+        1.8729, 0.5425, 0.0912, 0.0658,
+        0.1542
+    ];
+
+    [Fact]
+    public void DefaultWeights_MatchPublishedFsrs6SpecDigitForDigit()
+    {
+        Assert.Equal(21, Fsrs6Scheduler.DefaultWeights.Length);
+        for (var i = 0; i < SpecWeights.Length; i++)
+        {
+            Assert.Equal(SpecWeights[i], Fsrs6Scheduler.DefaultWeights[i], precision: 12);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void InitialState_MatchesFsrs6InitStabilityAndDifficultyEquations(int rating)
+    {
+        var w = SpecWeights;
+        var scheduler = new Fsrs6Scheduler(w);
+        var fresh = new FsrsCardStatePayload { CardId = "k0", DueUtc = BaseUtc };
+
+        var (next, _) = scheduler.Review(fresh, rating, BaseUtc, $"init-{rating}");
+        var expectedS = Math.Max(0.1, w[rating - 1]);
+        var expectedD = Math.Clamp(w[4] - Math.Exp(w[5] * (rating - 1)) + 1.0, 1.0, 10.0);
+
+        Assert.Equal(expectedS, next.Stability, precision: 10);
+        Assert.Equal(expectedD, next.Difficulty, precision: 10);
+    }
+
+    [Fact]
+    public void ForgettingCurveAndInterval_MatchPowerLawDecayFormula()
+    {
+        var w = SpecWeights;
+        var decay = -w[20];
+        var factor = Math.Pow(0.9, 1.0 / decay) - 1.0;
+        var scheduler90 = new Fsrs6Scheduler(w, desiredRetention: 0.9);
+        var scheduler85 = new Fsrs6Scheduler(w, desiredRetention: 0.85);
+
+        const double stability = 12.5;
+        var card = new FsrsCardStatePayload
+        {
+            CardId = "k1",
+            State = "review",
+            Stability = stability,
+            Difficulty = 5.0,
+            LastReviewUtc = BaseUtc,
+            DueUtc = BaseUtc.AddDays(stability)
+        };
+
+        foreach (var elapsed in new[] { 0.0, 1.0, stability, 2.5 * stability })
+        {
+            var expectedR = Math.Pow(1.0 + factor * elapsed / stability, decay);
+            Assert.Equal(expectedR, scheduler90.Retrievability(card, BaseUtc.AddDays(elapsed)), precision: 10);
+        }
+
+        var expectedI90 = Math.Max(1, (int)Math.Round(stability / factor * (Math.Pow(0.9, 1.0 / decay) - 1.0)));
+        var expectedI85 = Math.Max(1, (int)Math.Round(stability / factor * (Math.Pow(0.85, 1.0 / decay) - 1.0)));
+        Assert.Equal(expectedI90, scheduler90.NextIntervalDays(stability));
+        Assert.Equal(expectedI85, scheduler85.NextIntervalDays(stability));
+        Assert.True(scheduler85.NextIntervalDays(stability) > scheduler90.NextIntervalDays(stability));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void SameDayAndCrossDayTransitions_MatchFsrs6ClosedFormEquations(int rating)
+    {
+        var w = SpecWeights;
+        var scheduler = new Fsrs6Scheduler(w);
+        var d0 = Math.Clamp(w[4] - Math.Exp(w[5] * (4 - 1)) + 1.0, 1.0, 10.0);
+        var card = new FsrsCardStatePayload
+        {
+            CardId = "k2",
+            State = "review",
+            Stability = 10.0,
+            Difficulty = 5.5,
+            LastReviewUtc = BaseUtc,
+            DueUtc = BaseUtc.AddDays(10)
+        };
+
+        var expectedDelta = -w[6] * (rating - 3);
+        var expectedDamped = card.Difficulty + expectedDelta * ((10.0 - card.Difficulty) / 9.0);
+        var expectedD = Math.Clamp(w[7] * d0 + (1.0 - w[7]) * expectedDamped, 1.0, 10.0);
+
+        // 同日复习（间隔 2 小时 < 1 天）
+        var (sameDayNext, _) = scheduler.Review(card, rating, BaseUtc.AddHours(2), $"sd-{rating}");
+        var mult = Math.Exp(w[17] * (rating - 3 + w[18])) * Math.Pow(card.Stability, -w[19]);
+        if (rating >= 3)
+        {
+            mult = Math.Max(1.0, mult);
+        }
+
+        var expectedSameDayS = Math.Max(0.01, card.Stability * mult);
+        Assert.Equal(expectedSameDayS, sameDayNext.Stability, precision: 10);
+        Assert.Equal(expectedD, sameDayNext.Difficulty, precision: 10);
+        if (rating >= 3)
+        {
+            Assert.True(sameDayNext.Stability >= card.Stability);
+        }
+
+        // 跨日复习（间隔 10 天）
+        var crossTime = BaseUtc.AddDays(10);
+        var r = scheduler.Retrievability(card, crossTime);
+        var (crossNext, _) = scheduler.Review(card, rating, crossTime, $"cd-{rating}");
+        var expectedCrossS = rating == 1
+            ? Math.Clamp(w[11] * Math.Pow(expectedD, -w[12]) * (Math.Pow(card.Stability + 1.0, w[13]) - 1.0) * Math.Exp(w[14] * (1.0 - r)), 0.01, card.Stability)
+            : Math.Max(0.01, card.Stability * (1.0 + Math.Exp(w[8]) * (11.0 - expectedD) * Math.Pow(card.Stability, -w[9]) * (Math.Exp(w[10] * (1.0 - r)) - 1.0) * (rating == 2 ? w[15] : 1.0) * (rating == 4 ? w[16] : 1.0)));
+
+        Assert.Equal(expectedCrossS, crossNext.Stability, precision: 10);
+        Assert.Equal(expectedD, crossNext.Difficulty, precision: 10);
+    }
+
+    [Fact]
+    public void ExportPrintableExamHtml_EscapesUntrustedMarkupAndTogglesAnswerKey()
+    {
+        using var ansDoc = JsonDocument.Parse("0");
+        var manifest = new CourseManifestPayload
+        {
+            Id = "c-xss",
+            Title = "Calc <script>alert(1)</script>",
+            Language = "ja"
+        };
+        var ex = new ExercisePayload
+        {
+            Id = "e1",
+            Type = LearnFastDomainConstants.ExerciseTypes.SingleChoice,
+            TopicId = "t01",
+            Prompt = "Compute <img src=x onerror=alert(2)>?",
+            Options = ["<b>1</b>", "2"],
+            Answer = ansDoc.RootElement.Clone(),
+            Solution = "Because <script>bad()</script>."
+        };
+        var exam = new ExamInstancePayload { ExamId = "ex-1", CourseId = "c-xss", Seed = 42, QuestionIds = ["e1"] };
+        var map = new Dictionary<string, ExercisePayload> { ["e1"] = ex };
+
+        var noKey = CourseExporter.ExportPrintableExamHtml(manifest, exam, map, includeAnswerKey: false);
+        var withKey = CourseExporter.ExportPrintableExamHtml(manifest, exam, map, includeAnswerKey: true);
+
+        Assert.Contains("<html lang=\"ja\">", withKey, StringComparison.Ordinal);
+        Assert.Contains("@media print", withKey, StringComparison.Ordinal);
+        Assert.DoesNotContain("<script>", withKey, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<img ", withKey, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("http://", withKey, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("https://", withKey, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", withKey, StringComparison.Ordinal);
+        Assert.Contains("&lt;img src=x onerror=alert(2)&gt;", withKey, StringComparison.Ordinal);
+        Assert.DoesNotContain("Answer Key", noKey, StringComparison.Ordinal);
+        Assert.Contains("Answer Key", withKey, StringComparison.Ordinal);
+    }
+}

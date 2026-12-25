@@ -102,4 +102,44 @@ public sealed class LocalizationCjkEnTests
         var px = snapshot.GetPixel(1000, 650);
         Assert.True(themeMode == "pine_ink" ? px.R < 0.35f && px.G < 0.35f : px.R > 0.75f && px.G > 0.70f);
     }
+
+    [Fact]
+    public void DiagnosticLocalizer_MapsKnownCodesAcrossAllFourLocalesAndFallsBackGracefully()
+    {
+        string[] locales = ["zh-Hans", "ja", "ko", "en"];
+        string[] codes =
+        [
+            "anti_bot_or_auth_wall", "invalid_url", "non_https_scheme", "embedded_credentials",
+            "ssrf_private_or_loopback", "cross_origin_blocked", "mutating_http_method",
+            "auth_challenge_path", "mutating_lms_action", "read_only_allowed",
+            "tts_disabled", "empty_text", "missing_local_tts_model",
+            "online_tts_not_configured", "unsupported_tts_provider",
+            "asr_disabled", "missing_asr_model", "missing_asr_runtime",
+            "online_stream_unsupported", "online_asr_not_configured", "local_transcribe_pending",
+            "format_error", "empty_input", "invalid_number", "invalid_expression",
+            "domain_error", "wrong_unit", "missing_unit", "near_miss",
+            "form_not_factored", "requires_rubric_grader", "invalid_rubric",
+            "out_of_tolerance", "not_equivalent"
+        ];
+
+        foreach (var code in codes)
+        {
+            var values = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var locale in locales)
+            {
+                var localized = DiagnosticLocalizer.FormatForCulture(code, locale);
+                Assert.False(string.IsNullOrWhiteSpace(localized));
+                Assert.NotEqual($"diag.{code}", localized);
+                Assert.NotEqual(code, localized);
+                values.Add(localized);
+            }
+
+            // 四种语言应对同一诊断码给出各自本地化表述。
+            Assert.Equal(4, values.Count);
+        }
+
+        Assert.Equal("fallback text", DiagnosticLocalizer.FormatForCulture("unregistered_code", "en", "fallback text"));
+        Assert.Equal("unregistered_code", DiagnosticLocalizer.FormatForCulture("unregistered_code", "en"));
+        Assert.Equal("Unknown", DiagnosticLocalizer.FormatForCulture(null, "en"));
+    }
 }
