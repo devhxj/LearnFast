@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -37,6 +38,9 @@ public sealed record AtomicReadResult<T>(T? Value, bool RecoveredFromBackup, str
 /// </remarks>
 public static class AtomicJsonStore
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> PathLocks = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     public static string ComputeNormalizedSha256(ReadOnlySpan<byte> rawBytes)
     {
         var text = Encoding.UTF8.GetString(rawBytes);
@@ -97,71 +101,83 @@ public static class AtomicJsonStore
             throw new SchemaVersionMismatchException(filePath, payloadSchemaVersion, maxSupportedSchemaVersion);
         }
 
-        if (File.Exists(filePath))
-        {
-            var existingBytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
-            var existingSchema = TryPeekSchemaVersion(existingBytes);
-            if (existingSchema is { } onDiskVersion && onDiskVersion > maxSupportedSchemaVersion)
-            {
-                throw new SchemaVersionMismatchException(filePath, onDiskVersion, maxSupportedSchemaVersion);
-            }
-
-            if (expectedBaselineHash is not null)
-            {
-                var actualHash = ComputeNormalizedSha256(existingBytes);
-                if (!string.Equals(actualHash, expectedBaselineHash, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new BaselineHashMismatchException(filePath, expectedBaselineHash, actualHash);
-                }
-            }
-        }
-
-        var directory = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
-        var tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
-        var bakPath = filePath + ".bak";
-
+        // 同进程并发写同一路径（如做熟并行泳道写同一 topics/<topicId>.json）时须串行化，
+        // 避免 File.Exists 判定均返回 false 后第二次 File.Move 因目标已存在而抛出 IOException。
+        var fullPath = Path.GetFullPath(filePath);
+        var pathGate = PathLocks.GetOrAdd(fullPath, _ => new SemaphoreSlim(1, 1));
+        await pathGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, useAsync: true))
-            {
-                await fs.WriteAsync(jsonBytes, cancellationToken).ConfigureAwait(false);
-                await fs.FlushAsync(cancellationToken).ConfigureAwait(false);
-                fs.Flush(flushToDisk: true);
-            }
-
             if (File.Exists(filePath))
             {
-                File.Replace(tmpPath, filePath, bakPath, ignoreMetadataErrors: true);
+                var existingBytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
+                var existingSchema = TryPeekSchemaVersion(existingBytes);
+                if (existingSchema is { } onDiskVersion && onDiskVersion > maxSupportedSchemaVersion)
+                {
+                    throw new SchemaVersionMismatchException(filePath, onDiskVersion, maxSupportedSchemaVersion);
+                }
+
+                if (expectedBaselineHash is not null)
+                {
+                    var actualHash = ComputeNormalizedSha256(existingBytes);
+                    if (!string.Equals(actualHash, expectedBaselineHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new BaselineHashMismatchException(filePath, expectedBaselineHash, actualHash);
+                    }
+                }
             }
-            else
+
+            var directory = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(directory))
             {
-                File.Move(tmpPath, filePath);
+                Directory.CreateDirectory(directory);
             }
+
+            var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
+            var tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+            var bakPath = filePath + ".bak";
+
+            try
+            {
+                await using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, useAsync: true))
+                {
+                    await fs.WriteAsync(jsonBytes, cancellationToken).ConfigureAwait(false);
+                    await fs.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    fs.Flush(flushToDisk: true);
+                }
+
+                if (File.Exists(filePath))
+                {
+                    File.Replace(tmpPath, filePath, bakPath, ignoreMetadataErrors: true);
+                }
+                else
+                {
+                    File.Move(tmpPath, filePath);
+                }
+            }
+            catch
+            {
+                if (File.Exists(tmpPath))
+                {
+                    try
+                    {
+                        File.Delete(tmpPath);
+                    }
+                    catch
+                    {
+                        // 清理临时文件失败不掩盖原始异常。
+                    }
+                }
+
+                throw;
+            }
+
+            return ComputeNormalizedSha256(jsonBytes);
         }
-        catch
+        finally
         {
-            if (File.Exists(tmpPath))
-            {
-                try
-                {
-                    File.Delete(tmpPath);
-                }
-                catch
-                {
-                    // 清理临时文件失败不掩盖原始异常。
-                }
-            }
-
-            throw;
+            pathGate.Release();
         }
-
-        return ComputeNormalizedSha256(jsonBytes);
     }
 
     public static async Task AppendLineAsync<T>(
