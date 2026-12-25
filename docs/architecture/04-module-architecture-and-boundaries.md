@@ -304,7 +304,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 - 每门课一个 `index.sqlite`，随课程包走。
 - 片段按「资料页 → 段落」切分，带上标题路径和定位。本地 BGE 的片段上限 480 个字符，在线模型 1800 个字符。切片器的版本写进索引状态。
-- 索引里有片段表、词法表和 sqlite-vec 向量表。词法检索优先用 FTS5，随包的 SQLite 没有启用 FTS5 时在 Core 里自写倒排索引。词法分词统一做大小写与重音归一化，数字与公式整体成词、希腊字母按名；中文按单字切分，无空格查询用双字兜底，并支持短语和前缀匹配。
+| 索引里有片段表、词法表和 sqlite-vec 向量表。词法检索优先用 FTS5，随包的 SQLite 没有启用 FTS5 时在 Core 里自写倒排索引。词法分词统一做大小写与重音归一化，数字与公式整体成词、希腊字母按名；中文按单字切分，无空格查询用双字兜底，并支持短语和前缀匹配。（M0 V9 实测：`Microsoft.Data.Sqlite 11.0.1` 已启用 FTS5，`sqlite-vec 0.1.7-alpha.2.1` 的 `vec0.dll` 可正常加载与召回。） |
 - 模型、维度或切片器版本变化后需要重建。发布索引时把片段、向量和状态放在同一个事务里，失败则回滚。
 - 建索引期间课程内容变化时，保留旧索引并报告冲突。
 
@@ -367,7 +367,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 |---|---|
 | 包 | `Sdcb.SimdPaddleOCR` 3.0.0，以及 `Models.ChineseV6Small`、`Models.DocLayoutV4`、`Models.TableStructure`、`Models.DocumentOrientation`、`Models.DocumentUnwarping` |
 | 模型档位 | 默认 Small。Tiny 的字符错误率偏高，只给内存紧张的机器。Medium 在有 GPU 时可选 |
-| GPU | `OcrBackend.Auto`。有可用的 Vulkan 或 Metal 设备就用，否则留在 CPU。.NET 11 上是否可用待验证 |
+| GPU | `OcrBackend.Auto`。有可用的 Vulkan 或 Metal 设备就用，否则留在 CPU。注：`Sdcb.SimdPaddleOCR 3.0.0` 包描述注明 Vulkan/Metal GPU 后端为 `.NET 10 only`，`.NET 11` 下默认按 CPU 路径规划（待实机验证） |
 | 线程 | OCR 是计算密集任务，放进单独的工作队列，不与界面线程和嵌入推理抢核 |
 | 纠错 | OCR 结果连同课程主题交给文本模型纠错。只改字词，不改行数和顺序。改动在读取检查里高亮 |
 
@@ -378,7 +378,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 | 内容 | 引擎 | 说明 |
 |---|---|---|
 | 正文 | `AwAUI.Arc.StreamMark` | 流式 Markdown。自带的残缺语法补全也适合导师对话 |
-| 公式 | `AwAUI.Arc.StreamMark.RaTeX` | 托管层加原生库 `libratex_ffi`。Windows 和 Linux 的原生库由上游 `RaTeX` 包提供 |
+| 公式 | `AwAUI.Arc.StreamMark.RaTeX` | 托管层加原生库 `ratex_ffi.dll`（M0 V3 实测：上游 `RaTeX 1.0.0` 包自带 `win-x64` 原生库与完整 MIT/OFL 许可，且 `StreamMark.RaTeX.RaTeXEngine` 可直接命中渲染 5 类核心公式） |
 | 桌面入口 | `AwAUI.Desktop.App` | 统一打包 Windows/macOS/Linux 后端并按目标 RID 裁剪；默认自动检测平台，无需调用已过时的 `UsePlatformDetect()` |
 | 示意图 | `AwAUI.Arc.StreamMark.Mermaid` | 24 种图。`StreamMark.Mermaid.MermaidRenderer.RenderSvg` 直接得到 SVG（注意命名空间为 `StreamMark.Mermaid`） |
 | 封面与插画 | `AwAUI.Svg` | 解析后录制成 `DisplayList` 缓存 |
@@ -465,7 +465,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 | 缓存 | 生成的音频按引擎、音色、语速和文本的哈希缓存在数据目录的 `tts-cache/`，不进导出包 |
 | 线程 | 合成放进后台队列，按句流式产出，不阻塞界面 |
 
-- KokoroSharp 依赖 NumSharp、NAudio 和 Silk.NET。它在 NativeAOT 下能否干净发布待验证。不干净时改用 sherpa-onnx 的 C 接口，或只取它的推理部分。
+- KokoroSharp 依赖 NumSharp、NAudio 和 Silk.NET。M0 V5 探针还发现三方 `onnxruntime.dll` 版本冲突：`KokoroSharp.CPU 0.8.5` 带 `1.22.0` + `soft_oal.dll`，`sherpa-onnx 2.0.4` 带 `1.28.2`，而 BGE 检索拟用 `1.32.0`。因此默认优先使用 `sherpa-onnx` 统一承担语音识别与合成，避免混装冲突（待真实权重 AOT 推理压测与听感对比确认）。
 - Qwen3-TTS 的中文效果更好，但模型约 5.5 GB，只作为可选下载，不随包分发。
 
 ## 判分与调度

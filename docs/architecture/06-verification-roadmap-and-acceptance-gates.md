@@ -10,19 +10,19 @@
 |---|---|---|
 | V1 | 五个工程的骨架，AwAUI 加 AwA.Arc 的 Release win-x64 NativeAOT 发布 | 发布日志没有 IL 裁剪告警和动态代码告警。产物含 `LearnFast.exe`，不含 `LearnFast.App.dll` 和 `coreclr.dll`。软件渲染和 GPU 渲染下都能启动。构建后存在性断言覆盖原生库、模型和许可全文（Batch A 进度：AOT 零告警与无头自检已通过，真实桌面双模式窗口与后续批次原生库/模型/许可全文待验证，详见 [m0-report.md](../verification/m0-report.md)） |
 | V2 | MAF 1.29.0 的 Harness 与 Workflows 在 AOT 下的冒烟 | 一个 Harness 运行实例完成带工具调用的流式对话。验证结束原因与错误分离、上下文超 75% 裁剪、截断工具调用拦截、前缀提示缓存字段。工作流发出事件流并写出检查点，重启后从检查点恢复（Batch A 进度：已通过，实测细节见 [m0-report.md](../verification/m0-report.md)） |
-| V3 | 公式渲染 | Windows x64 上用 Arc 的 RaTeX 托管层加上游 `RaTeX` 的原生库，渲染课程里常见的公式：分式、根式、求和、积分、矩阵。核对上游包的许可证正文 |
-| V4 | Markdown 与 Mermaid | StreamMark 渲染正文、表格、代码块和行内公式。24 种 Mermaid 图各渲染一例，记录不支持的图种 |
-| V5 | 本地语音合成 | 用 sherpa-onnx 的 Kokoro 模型和 KokoroSharp 各朗读同一段中文课文，比较自然度、一段话的生成时间、内存和 AOT 发布日志。KokoroSharp 重点看它依赖的 NumSharp |
-| V6 | Sdcb.SimdPaddleOCR | 设置与不设 `IlcInstructionSet=avx2` 各发布一次，比较推理耗时。用真实的印刷讲义、白板照片和扫描件各测一组，记录字符错误率和手写效果。确认 GPU 后端在 .NET 11 上能否启用 |
-| V7 | PDF 读取与隔离 | 选定 PDFium 的封装包，验证文本层与坐标抽取（阅读顺序/分栏/去页眉页脚）、页图渲染和 AOT 发布；验证 `--ingest-worker` 子进程崩溃不拖垮主进程 |
-| V8 | PPTX 与 DOCX 读取 | 受限 ZIP（拒炸弹包、路径穿越、符号链接）加禁 DTD 的容错 XML 解析在 AOT 下跑通，正文、备注、表格和图片都能取出 |
-| V9 | 嵌入、重排与索引 | 本地 BGE Small 与 sqlite-vec 可用。确认随包的 SQLite 是否启用了 FTS5；验证中文单字/双字兜底与公式/希腊字母分词。记录混合检索与重排的耗时 |
-| V10 | 文本模型兼容 | 至少两家 OpenAI 兼容供应商跑通流式对话与工具调用，重点核实 OpenAI 带推理的工具调用是否必须走 Responses 接口。验证按供应商记忆已拒参数与签名推理内容。一家不支持工具调用的模型跑通单次提交/文本协议模式 |
-| V11 | 水彩动画 | 用 `DrawingSurface` 加图层做一个三幕样例：验证整数帧 8 FPS 时钟拖动与正播画面一致，实测校准中英文旁白停留公式，在无头环境下输出基准图并跑性质断言（对比度、强调色、墨迹检查）。弹簧动效在 60 帧下不掉帧 |
-| V12 | 封闭绘图原语与 SVG 子集 | 做一组对照小样比较「封闭绘图原语（JSON 结构）」与「文本模型直写受限 SVG」的稳定性和表现力，确定最终分工。验证导出走封闭预算序列化，含脚本、外链或超深嵌套的 SVG 被拒绝 |
-| V13 | 做熟成本 | 用一门约 200 页的示例讲义完整做熟一次，记录耗时、Token 和费用（对比提示缓存命中前后），验证未知单价显示与全局每日预算模拟。据此确定课程规模三档的默认值和预算上限 |
-| V14 | 增强模型接口 | 视觉、生图、语音识别的 OpenAI 兼容接口各接一家供应商，确认请求与响应的格式 |
-| V15 | 本地语音识别 | 用 sherpa-onnx 对着麦克风口述普通话和英语各 50 句，其中包含专业术语。记录字错率、首个中间结果的延迟和静音误触发。整段录音的转写结果与字幕比对。AOT 发布日志干净 |
+| V3 | 公式渲染 | Windows x64 上用 Arc 的 RaTeX 托管层加上游 `RaTeX` 的原生库，渲染课程里常见的公式：分式、根式、求和、积分、矩阵。核对上游包的许可证正文（已通过，见 [m0-report.md](../verification/m0-report.md)） |
+| V4 | Markdown 与 Mermaid | StreamMark 渲染正文、表格、代码块和行内公式。24 种 Mermaid 图各渲染一例，记录不支持的图种（24/24 已通过，见 [m0-report.md](../verification/m0-report.md)） |
+| V5 | 本地语音合成 | 用 sherpa-onnx 的 Kokoro 模型和 KokoroSharp 各朗读同一段中文课文，比较自然度、一段话的生成时间、内存和 AOT 发布日志。KokoroSharp 重点看它依赖的 NumSharp（探针已发现 `onnxruntime.dll` 三方版本冲突，待接权重压测与听感对比，见 [m0-report.md](../verification/m0-report.md)） |
+| V6 | Sdcb.SimdPaddleOCR | 设置与不设 `IlcInstructionSet=avx2` 各发布一次，比较推理耗时。用真实的印刷讲义、白板照片和扫描件各测一组，记录字符错误率和手写效果。确认 GPU 后端在 .NET 11 上能否启用（AVX2/非 AVX2 合成图吞吐与包说明已实测，待真实讲义/手写照片 CER，见 [m0-report.md](../verification/m0-report.md)） |
+| V7 | PDF 读取与隔离 | 选定 PDFium 的封装包，验证文本层与坐标抽取（阅读顺序/分栏/去页眉页脚）、页图渲染和 AOT 发布；验证 `--ingest-worker` 子进程崩溃不拖垮主进程（崩溃隔离协议已通过，PDFium 实测待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V8 | PPTX 与 DOCX 读取 | 受限 ZIP（拒炸弹包、路径穿越、符号链接）加禁 DTD 的容错 XML 解析在 AOT 下跑通，正文、备注、表格和图片都能取出（已通过，见 [m0-report.md](../verification/m0-report.md)） |
+| V9 | 嵌入、重排与索引 | 本地 BGE Small 与 sqlite-vec 可用。确认随包的 SQLite 是否启用了 FTS5；验证中文单字/双字兜底与公式/希腊字母分词。记录混合检索与重排的耗时（`FTS5`/`sqlite-vec`/千段词法 12 ms 已通过，BGE/重排全链路待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V10 | 文本模型兼容 | 至少两家 OpenAI 兼容供应商跑通流式对话与工具调用，重点核实 OpenAI 带推理的工具调用是否必须走 Responses 接口。验证按供应商记忆已拒参数与签名推理内容。一家不支持工具调用的模型跑通单次提交/文本协议模式（离线契约与激进裁剪重试已通过，在线 Key 待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V11 | 水彩动画 | 用 `DrawingSurface` 加图层做一个三幕样例：验证整数帧 8 FPS 时钟拖动与正播画面一致，实测校准中英文旁白停留公式，在无头环境下输出基准图并跑性质断言（对比度、强调色、墨迹检查）。弹簧动效在 60 帧下不掉帧（离线像素一致与对比度已通过，旁白语速与 60 FPS 待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V12 | 封闭绘图原语与 SVG 子集 | 做一组对照小样比较「封闭绘图原语（JSON 结构）」与「文本模型直写受限 SVG」的稳定性和表现力，确定最终分工。验证导出走封闭预算序列化，含脚本、外链或超深嵌套的 SVG 被拒绝（封闭原语 + `AwAUI.Svg` + 红队拒收已通过，真实模型一次通过率待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V13 | 做熟成本 | 用一门约 200 页的示例讲义完整做熟一次，记录耗时、Token 和费用（对比提示缓存命中前后），验证未知单价显示与全局每日预算模拟。据此确定课程规模三档的默认值和预算上限（200 页模拟基准与预算/缓存对比已通过，真实付费账单待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V14 | 增强模型接口 | 视觉、生图、语音识别的 OpenAI 兼容接口各接一家供应商，确认请求与响应的格式（端点契约与 SSRF 护栏已通过，真实供应商 Key 待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V15 | 本地语音识别 | 用 sherpa-onnx 对着麦克风口述普通话和英语各 50 句，其中包含专业术语。记录字错率、首个中间结果的延迟和静音误触发。整段录音的转写结果与字幕比对。AOT 发布日志干净（AOT 链接探针 0 告警通过，真人 50 句口述与 WER 待补，见 [m0-report.md](../verification/m0-report.md)） |
 
 ### M0 执行批次、依赖与预设退路
 
