@@ -2,6 +2,7 @@ using AwAUI.UI;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Learning;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -10,6 +11,7 @@ public sealed class MistakeBookView : Component
 {
     public required IReadOnlyList<MistakeBookViewItemPayload> Mistakes { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public string? TopicFilter { get; init; }
     public Action<string>? OnRetryExercise { get; init; }
     public Action<string?>? OnChangeTopicFilter { get; init; }
@@ -73,19 +75,21 @@ public sealed class LearningStatsView : Component
 {
     public required LearningStatsPayload Stats { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
 
     protected override Node Build()
     {
         var p = Palette;
-        var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
-        root.Children.Add(new Text(AppStrings.Get("stats.title")) { Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};" });
+        var layout = Layout;
+        var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
+        root.Children.Add(new Text(AppStrings.Get("stats.title")) { Style = $"font-size: {layout.HeadingFontSizePx}px; font-weight: 700; color: {p.Ink};" });
 
-        // 指标总览行
-        var metrics = new Div { Style = "display: flex; flex-direction: row; gap: 12px;" };
-        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.total_time"), AppStrings.Format("stats.minutes_fmt", Stats.TotalStudySeconds / 60)));
-        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.streak"), AppStrings.Format("stats.days_fmt", Stats.CurrentStreakDays)));
-        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.accuracy"), $"{Stats.AccuracyRatio * 100:F0}%"));
-        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.due_mistakes"), $"{Stats.DueMistakes} / {Stats.TotalMistakes}"));
+        // 指标总览行（手机端自动 2x2 折行，平板与桌面 4 列并排）
+        var metrics = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
+        metrics.Children.Add(MetricCard(p, layout, AppStrings.Get("stats.total_time"), AppStrings.Format("stats.minutes_fmt", Stats.TotalStudySeconds / 60)));
+        metrics.Children.Add(MetricCard(p, layout, AppStrings.Get("stats.streak"), AppStrings.Format("stats.days_fmt", Stats.CurrentStreakDays)));
+        metrics.Children.Add(MetricCard(p, layout, AppStrings.Get("stats.accuracy"), $"{Stats.AccuracyRatio * 100:F0}%"));
+        metrics.Children.Add(MetricCard(p, layout, AppStrings.Get("stats.due_mistakes"), $"{Stats.DueMistakes} / {Stats.TotalMistakes}"));
         root.Children.Add(metrics);
 
         // 分主题掌握度
@@ -132,9 +136,9 @@ public sealed class LearningStatsView : Component
         return root;
     }
 
-    private static Node MetricCard(ThemePalette p, string label, string value) => new Div
+    private static Node MetricCard(ThemePalette p, AdaptiveLayoutProfile layout, string label, string value) => new Div
     {
-        Style = $"flex: 1; padding: 12px 14px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 4px;",
+        Style = $"flex: 1; min-width: {(layout.IsCompactPhone ? "140px" : "0px")}; padding: 12px 14px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 4px;",
         Children =
         {
             new Text(label) { Style = $"font-size: 11px; color: {p.MutedInk};" },

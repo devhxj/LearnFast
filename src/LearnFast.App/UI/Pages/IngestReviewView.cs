@@ -4,16 +4,18 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Ingest;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>
-/// 读取检查视图（M1.6）：左侧资料与页序清单，右侧页图叠框（朱砂低置信度描边、虚线公式框与图示图注），底部确认门禁。
+/// 读取检查视图（M1.6）：平板与桌面采用左清单右叠框双栏，手机端自动堆叠为顶部页码选择与全宽叠框。
 /// </summary>
 public sealed class IngestReviewView : Component
 {
     public required IngestReviewState ReviewState { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action? OnStateChanged { get; init; }
     public Action? OnProceedToOutline { get; init; }
     public Action<string, int>? OnReOcrPage { get; init; }
@@ -21,22 +23,24 @@ public sealed class IngestReviewView : Component
     protected override Node Build()
     {
         var p = Palette;
-        var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
-        root.Children.Add(new Text(AppStrings.Get("ingest.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
+        var layout = Layout;
+        var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
+        root.Children.Add(new Text(AppStrings.Get("ingest.title")) { Style = $"font-size: {layout.HeadingFontSizePx}px; font-weight: 700; color: {p.Ink};" });
 
-        var layout = new Div { Style = "display: flex; flex-direction: row; gap: 16px;" };
-        layout.Children.Add(BuildSourceListColumn(p));
-        layout.Children.Add(BuildPageOverlayColumn(p));
-        root.Children.Add(layout);
-        root.Children.Add(BuildFooterBar(p));
+        var layoutBox = new Div { Style = $"display: flex; flex-direction: {(layout.UseSplitIngestReview ? "row" : "column")}; gap: {layout.SectionGapPx}px;" };
+        layoutBox.Children.Add(BuildSourceListColumn(p, layout));
+        layoutBox.Children.Add(BuildPageOverlayColumn(p, layout));
+        root.Children.Add(layoutBox);
+        root.Children.Add(BuildFooterBar(p, layout));
         return root;
     }
 
-    private Node BuildSourceListColumn(ThemePalette p)
+    private Node BuildSourceListColumn(ThemePalette p, AdaptiveLayoutProfile layout)
     {
+        var widthRule = layout.UseSplitIngestReview ? $"width: {layout.IngestListWidthPx}px;" : "width: 100%;";
         var col = new Div
         {
-            Style = $"width: 280px; padding: 14px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;"
+            Style = $"{widthRule} padding: {layout.CardPaddingPx}px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;"
         };
 
         foreach (var src in ReviewState.Sources)
@@ -83,12 +87,12 @@ public sealed class IngestReviewView : Component
         return col;
     }
 
-    private Node BuildPageOverlayColumn(ThemePalette p)
+    private Node BuildPageOverlayColumn(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         var page = ReviewState.SelectedPage;
         var card = new Div
         {
-            Style = $"flex: 1; padding: 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 12px;"
+            Style = $"flex: 1; padding: {layout.CardPaddingPx}px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 12px;"
         };
 
         if (page is null || ReviewState.SelectedSource is null)
@@ -163,12 +167,12 @@ public sealed class IngestReviewView : Component
         return card;
     }
 
-    private Node BuildFooterBar(ThemePalette p)
+    private Node BuildFooterBar(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         var canProceed = ReviewState.CanEnterPlanning();
         var bar = new Div
         {
-            Style = $"padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center;"
+            Style = $"padding: 12px {layout.CardPaddingPx}px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;"
         };
 
         var hint = canProceed
@@ -177,7 +181,7 @@ public sealed class IngestReviewView : Component
 
         bar.Children.Add(new Text(hint) { Style = $"font-size: 13px; color: {(canProceed ? p.Moss : p.Cinnabar)};" });
 
-        var right = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var right = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         right.Children.Add(SmallButton(p, AppStrings.Get("ingest.confirm_all"), p.Indigo, () => { ReviewState.ConfirmAllEligiblePages(); OnStateChanged?.Invoke(); }));
         right.Children.Add(new Div
         {

@@ -17,14 +17,14 @@ public sealed class FileSystemIngestService : IIngestService
     private const long MaxStagedImageBytes = 32 * 1024 * 1024;
 
     private readonly ICourseRepository _repository;
-    private readonly IngestWorkerClient _worker;
+    private readonly IIngestJobRunner _worker;
     private readonly TimeSpan _jobTimeout;
     private readonly bool _enableOcr;
     private readonly bool _renderPdfImages;
 
     public FileSystemIngestService(
         ICourseRepository repository,
-        IngestWorkerClient worker,
+        IIngestJobRunner worker,
         TimeSpan? jobTimeout = null,
         bool enableOcr = true,
         bool renderPdfImages = true)

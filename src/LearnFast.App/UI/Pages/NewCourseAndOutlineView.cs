@@ -3,6 +3,7 @@ using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Cook;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -12,6 +13,7 @@ namespace LearnFast.App.UI.Pages;
 public sealed class NewCourseAndOutlineView : Component
 {
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public required string ScaleTier { get; init; }
     public required bool TopicSeedMode { get; init; }
     public CookOutlinePayload? Outline { get; init; }
@@ -43,12 +45,12 @@ public sealed class NewCourseAndOutlineView : Component
             Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;"
         };
 
-        var modeRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var modeRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         modeRow.Children.Add(Pill(p, AppStrings.Get("new_course.mode_files"), !TopicSeedMode, () => OnToggleSeedMode?.Invoke(false)));
         modeRow.Children.Add(Pill(p, AppStrings.Get("new_course.mode_seed"), TopicSeedMode, () => OnToggleSeedMode?.Invoke(true)));
         configCard.Children.Add(modeRow);
 
-        var scaleRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var scaleRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         scaleRow.Children.Add(Pill(p, AppStrings.Get("new_course.scale_compact"), ScaleTier == "compact", () => OnSelectScale?.Invoke("compact")));
         scaleRow.Children.Add(Pill(p, AppStrings.Get("new_course.scale_standard"), ScaleTier == "standard", () => OnSelectScale?.Invoke("standard")));
         scaleRow.Children.Add(Pill(p, AppStrings.Get("new_course.scale_deep"), ScaleTier == "deep", () => OnSelectScale?.Invoke("deep")));

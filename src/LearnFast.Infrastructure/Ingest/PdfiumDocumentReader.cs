@@ -1,9 +1,23 @@
 using System.Runtime.InteropServices;
+using LearnFast.Core.Abstractions;
 using LearnFast.Core.Chunking;
 using Sdcb.SimdCodecs;
 using Sdcb.SimdCodecs.Abstractions;
 
 namespace LearnFast.Infrastructure.Ingest;
+
+/// <summary>PDFium 实现的 <see cref="IPdfDocumentReader"/> 适配器（用于桌面平台注入）。</summary>
+public sealed class PdfiumDocumentReaderAdapter : IPdfDocumentReader
+{
+    public IReadOnlyList<PdfExtractedPageData> ReadAllPages(
+        byte[] pdfBytes,
+        double dpi = 150.0,
+        bool renderImages = true,
+        int maxPages = 500) =>
+        PdfiumDocumentReader.ReadAllPages(pdfBytes, dpi, renderImages, maxPages)
+            .Select(p => new PdfExtractedPageData(p.PageNumber, p.Lines, p.WidthPx, p.HeightPx, p.Bgr24Pixels, p.Stride))
+            .ToList();
+}
 
 /// <summary>单页 PDF 渲染与文本坐标提取结果。</summary>
 public sealed record ExtractedPdfPage(

@@ -3,6 +3,7 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Learning;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -13,6 +14,7 @@ public sealed class TodayPlanView : Component
 {
     public required DailyPlanPayload Plan { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action<int>? OnChangeBudget { get; init; }
     public Action? OnOpenSampleCourse { get; init; }
 
@@ -21,7 +23,7 @@ public sealed class TodayPlanView : Component
         var p = Palette;
         var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
 
-        var header = new Div { Style = "display: flex; flex-direction: row; justify-content: space-between; align-items: center;" };
+        var header = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;" };
         header.Children.Add(new Text(AppStrings.Format("today.plan_heading", Plan.PlannedMinutes, Plan.BudgetMinutes))
         {
             Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};"
@@ -77,6 +79,7 @@ public sealed class GlobalSearchView : Component
 {
     public required IReadOnlyList<RetrievalHit> Hits { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public string QueryText { get; set; } = string.Empty;
     public Action<string>? OnSearchSubmit { get; init; }
 

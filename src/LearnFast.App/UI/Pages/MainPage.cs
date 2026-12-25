@@ -12,6 +12,7 @@ using LearnFast.Contracts.Editing;
 using LearnFast.Contracts.Learning;
 using LearnFast.Contracts.Phase3;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Layout;
 using LearnFast.Infrastructure.Speech;
 
 namespace LearnFast.App.UI.Pages;
@@ -53,6 +54,7 @@ public sealed partial class MainPage : Component
     private readonly State<string> _scaleTier = new("compact");
     private readonly State<bool> _topicSeedMode = new(false);
     private readonly State<int> _workflowVersion = new(0);
+    private readonly State<ViewportMetrics> _viewport = new(ViewportMetrics.DesktopDefault);
 
     private DesktopAppRuntime? _runtime;
     private CookOutlinePayload? _editableOutline;
@@ -61,6 +63,7 @@ public sealed partial class MainPage : Component
 
     public bool SoftwareMode { get; init; }
     public DesktopAppRuntime? Runtime { get; init; }
+    public ViewportMetrics Viewport { get; init; } = ViewportMetrics.DesktopDefault;
     public string InitialTab { get; init; } = TabToday;
     public string InitialThemeMode { get; init; } = "warm_paper";
     public string? InitialLanguage { get; init; }
@@ -84,6 +87,14 @@ public sealed partial class MainPage : Component
     public Action<string>? OnOpenReadyTopic { get; init; }
 
     public string ActiveTabId => _activeTab.Value;
+    public AdaptiveLayoutProfile CurrentLayout => AdaptiveLayoutProfile.Resolve(_viewport.Value);
+
+    /// <summary>在窗口缩放、Android 旋屏/分屏或软键盘弹出收起时更新视口度量，触发表单与导航壳层自适应重排。</summary>
+    public void UpdateViewport(ViewportMetrics viewport)
+    {
+        ArgumentNullException.ThrowIfNull(viewport);
+        _viewport.Value = viewport;
+    }
 
     /// <summary>
     /// 统一处理桌面端全局快捷键（<c>Ctrl/⌘+1..5</c>、<c>Ctrl/⌘+K</c>、<c>Ctrl/⌘+N</c>、<c>Ctrl/⌘+,</c>
@@ -161,6 +172,7 @@ public sealed partial class MainPage : Component
         _initialized = true;
         _runtime = Runtime;
         _editableOutline = InitialOutline;
+        _viewport.Value = Viewport;
         _activeTab.Value = InitialTab;
         _themeMode.Value = Runtime?.Theme.Mode is { Length: > 0 } m && InitialThemeMode == "warm_paper" ? m : InitialThemeMode;
         _onboardingStep.Value = Runtime?.Onboarding.CurrentStep ?? 1;
@@ -181,35 +193,39 @@ public sealed partial class MainPage : Component
         EnsureInitializedFromProps();
         using var cultureScope = !string.IsNullOrWhiteSpace(InitialLanguage) ? AppStrings.PushScopedCulture(_language.Value) : null;
         var palette = ThemePalette.Resolve(_themeMode.Value);
+        var layout = AdaptiveLayoutProfile.Resolve(_viewport.Value);
         var tab = _activeTab.Value;
         var spring = SpringSpec.FromVisual(0.28, 0.15);
 
         var body = tab switch
         {
-            TabSettings => BuildSettingsView(palette),
-            TabOnboarding => BuildOnboardingView(palette),
-            TabNewCourse or TabOutline => BuildNewCourseOrOutline(palette, includeOutline: tab == TabOutline),
-            TabIngestReview => BuildIngestReview(palette),
-            TabCookPanel => BuildCookPanel(palette),
-            TabStudy => BuildStudy(palette),
-            TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette },
+            TabSettings => BuildSettingsView(palette, layout),
+            TabOnboarding => BuildOnboardingView(palette, layout),
+            TabNewCourse or TabOutline => BuildNewCourseOrOutline(palette, layout, includeOutline: tab == TabOutline),
+            TabIngestReview => BuildIngestReview(palette, layout),
+            TabCookPanel => BuildCookPanel(palette, layout),
+            TabStudy => BuildStudy(palette, layout),
+            TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette, Layout = layout },
             TabCourseEdit => new CourseHistoryAndEditView
             {
                 Palette = palette,
+                Layout = layout,
                 Plans = EditPlans ?? [],
                 Commits = CommitHistory ?? [],
                 SelectedDiff = SelectedCommitDiff
             },
-            TabMistakes => new MistakeBookView { Mistakes = MistakeItems ?? [], Palette = palette },
+            TabMistakes => new MistakeBookView { Mistakes = MistakeItems ?? [], Palette = palette, Layout = layout },
             TabStats => new LearningStatsView
             {
                 Stats = StatsSnapshot ?? new LearningStatsPayload(0, 0, 0, 0, 0, [], []),
-                Palette = palette
+                Palette = palette,
+                Layout = layout
             },
             TabShare => new EnhancersAndShareView
             {
                 Config = EnhancersConfig ?? _runtime?.EnhancersConfig ?? new EnhancersConfigPayload(),
                 Palette = palette,
+                Layout = layout,
                 StatusMessage = _statusBanner.Value,
                 OnToggleEnhancer = ToggleEnhancer,
                 OnToggleConsent = ToggleEnhancerConsent,
@@ -221,6 +237,7 @@ public sealed partial class MainPage : Component
             TabPhase3 => new Phase3WorkspaceView
             {
                 Palette = palette,
+                Layout = layout,
                 CalendarEvents = CalendarEvents ?? [],
                 FitResult = _liveFsrsFit ?? FsrsFitResult,
                 StatusMessage = _statusBanner.Value,
@@ -233,12 +250,60 @@ public sealed partial class MainPage : Component
                 OnFitFsrs = () => _ = FitFsrsWeightsAsync(),
                 OnResetFsrs = ResetFsrsWeights
             },
-            TabCourses => BuildCoursesView(palette),
-            TabReview => BuildReview(palette),
-            TabExam => BuildExam(palette),
-            TabTutor => BuildTutor(palette),
-            _ => BuildTodayView(palette, spring)
+            TabCourses => BuildCoursesView(palette, layout),
+            TabReview => BuildReview(palette, layout),
+            TabExam => BuildExam(palette, layout),
+            TabTutor => BuildTutor(palette, layout),
+            _ => BuildTodayView(palette, layout, spring)
         };
+
+        var safe = layout.SafeArea;
+        if (layout.NavigationChrome == NavigationChromeKind.BottomBar)
+        {
+            // 手机紧凑形态：精简顶栏 + 全宽内容区 + 底部 5 入口导航栏（避让手势栏与软键盘）。
+            return new Div
+            {
+                Style = $"display: flex; flex-direction: column; min-height: 100%; background-color: {palette.Paper}; color: {palette.Ink};",
+                OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
+                Children =
+                {
+                    BuildPhoneTopHeader(palette, layout, tab),
+                    new Div
+                    {
+                        Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px; padding: {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Left)}px; flex: 1;",
+                        Children =
+                        {
+                            body,
+                            BuildStatusFooter(palette)
+                        }
+                    },
+                    BuildPhoneBottomBar(palette, layout, tab)
+                }
+            };
+        }
+
+        if (layout.NavigationChrome == NavigationChromeKind.NavigationRail)
+        {
+            // 平板竖屏/横屏形态：左侧竖排导航轨 + 右侧主工作区（释放垂直学习空间并避让安全区）。
+            return new Div
+            {
+                Style = $"display: flex; flex-direction: row; min-height: 100%; background-color: {palette.Paper}; color: {palette.Ink};",
+                OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
+                Children =
+                {
+                    BuildTabletNavigationRail(palette, layout, tab),
+                    new Div
+                    {
+                        Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px; padding: {(int)(layout.ContentPaddingVerticalPx + safe.Top)}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {(int)(layout.ContentPaddingVerticalPx + safe.EffectiveBottom)}px {layout.ContentPaddingHorizontalPx}px; flex: 1;",
+                        Children =
+                        {
+                            body,
+                            BuildStatusFooter(palette)
+                        }
+                    }
+                }
+            };
+        }
 
         return new Div
         {
@@ -258,6 +323,121 @@ public sealed partial class MainPage : Component
                 }
             }
         };
+    }
+
+    private Node BuildPhoneTopHeader(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab)
+    {
+        var safe = layout.SafeArea;
+        var bar = new Div
+        {
+            Style = $"display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: {(int)(8 + safe.Top)}px {(int)(12 + safe.Right)}px 8px {(int)(12 + safe.Left)}px; background-color: {p.Card}; border-bottom: 1px solid {p.Border}; gap: 8px;"
+        };
+        bar.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};" });
+
+        var actions = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 6px;" };
+        actions.Children.Add(new Div
+        {
+            Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
+            OnClick = _ => ToggleTheme(),
+            Children = { new Text(p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine")) { Style = $"font-size: 12px; color: {p.Ink};" } }
+        });
+        actions.Children.Add(new Div
+        {
+            Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer;",
+            OnClick = _ => _activeTab.Value = TabSettings,
+            Children = { new Text(AppStrings.Get("nav.settings")) { Style = $"font-size: 12px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};" } }
+        });
+        bar.Children.Add(actions);
+        return bar;
+    }
+
+    private Node BuildPhoneBottomBar(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab)
+    {
+        var safe = layout.SafeArea;
+        (string Id, string Label)[] navItems =
+        [
+            (TabToday, AppStrings.Get("nav.today")),
+            (TabCourses, AppStrings.Get("nav.courses")),
+            (TabReview, AppStrings.Get("nav.review")),
+            (TabExam, AppStrings.Get("nav.exam")),
+            (TabTutor, AppStrings.Get("nav.tutor"))
+        ];
+
+        var bar = new Div
+        {
+            Style = $"display: flex; flex-direction: row; align-items: stretch; justify-content: space-around; padding: 4px {(int)(4 + safe.Right)}px {(int)(4 + safe.EffectiveBottom)}px {(int)(4 + safe.Left)}px; background-color: {p.Card}; border-top: 1px solid {p.Border}; gap: 2px;"
+        };
+
+        foreach (var (id, label) in navItems)
+        {
+            var selected = activeTab == id;
+            bar.Children.Add(new Div
+            {
+                Style = $"flex: 1; min-height: {layout.MinTouchTargetPx}px; padding: 6px 4px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {(selected ? p.Paper : p.Card)}; border-top: 2px solid {(selected ? p.Indigo : p.Card)};",
+                OnClick = _ => _activeTab.Value = id,
+                Children =
+                {
+                    new Text(label)
+                    {
+                        Style = $"font-size: 12px; font-weight: {(selected ? "700" : "400")}; color: {(selected ? p.Indigo : p.MutedInk)};"
+                    }
+                }
+            });
+        }
+
+        return bar;
+    }
+
+    private Node BuildTabletNavigationRail(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab)
+    {
+        var safe = layout.SafeArea;
+        (string Id, string Label)[] navItems =
+        [
+            (TabToday, AppStrings.Get("nav.today")),
+            (TabCourses, AppStrings.Get("nav.courses")),
+            (TabReview, AppStrings.Get("nav.review")),
+            (TabExam, AppStrings.Get("nav.exam")),
+            (TabTutor, AppStrings.Get("nav.tutor"))
+        ];
+
+        var rail = new Div
+        {
+            Style = $"width: 88px; padding: {(int)(12 + safe.Top)}px 8px {(int)(12 + safe.EffectiveBottom)}px {(int)(8 + safe.Left)}px; background-color: {p.Card}; border-right: 1px solid {p.Border}; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;"
+        };
+
+        var top = new Div { Style = "display: flex; flex-direction: column; gap: 6px;" };
+        top.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 14px; font-weight: 700; color: {p.Ink}; padding: 4px 2px;" });
+        foreach (var (id, label) in navItems)
+        {
+            var selected = activeTab == id;
+            top.Children.Add(new Div
+            {
+                Style = $"min-height: {layout.MinTouchTargetPx}px; padding: 8px 6px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {(selected ? p.Paper : p.Card)}; border: 1px solid {(selected ? p.Indigo : p.Border)};",
+                OnClick = _ => _activeTab.Value = id,
+                Children =
+                {
+                    new Text(label) { Style = $"font-size: 12px; font-weight: {(selected ? "700" : "400")}; color: {(selected ? p.Indigo : p.Ink)};" }
+                }
+            });
+        }
+
+        var bottom = new Div { Style = "display: flex; flex-direction: column; gap: 6px;" };
+        bottom.Children.Add(new Div
+        {
+            Style = $"min-height: 44px; padding: 6px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer; display: flex; align-items: center; justify-content: center;",
+            OnClick = _ => ToggleTheme(),
+            Children = { new Text(p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine")) { Style = $"font-size: 11px; color: {p.Ink};" } }
+        });
+        bottom.Children.Add(new Div
+        {
+            Style = $"min-height: 44px; padding: 6px; border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer; display: flex; align-items: center; justify-content: center;",
+            OnClick = _ => _activeTab.Value = TabSettings,
+            Children = { new Text(AppStrings.Get("nav.settings")) { Style = $"font-size: 11px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};" } }
+        });
+
+        rail.Children.Add(top);
+        rail.Children.Add(bottom);
+        return rail;
     }
 
     private Node BuildTopBar(ThemePalette p, string activeTab)
@@ -335,11 +515,11 @@ public sealed partial class MainPage : Component
         return bar;
     }
 
-    private Node BuildCoursesView(ThemePalette p)
+    private Node BuildCoursesView(ThemePalette p, AdaptiveLayoutProfile layout)
     {
-        var wrap = new Div { Style = "display: flex; flex-direction: column; gap: 12px;" };
+        var wrap = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
         wrap.Children.Add(BuildEmptyCard(p, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample));
-        var row = new Div { Style = "display: flex; flex-direction: row; gap: 10px;" };
+        var row = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
         row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.new_course"), p.Indigo, () => _activeTab.Value = TabNewCourse));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => _activeTab.Value = TabIngestReview));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => _activeTab.Value = TabCookPanel));
@@ -352,7 +532,7 @@ public sealed partial class MainPage : Component
         return wrap;
     }
 
-    private Node BuildIngestReview(ThemePalette p)
+    private Node BuildIngestReview(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
         var state = IngestState ?? new IngestReviewState([]);
@@ -360,18 +540,20 @@ public sealed partial class MainPage : Component
         {
             ReviewState = state,
             Palette = p,
+            Layout = layout,
             OnStateChanged = () => _workflowVersion.Value++,
             OnProceedToOutline = () => _activeTab.Value = TabOutline,
             OnReOcrPage = (srcId, pageNo) => _statusBanner.Value = AppStrings.Format("main.reocr_queued", srcId, pageNo)
         };
     }
 
-    private Node BuildNewCourseOrOutline(ThemePalette p, bool includeOutline)
+    private Node BuildNewCourseOrOutline(ThemePalette p, AdaptiveLayoutProfile layout, bool includeOutline)
     {
         _ = _workflowVersion.Value;
         return new NewCourseAndOutlineView
         {
             Palette = p,
+            Layout = layout,
             ScaleTier = _scaleTier.Value,
             TopicSeedMode = _topicSeedMode.Value,
             Outline = includeOutline ? _editableOutline : null,
@@ -392,7 +574,7 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildCookPanel(ThemePalette p)
+    private Node BuildCookPanel(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
         var state = CookState ?? new CookPanelState();
@@ -400,6 +582,7 @@ public sealed partial class MainPage : Component
         {
             PanelState = state,
             Palette = p,
+            Layout = layout,
             OnLearnTopicNow = topicId =>
             {
                 if (state.CanOpenTopicForEarlyStudy(topicId))
@@ -416,7 +599,7 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildStudy(ThemePalette p)
+    private Node BuildStudy(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
         if (StudyState is null)
@@ -428,6 +611,7 @@ public sealed partial class MainPage : Component
         {
             State = StudyState,
             Palette = p,
+            Layout = layout,
             EmbeddedTutorState = TutorState,
             OnOpenSideQuestion = excerpt =>
             {
@@ -443,7 +627,7 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildReview(ThemePalette p)
+    private Node BuildReview(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
         if (ReviewState is null)
@@ -455,6 +639,7 @@ public sealed partial class MainPage : Component
         {
             State = ReviewState,
             Palette = p,
+            Layout = layout,
             OnRate = r => { ReviewState.RateCurrent(r, DateTimeOffset.UtcNow); _workflowVersion.Value++; },
             OnUndo = () => { ReviewState.UndoLast(DateTimeOffset.UtcNow); _workflowVersion.Value++; },
             OnFreeReview = () => { ReviewState.StartFreeReview(10); _workflowVersion.Value++; },
@@ -462,13 +647,14 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildExam(ThemePalette p)
+    private Node BuildExam(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
         return new ExamView
         {
             Session = ExamState,
             Palette = p,
+            Layout = layout,
             OnStartSampleExam = TriggerCopySample,
             OnSubmitExam = () =>
             {
@@ -482,7 +668,7 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildTutor(ThemePalette p)
+    private Node BuildTutor(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
         if (TutorState is null)
@@ -494,15 +680,16 @@ public sealed partial class MainPage : Component
         {
             State = TutorState,
             Palette = p,
+            Layout = layout,
             OnStateChanged = () => _workflowVersion.Value++
         };
     }
 
-    private Node BuildTodayView(ThemePalette p, SpringSpec spring)
+    private Node BuildTodayView(ThemePalette p, AdaptiveLayoutProfile layout, SpringSpec spring)
     {
         if (TodayPlan is not null)
         {
-            return new TodayPlanView { Plan = TodayPlan, Palette = p, OnOpenSampleCourse = TriggerCopySample };
+            return new TodayPlanView { Plan = TodayPlan, Palette = p, Layout = layout, OnOpenSampleCourse = TriggerCopySample };
         }
         var modeText = SoftwareMode ? AppStrings.Get("main.render_software") : AppStrings.Get("main.render_gpu");
         var sampleText = _sampleCourseReady.Value ? AppStrings.Get("courses.sample_ready") : AppStrings.Get("today.empty_desc");
@@ -542,7 +729,7 @@ public sealed partial class MainPage : Component
         return root;
     }
 
-    private Node BuildOnboardingView(ThemePalette p)
+    private Node BuildOnboardingView(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         var step = Math.Clamp(_onboardingStep.Value, 1, 5);
         var stepTitle = step switch
@@ -564,10 +751,10 @@ public sealed partial class MainPage : Component
 
         var panel = new Div
         {
-            Style = $"padding: 24px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 14px;",
+            Style = $"padding: {layout.CardPaddingPx}px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;",
             Children =
             {
-                new Text(AppStrings.Get("onboarding.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" },
+                new Text(AppStrings.Get("onboarding.title")) { Style = $"font-size: {layout.HeadingFontSizePx}px; font-weight: 700; color: {p.Ink};" },
                 new Text(AppStrings.Format("main.onboarding_step_progress", stepTitle, step)) { Style = $"font-size: 16px; font-weight: 600; color: {p.Indigo};" },
                 new Text(stepDetail) { Style = $"font-size: 14px; color: {p.MutedInk};" }
             }
@@ -582,7 +769,7 @@ public sealed partial class MainPage : Component
             panel.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.copy_sample"), p.Moss, TriggerCopySample));
         }
 
-        var controls = new Div { Style = "display: flex; flex-direction: row; gap: 10px; margin-top: 8px;" };
+        var controls = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px; margin-top: 8px;" };
         if (step > 1)
         {
             controls.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.prev"), p.MutedInk, () => _onboardingStep.Value = step - 1));
@@ -601,11 +788,11 @@ public sealed partial class MainPage : Component
         return panel;
     }
 
-    private Node BuildSettingsView(ThemePalette p)
+    private Node BuildSettingsView(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         var urlPreview = _runtime?.PreviewLlmRequestUri() ?? "https://api.deepseek.com/v1/chat/completions";
-        var sections = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
-        sections.Children.Add(new Text(AppStrings.Get("settings.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
+        var sections = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
+        sections.Children.Add(new Text(AppStrings.Get("settings.title")) { Style = $"font-size: {layout.HeadingFontSizePx}px; font-weight: 700; color: {p.Ink};" });
 
         // 1. 文本模型（五协议）
         var protoRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
@@ -638,7 +825,7 @@ public sealed partial class MainPage : Component
             BuildActionButton(p, AppStrings.Get("onboarding.probe_mic"), p.Indigo, ProbeMicrophone)));
 
         // 3. 外观、语言与动效 + 示例课恢复
-        var appearRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var appearRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.warm"), p.Indigo, () => SetTheme("warm_paper")));
         appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.pine"), p.Indigo, () => SetTheme("pine_ink")));
         appearRow.Children.Add(BuildActionButton(p, $"{AppStrings.Get("settings.motion")}: {_motionLevel.Value}", p.MutedInk, CycleMotionLevel));

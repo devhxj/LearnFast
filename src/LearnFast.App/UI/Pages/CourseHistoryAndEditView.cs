@@ -3,6 +3,7 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Editing;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -12,6 +13,7 @@ namespace LearnFast.App.UI.Pages;
 public sealed class CourseHistoryAndEditView : Component
 {
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public string InstructionDraft { get; set; } = string.Empty;
     public string RequestedOperation { get; set; } = LearnFastDomainConstants.CourseEditOperations.AddExercise;
     public IReadOnlyList<CourseEditPlanPayload> Plans { get; init; } = [];
@@ -32,7 +34,7 @@ public sealed class CourseHistoryAndEditView : Component
         root.Children.Add(new Text(AppStrings.Get("edit.title")) { Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};" });
 
         // 发起改课指令（真实多行 TextArea）
-        var opRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var opRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         opRow.Children.Add(Pill(p, AppStrings.Get("edit.op_add_exercise"), RequestedOperation == LearnFastDomainConstants.CourseEditOperations.AddExercise, () =>
             RequestedOperation = LearnFastDomainConstants.CourseEditOperations.AddExercise));
         opRow.Children.Add(Pill(p, AppStrings.Get("edit.op_update_exercise"), RequestedOperation == LearnFastDomainConstants.CourseEditOperations.UpdateExercise, () =>
@@ -94,7 +96,7 @@ public sealed class CourseHistoryAndEditView : Component
                 }
             }
 
-            var actions = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+            var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
             if (plan.Status is LearnFastDomainConstants.CourseEditPlanStatuses.AwaitingApproval or LearnFastDomainConstants.CourseEditPlanStatuses.Partial)
             {
                 var needsDouble = plan.HasUntrustedInput || plan.Items.Any(i => i.Operation is not (LearnFastDomainConstants.CourseEditOperations.AddExercise or LearnFastDomainConstants.CourseEditOperations.AddCard));

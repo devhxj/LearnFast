@@ -2,6 +2,7 @@ using AwAUI.UI;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.App;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -12,6 +13,7 @@ public sealed class EnhancersAndShareView : Component
 {
     public required EnhancersConfigPayload Config { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public bool IncludeProgressOnExport { get; set; }
     public string? StatusMessage { get; init; }
     public Action<string>? OnToggleEnhancer { get; init; }
@@ -43,7 +45,7 @@ public sealed class EnhancersAndShareView : Component
         root.Children.Add(enhancersCard);
 
         // 2. 本地朗读与录音离线转写
-        var mediaRow = new Div { Style = "display: flex; flex-direction: row; gap: 10px;" };
+        var mediaRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
         mediaRow.Children.Add(Btn(p, AppStrings.Get("share.preview_tts"), p.Indigo, () => OnPreviewTts?.Invoke()));
         mediaRow.Children.Add(Btn(p, AppStrings.Get("share.transcribe_audio"), p.Moss, () => OnTranscribeAudio?.Invoke()));
         root.Children.Add(new Div
@@ -57,7 +59,7 @@ public sealed class EnhancersAndShareView : Component
         });
 
         // 3. .lfpack 课程包分享与导入
-        var shareRow = new Div { Style = "display: flex; flex-direction: row; gap: 10px; align-items: center;" };
+        var shareRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px; align-items: center;" };
         shareRow.Children.Add(Btn(p, IncludeProgressOnExport ? AppStrings.Get("share.include_progress_on") : AppStrings.Get("share.include_progress_off"), p.MutedInk, () => IncludeProgressOnExport = !IncludeProgressOnExport));
         shareRow.Children.Add(Btn(p, AppStrings.Get("share.export_lfpack"), p.Indigo, () => OnExportLfpack?.Invoke(IncludeProgressOnExport)));
         shareRow.Children.Add(Btn(p, AppStrings.Get("share.import_lfpack"), p.Ochre, () => OnImportLfpack?.Invoke()));
@@ -85,7 +87,7 @@ public sealed class EnhancersAndShareView : Component
 
     private Node BuildCardRow(ThemePalette p, string id, string title, EnhancerProviderCardPayload card) => new Div
     {
-        Style = $"padding: 8px 10px; border-radius: 6px; background-color: {p.Paper}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 8px;",
+        Style = $"padding: 8px 10px; border-radius: 6px; background-color: {p.Paper}; border: 1px solid {p.Border}; display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;",
         Children =
         {
             new Text($"{title}（{card.ProviderType}）") { Style = $"font-size: 12px; color: {p.Ink};" },

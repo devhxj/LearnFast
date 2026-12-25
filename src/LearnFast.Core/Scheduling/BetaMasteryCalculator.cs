@@ -15,6 +15,12 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
 {
     public const double DefaultHalfLifeDays = 21.0;
     public const int MaxFlashcardEvidenceCount = 6;
+    private static readonly double[] LogGammaCoeffs =
+    [
+        676.5203681218851, -1259.1392167224028, 771.32342877765313,
+        -176.61502916214059, 12.507343278686905, -0.13857109526572012,
+        9.9843695780195716e-6, 1.5056327351493116e-7
+    ];
     private readonly double _halfLifeDays;
 
     public BetaMasteryCalculator(double halfLifeDays = DefaultHalfLifeDays)
@@ -167,6 +173,12 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
     /// <summary>纯托管二分求正则化不完全 Beta 函数分位数（误差 &lt; 1e-5）。</summary>
     private static double BetaQuantile(double p, double a, double b)
     {
+        // Uniform(0,1) = Beta(1,1) 先验具有精确闭式分位数，无需做 40 次连分式二分。
+        if (Math.Abs(a - 1.0) < 1e-12 && Math.Abs(b - 1.0) < 1e-12)
+        {
+            return p;
+        }
+
         var lo = 0.0;
         var hi = 1.0;
         for (var i = 0; i < 40; i++)
@@ -236,13 +248,6 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
 
     private static double LogGamma(double z)
     {
-        double[] coeffs =
-        [
-            676.5203681218851, -1259.1392167224028, 771.32342877765313,
-            -176.61502916214059, 12.507343278686905, -0.13857109526572012,
-            9.9843695780195716e-6, 1.5056327351493116e-7
-        ];
-
         if (z < 0.5)
         {
             return Math.Log(Math.PI / Math.Sin(Math.PI * z)) - LogGamma(1.0 - z);
@@ -250,12 +255,12 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
 
         z -= 1.0;
         var x = 0.99999999999980993;
-        for (var i = 0; i < coeffs.Length; i++)
+        for (var i = 0; i < LogGammaCoeffs.Length; i++)
         {
-            x += coeffs[i] / (z + i + 1);
+            x += LogGammaCoeffs[i] / (z + i + 1);
         }
 
-        var t = z + coeffs.Length - 0.5;
+        var t = z + LogGammaCoeffs.Length - 0.5;
         return 0.5 * Math.Log(2.0 * Math.PI) + (z + 0.5) * Math.Log(t) - t + Math.Log(x);
     }
 }

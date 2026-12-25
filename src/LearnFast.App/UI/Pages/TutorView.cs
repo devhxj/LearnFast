@@ -4,6 +4,7 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Tutor;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -14,6 +15,7 @@ public sealed class TutorView : Component
 {
     public required TutorPageState State { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action? OnStateChanged { get; init; }
     public Action<string>? OnSendPrompt { get; init; }
     public Action<string>? OnAskSideQuestion { get; init; }
@@ -52,14 +54,14 @@ public sealed class TutorView : Component
     {
         var bar = new Div
         {
-            Style = $"display: flex; flex-direction: row; justify-content: space-between; align-items: center; padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; gap: 12px;"
+            Style = $"display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 12px {Layout.CardPaddingPx}px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; gap: 10px;"
         };
         bar.Children.Add(new Text($"{AppStrings.Get("nav.tutor")} · {(string.IsNullOrWhiteSpace(State.CourseTitle) ? State.CourseId : State.CourseTitle)}")
         {
             Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};"
         });
 
-        var tabs = new Div { Style = "display: flex; flex-direction: row; gap: 6px;" };
+        var tabs = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px;" };
         tabs.Children.Add(ModePill(p, AppStrings.Get("tutor.tab_chat"), State.PanelMode == TutorPanelMode.MainChat, () =>
         {
             State.PanelMode = TutorPanelMode.MainChat;
@@ -146,7 +148,7 @@ public sealed class TutorView : Component
 
         col.Children.Add(new Div
         {
-            Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; gap: 10px; align-items: flex-end;",
+            Style = $"padding: 10px {Layout.CardPaddingPx}px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: {(Layout.IsCompactPhone ? "column" : "row")}; gap: 10px; align-items: {(Layout.IsCompactPhone ? "stretch" : "flex-end")};",
             Children =
             {
                 composerInput,
@@ -206,7 +208,7 @@ public sealed class TutorView : Component
             card.Children.Add(new Text(AppStrings.Format("tutor.reason_codes_label", string.Join(", ", a.ReasonCodes))) { Style = $"font-size: 11px; color: {p.MutedInk};" });
         }
 
-        var row = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var row = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         if (a.RequiresDoubleConfirm)
         {
             row.Children.Add(Btn(p, AppStrings.Get("tutor.approve_double"), p.Cinnabar, () => OnResolveApproval?.Invoke(a.ApprovalId, true, true)));
@@ -259,7 +261,7 @@ public sealed class TutorView : Component
             col.Children.Add(BuildMessageCard(p, msg));
         }
 
-        var actions = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         actions.Children.Add(Btn(p, AppStrings.Get("tutor.side_ask"), p.Indigo, () => OnAskSideQuestion?.Invoke(AppStrings.Get("tutor.side_default_question"))));
         actions.Children.Add(Btn(p, AppStrings.Get("tutor.side_save"), p.Moss, () => OnPromoteSideQuestion?.Invoke()));
         actions.Children.Add(Btn(p, AppStrings.Get("tutor.side_discard"), p.MutedInk, () =>

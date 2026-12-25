@@ -13,6 +13,7 @@ using LearnFast.Infrastructure.Editing;
 using LearnFast.Infrastructure.Enhancers;
 using LearnFast.Infrastructure.Git;
 using LearnFast.Infrastructure.Grading;
+using LearnFast.Infrastructure.History;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Lms;
 using LearnFast.Infrastructure.Packaging;
@@ -41,7 +42,8 @@ public sealed class DesktopAppRuntime : IDisposable
         IMasterKeyProvider? masterKeyProvider = null,
         IAudioCaptureProbe? audioProbe = null,
         Action<Action>? uiDispatcher = null,
-        IPlatformFileDialogService? fileDialogs = null)
+        IPlatformFileDialogService? fileDialogs = null,
+        ICourseGitService? historyService = null)
     {
         ConfigDirectory = configDirectory
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LearnFast");
@@ -61,7 +63,11 @@ public sealed class DesktopAppRuntime : IDisposable
 
         EventBus = new InProcessEventBus(uiDispatcher);
         CourseRepository = new FileSystemCourseRepository(DataDirectory);
-        GitHistory = new GitCourseHistoryService();
+        // Android/iOS 等无 LibGit2Sharp 原生库的平台自动使用纯托管快照历史，桌面端继续使用 .git。
+        GitHistory = historyService ?? (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()
+            ? new FileSnapshotCourseHistoryService()
+            : new GitCourseHistoryService());
+        HistoryReader = GitHistory as ICourseHistoryReader ?? new FileSnapshotCourseHistoryService();
         Grading = new GradingEngine();
         Validator = new CourseValidator(Grading);
         Fsrs = new Fsrs6Scheduler();
@@ -128,7 +134,8 @@ public sealed class DesktopAppRuntime : IDisposable
     public bool UseFakeAi { get; }
     public InProcessEventBus EventBus { get; }
     public FileSystemCourseRepository CourseRepository { get; }
-    public GitCourseHistoryService GitHistory { get; }
+    public ICourseGitService GitHistory { get; }
+    public ICourseHistoryReader HistoryReader { get; }
     public GradingEngine Grading { get; }
     public CourseValidator Validator { get; }
     public Fsrs6Scheduler Fsrs { get; }

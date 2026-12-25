@@ -1,10 +1,30 @@
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Ingest;
+using LearnFast.Core.Chunking;
 
 namespace LearnFast.Core.Abstractions;
 
+/// <summary>跨平台单页 PDF 文本坐标与光栅图像读取结果（供桌面 PDFium 与 Android PdfRenderer/PDFium 共用）。</summary>
+public sealed record PdfExtractedPageData(
+    int PageNumber,
+    IReadOnlyList<RawPdfLine> Lines,
+    int WidthPx,
+    int HeightPx,
+    byte[] Bgr24Pixels,
+    int Stride);
+
+/// <summary>跨平台 PDF 读取器契约：桌面端默认接入 PDFium，Android 端可接入 <c>Android.Graphics.Pdf.PdfRenderer</c> 或 <c>bblanchon.PDFium.Android</c>。</summary>
+public interface IPdfDocumentReader
+{
+    IReadOnlyList<PdfExtractedPageData> ReadAllPages(
+        byte[] pdfBytes,
+        double dpi = 150.0,
+        bool renderImages = true,
+        int maxPages = 500);
+}
+
 /// <summary>
-/// 资料读取与 OCR 服务契约：由 Infrastructure 通过 <c>--ingest-worker</c> 子进程协调执行，主进程独占落盘。
+/// 资料读取与 OCR 服务契约：桌面端通过 <c>--ingest-worker</c> 子进程隔离执行，移动端可通过进程内/隔离 Service 协调执行，主进程独占落盘。
 /// </summary>
 public interface IIngestService
 {

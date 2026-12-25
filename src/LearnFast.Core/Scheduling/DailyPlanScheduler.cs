@@ -138,9 +138,18 @@ public sealed class DailyPlanScheduler : IDailyPlanService
                     utcNow).Mean,
                 StringComparer.Ordinal);
 
+            var unlockedBy = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var other in readyTopics)
+            {
+                foreach (var prereq in other.PrereqTopicIds)
+                {
+                    unlockedBy.Add(prereq);
+                }
+            }
+
             foreach (var topic in readyTopics)
             {
-                var unlockBonus = readyTopics.Any(other => other.PrereqTopicIds.Contains(topic.Id, StringComparer.Ordinal)) ? 1.15 : 1.0;
+                var unlockBonus = unlockedBy.Contains(topic.Id) ? 1.15 : 1.0;
                 var urgency = daysLeft is > 0 ? 1.0 + 7.0 / (daysLeft.Value + 3.0) : 1.0;
                 var gainPerMin = Math.Max(1, topic.Weight) * (1.0 - masteryMap[topic.Id]) * unlockBonus * urgency
                     / Math.Max(5, topic.EstimatedMinutes);

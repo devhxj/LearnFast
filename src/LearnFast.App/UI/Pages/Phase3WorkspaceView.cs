@@ -2,6 +2,7 @@ using AwAUI.UI;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Phase3;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -11,6 +12,7 @@ namespace LearnFast.App.UI.Pages;
 public sealed class Phase3WorkspaceView : Component
 {
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public IReadOnlyList<CalendarEventPayload> CalendarEvents { get; init; } = [];
     public FsrsFitResultPayload? FitResult { get; init; }
     public string? StatusMessage { get; init; }
@@ -30,7 +32,7 @@ public sealed class Phase3WorkspaceView : Component
         root.Children.Add(new Text(AppStrings.Get("phase3.title")) { Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};" });
 
         // 1. LMS Read-Only Sync
-        var lmsRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var lmsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         lmsRow.Children.Add(Btn(p, "Moodle · " + AppStrings.Get("phase3.lms_sync"), p.Indigo, () => OnSyncLms?.Invoke("moodle")));
         lmsRow.Children.Add(Btn(p, "Canvas · " + AppStrings.Get("phase3.lms_sync"), p.Moss, () => OnSyncLms?.Invoke("canvas")));
         root.Children.Add(Card(p, AppStrings.Get("phase3.lms_heading"), lmsRow));
@@ -70,7 +72,7 @@ public sealed class Phase3WorkspaceView : Component
             });
         }
 
-        var fsrsRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+        var fsrsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
         fsrsRow.Children.Add(Btn(p, AppStrings.Get("phase3.fsrs_fit"), p.Indigo, () => OnFitFsrs?.Invoke()));
         fsrsRow.Children.Add(Btn(p, AppStrings.Get("phase3.fsrs_reset"), p.MutedInk, () => OnResetFsrs?.Invoke()));
         fsrsChildren.Add(fsrsRow);

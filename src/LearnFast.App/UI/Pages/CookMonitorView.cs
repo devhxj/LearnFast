@@ -2,6 +2,7 @@ using AwAUI.UI;
 using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -12,6 +13,7 @@ public sealed class CookMonitorView : Component
 {
     public required CookPanelState PanelState { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action<string>? OnLearnTopicNow { get; init; }
     public Action? OnPause { get; init; }
     public Action? OnResume { get; init; }
@@ -68,7 +70,7 @@ public sealed class CookMonitorView : Component
             Style = $"padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"
         };
 
-        var left = new Div { Style = "display: flex; flex-direction: row; gap: 8px; align-items: center;" };
+        var left = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: center;" };
         left.Children.Add(Btn(p, AppStrings.Get("cook.pause"), p.Ochre, () => OnPause?.Invoke()));
         left.Children.Add(Btn(p, AppStrings.Get("cook.resume"), p.Moss, () => OnResume?.Invoke()));
         left.Children.Add(Btn(p, AppStrings.Get("cook.cancel"), p.Cinnabar, () => OnCancel?.Invoke()));
@@ -107,7 +109,7 @@ public sealed class CookMonitorView : Component
 
             card.Children.Add(header);
 
-            var dual = new Div { Style = "display: flex; flex-direction: row; gap: 12px;" };
+            var dual = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
             dual.Children.Add(LanePill(p, AppStrings.Get("cook.lane_lesson"), lane.LessonStatus));
             dual.Children.Add(LanePill(p, AppStrings.Get("cook.lane_exercise"), lane.ExerciseStatus));
             card.Children.Add(dual);

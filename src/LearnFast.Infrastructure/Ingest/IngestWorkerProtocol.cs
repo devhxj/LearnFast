@@ -355,10 +355,73 @@ public static class IngestWorkerHost
     }
 }
 
+/// <summary>资料读取作业执行器抽象：桌面端走 <see cref="IngestWorkerClient"/> 子进程隔离，Android 等受限平台走 <see cref="InProcessIngestJobRunner"/> 或隔离 Service。</summary>
+public interface IIngestJobRunner
+{
+    Task<(bool Succeeded, IReadOnlyList<IngestWorkerResponse> Responses, int? ExitCode)> RunSingleJobAsync(
+        IngestWorkerRequest request,
+        TimeSpan timeout,
+        Action<IngestWorkerResponse>? onProgress = null,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// 进程内受控资料读取执行器：供 Android 等受 SELinux/W^X 限制、无法拉起任意子进程可执行文件的平台使用，
+/// 完整复用 <see cref="IngestWorkerHost"/> 的解析、暂存与 JSON-Lines 协议。
+/// </summary>
+public sealed class InProcessIngestJobRunner : IIngestJobRunner
+{
+    public async Task<(bool Succeeded, IReadOnlyList<IngestWorkerResponse> Responses, int? ExitCode)> RunSingleJobAsync(
+        IngestWorkerRequest request,
+        TimeSpan timeout,
+        Action<IngestWorkerResponse>? onProgress = null,
+        CancellationToken cancellationToken = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+
+        var inputJson = JsonSerializer.Serialize(request, IngestIpcJsonContext.Default.IngestWorkerRequest);
+        var responses = new List<IngestWorkerResponse>();
+
+        try
+        {
+            var exitCode = await Task.Run(() =>
+            {
+                using var reader = new StringReader(inputJson + "\n");
+                using var writer = new StringWriter();
+                var code = IngestWorkerHost.Run(reader, writer);
+                foreach (var line in writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var trimmed = line.Trim();
+                    if (string.IsNullOrEmpty(trimmed)) continue;
+                    var resp = JsonSerializer.Deserialize(trimmed, IngestIpcJsonContext.Default.IngestWorkerResponse);
+                    if (resp is not null)
+                    {
+                        responses.Add(resp);
+                        if (resp.Kind == "progress")
+                        {
+                            onProgress?.Invoke(resp);
+                        }
+                    }
+                }
+
+                return code;
+            }, timeoutCts.Token).ConfigureAwait(false);
+
+            var ok = exitCode == 0 && responses.Any(r => r.Kind == "result");
+            return (ok, responses, exitCode);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, responses, null);
+        }
+    }
+}
+
 /// <summary>
 /// 管理 <c>--ingest-worker</c> 子进程生命周期，保证故障或崩溃只影响当前任务而不拖垮桌面主进程（V7）。
 /// </summary>
-public sealed class IngestWorkerClient
+public sealed class IngestWorkerClient : IIngestJobRunner
 {
     private readonly string _executablePath;
     private readonly string[] _baseArgs;

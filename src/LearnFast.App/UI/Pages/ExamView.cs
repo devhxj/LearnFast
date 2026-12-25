@@ -2,6 +2,7 @@ using AwAUI.UI;
 using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
+using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -12,6 +13,7 @@ public sealed class ExamView : Component
 {
     public ExamSessionState? Session { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action? OnStartSampleExam { get; init; }
     public Action? OnSubmitExam { get; init; }
     public Action? OnPracticeWeakTopics { get; init; }
@@ -53,7 +55,7 @@ public sealed class ExamView : Component
                 reportCard.Children.Add(new Text(AppStrings.Format("exam.topic_ratio", topicId, $"{ratio * 100:F0}")) { Style = $"font-size: 13px; color: {(ratio >= 0.8 ? p.Moss : p.Cinnabar)};" });
             }
 
-            var actions = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+            var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
             actions.Children.Add(Btn(p, AppStrings.Get("exam.practice_weak"), p.Cinnabar, () => OnPracticeWeakTopics?.Invoke()));
             actions.Children.Add(Btn(p, AppStrings.Get("exam.wrong_only"), p.Indigo, () => { }));
             reportCard.Children.Add(actions);

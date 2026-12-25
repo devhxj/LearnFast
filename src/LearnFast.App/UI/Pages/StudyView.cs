@@ -4,6 +4,7 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
+using LearnFast.Core.Layout;
 using LearnFast.Core.Watercolor;
 
 namespace LearnFast.App.UI.Pages;
@@ -15,6 +16,7 @@ public sealed class StudyView : Component
 {
     public required StudyPageState State { get; init; }
     public required ThemePalette Palette { get; init; }
+    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public TutorPageState? EmbeddedTutorState { get; init; }
     public bool ShowTutorSidebar { get; set; }
     public Action? OnStateChanged { get; init; }
@@ -24,29 +26,30 @@ public sealed class StudyView : Component
     protected override Node Build()
     {
         var p = Palette;
-        var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
+        var layout = Layout;
+        var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
 
-        // 顶部栏：课标题 + 三种走法切换 + 步号进度
+        // 顶部栏：课标题 + 三种走法切换 + 步号进度（手机/平板自动换行）
         var top = new Div
         {
-            Style = $"display: flex; flex-direction: row; justify-content: space-between; align-items: center; padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border};"
+            Style = $"display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: {layout.CardPaddingPx}px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border};"
         };
         top.Children.Add(new Text(AppStrings.Format("study.step_progress", State.Lesson.Title, State.CurrentStepIndex + 1, Math.Max(1, State.Lesson.Steps.Count)))
         {
-            Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};"
+            Style = $"font-size: {(layout.IsCompactPhone ? 15 : 16)}px; font-weight: 700; color: {p.Ink};"
         });
 
-        var modeRow = new Div { Style = "display: flex; flex-direction: row; gap: 6px;" };
-        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_guided"), State.Mode == StudyWalkMode.Guided, () => { State.Mode = StudyWalkMode.Guided; OnStateChanged?.Invoke(); }));
-        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_free"), State.Mode == StudyWalkMode.Free, () => { State.Mode = StudyWalkMode.Free; OnStateChanged?.Invoke(); }));
-        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); }));
-        modeRow.Children.Add(ModePill(p, AppStrings.Get("nav.tutor"), ShowTutorSidebar, () => { ShowTutorSidebar = !ShowTutorSidebar; OnStateChanged?.Invoke(); }));
-        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.read_aloud"), false, () => OnReadAloudStep?.Invoke()));
+        var modeRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px;" };
+        modeRow.Children.Add(ModePill(p, layout, AppStrings.Get("study.mode_guided"), State.Mode == StudyWalkMode.Guided, () => { State.Mode = StudyWalkMode.Guided; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, layout, AppStrings.Get("study.mode_free"), State.Mode == StudyWalkMode.Free, () => { State.Mode = StudyWalkMode.Free; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, layout, AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, layout, AppStrings.Get("nav.tutor"), ShowTutorSidebar, () => { ShowTutorSidebar = !ShowTutorSidebar; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, layout, AppStrings.Get("study.read_aloud"), false, () => OnReadAloudStep?.Invoke()));
         top.Children.Add(modeRow);
         root.Children.Add(top);
 
-        // 主体：左侧内容块 + 可选右侧引用摘录栏
-        var bodyRow = new Div { Style = "display: flex; flex-direction: row; gap: 16px;" };
+        // 主体：横屏平板/桌面左右双栏，手机与竖屏平板堆叠展示引用/导师抽屉
+        var bodyRow = new Div { Style = $"display: flex; flex-direction: {(layout.UseTwoColumnStudySidebar ? "row" : "column")}; gap: {layout.SectionGapPx}px;" };
         var contentCol = new Div { Style = "flex: 1; display: flex; flex-direction: column; gap: 12px;" };
 
         var blocks = State.Mode == StudyWalkMode.Reading
@@ -62,30 +65,33 @@ public sealed class StudyView : Component
 
         if (State.ActiveCitation is { } cit)
         {
+            var citWidth = layout.UseTwoColumnStudySidebar ? $"width: {Math.Min(260, layout.StudySidebarWidthPx)}px;" : "width: 100%;";
             bodyRow.Children.Add(new Div
             {
-                Style = $"width: 260px; padding: 14px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 8px;",
+                Style = $"{citWidth} padding: 14px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 8px;",
                 Children =
                 {
                     new Text(AppStrings.Get("study.citations_title")) { Style = $"font-size: 13px; font-weight: 600; color: {p.Indigo};" },
                     new Text(AppStrings.Format("study.source_label", cit.SourceId, cit.Locator.Page ?? cit.Locator.Slide ?? 1)) { Style = $"font-size: 12px; color: {p.MutedInk};" },
                     new Text(cit.Quote ?? AppStrings.Get("study.no_quote")) { Style = $"font-size: 13px; color: {p.Ink};" },
-                    Btn(p, AppStrings.Get("common.collapse"), p.MutedInk, () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); })
+                    Btn(p, layout, AppStrings.Get("common.collapse"), p.MutedInk, () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); })
                 }
             });
         }
 
         if (ShowTutorSidebar && EmbeddedTutorState is not null)
         {
+            var tutorWidth = layout.UseTwoColumnStudySidebar ? $"width: {layout.StudySidebarWidthPx}px;" : "width: 100%;";
             bodyRow.Children.Add(new Div
             {
-                Style = $"width: 320px; padding: 12px; border-radius: 10px; background-color: {p.Paper}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 8px;",
+                Style = $"{tutorWidth} padding: 12px; border-radius: 10px; background-color: {p.Paper}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 8px;",
                 Children =
                 {
                     new TutorView
                     {
                         State = EmbeddedTutorState,
                         Palette = p,
+                        Layout = layout,
                         OnStateChanged = OnStateChanged
                     }
                 }
@@ -100,15 +106,15 @@ public sealed class StudyView : Component
             var blocked = State.CurrentStepHasBlockingAsk;
             var footer = new Div
             {
-                Style = $"padding: 10px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center;"
+                Style = $"padding: 10px {layout.CardPaddingPx}px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;"
             };
-            footer.Children.Add(Btn(p, AppStrings.Get("study.prev_step"), p.MutedInk, () => { State.TryPrevStep(); OnStateChanged?.Invoke(); }));
+            footer.Children.Add(Btn(p, layout, AppStrings.Get("study.prev_step"), p.MutedInk, () => { State.TryPrevStep(); OnStateChanged?.Invoke(); }));
             if (blocked)
             {
                 footer.Children.Add(new Text(AppStrings.Get("study.ask_gate")) { Style = $"font-size: 12px; color: {p.Cinnabar};" });
             }
 
-            footer.Children.Add(Btn(p, AppStrings.Get("study.next_step"), blocked ? p.MutedInk : p.Moss, () => { State.TryNextStep(); OnStateChanged?.Invoke(); }));
+            footer.Children.Add(Btn(p, layout, AppStrings.Get("study.next_step"), blocked ? p.MutedInk : p.Moss, () => { State.TryNextStep(); OnStateChanged?.Invoke(); }));
             root.Children.Add(footer);
         }
 
@@ -157,7 +163,7 @@ public sealed class StudyView : Component
                 var optRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px; flex-wrap: wrap;" };
                 foreach (var opt in b.Options ?? [])
                 {
-                    optRow.Children.Add(Btn(p, opt, p.Indigo, () => { State.AnswerAsk(); OnStateChanged?.Invoke(); }));
+                    optRow.Children.Add(Btn(p, Layout, opt, p.Indigo, () => { State.AnswerAsk(); OnStateChanged?.Invoke(); }));
                 }
 
                 card.Children.Add(optRow);
@@ -170,10 +176,10 @@ public sealed class StudyView : Component
                     Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};"
                 });
                 card.Children.Add(new Text($"{scene?.Title}: {scene?.Caption}") { Style = $"font-size: 13px; color: {p.MutedInk};" });
-                var filmCtrl = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
-                filmCtrl.Children.Add(Btn(p, State.FilmStepPageMode ? AppStrings.Get("study.film_play") : AppStrings.Get("study.film_pages"), p.Indigo, () => { State.FilmStepPageMode = !State.FilmStepPageMode; OnStateChanged?.Invoke(); }));
-                filmCtrl.Children.Add(Btn(p, AppStrings.Get("study.film_next_frames"), p.Ochre, () => { State.FilmGlobalFrame += WatercolorFilmClock.Fps; OnStateChanged?.Invoke(); }));
-                filmCtrl.Children.Add(Btn(p, AppStrings.Get("study.film_reset"), p.MutedInk, () => { State.FilmGlobalFrame = 0; OnStateChanged?.Invoke(); }));
+                var filmCtrl = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
+                filmCtrl.Children.Add(Btn(p, Layout, State.FilmStepPageMode ? AppStrings.Get("study.film_play") : AppStrings.Get("study.film_pages"), p.Indigo, () => { State.FilmStepPageMode = !State.FilmStepPageMode; OnStateChanged?.Invoke(); }));
+                filmCtrl.Children.Add(Btn(p, Layout, AppStrings.Get("study.film_next_frames"), p.Ochre, () => { State.FilmGlobalFrame += WatercolorFilmClock.Fps; OnStateChanged?.Invoke(); }));
+                filmCtrl.Children.Add(Btn(p, Layout, AppStrings.Get("study.film_reset"), p.MutedInk, () => { State.FilmGlobalFrame = 0; OnStateChanged?.Invoke(); }));
                 card.Children.Add(filmCtrl);
                 break;
             default:
@@ -217,16 +223,16 @@ public sealed class StudyView : Component
         return card;
     }
 
-    private static Node ModePill(ThemePalette p, string text, bool active, Action onClick) => new Div
+    private static Node ModePill(ThemePalette p, AdaptiveLayoutProfile layout, string text, bool active, Action onClick) => new Div
     {
-        Style = $"padding: 4px 10px; border-radius: 6px; cursor: pointer; background-color: {(active ? p.Indigo : p.Paper)}; border: 1px solid {(active ? p.Indigo : p.Border)};",
+        Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 6px; cursor: pointer; background-color: {(active ? p.Indigo : p.Paper)}; border: 1px solid {(active ? p.Indigo : p.Border)};",
         OnClick = _ => onClick(),
         Children = { new Text(text) { Style = $"font-size: 12px; color: {(active ? p.Card : p.Ink)};" } }
     };
 
-    private static Node Btn(ThemePalette p, string text, string bg, Action onClick) => new Div
+    private static Node Btn(ThemePalette p, AdaptiveLayoutProfile layout, string text, string bg, Action onClick) => new Div
     {
-        Style = $"padding: 6px 12px; border-radius: 6px; background-color: {bg}; cursor: pointer;",
+        Style = $"{ResponsiveLayoutStyle.ButtonMetrics(layout, compact: true)} border-radius: 6px; background-color: {bg}; cursor: pointer;",
         OnClick = _ => onClick(),
         Children = { new Text(text) { Style = $"font-size: 12px; color: {p.Card};" } }
     };
