@@ -271,6 +271,8 @@
 | AwA.Arc | MIT | — |
 | Microsoft Agent Framework 及其依赖 | MIT | — |
 | Sdcb.SimdPaddleOCR 及模型包 | Apache-2.0 | 模型来自 PaddlePaddle 生态，分发时保留来源和许可说明 |
+| Sdcb.SimdCodecs | MIT | 不引入可选的 HEIF/HEVC 子包（`project.assets.json` 已核对无 `Heif` 依赖） |
+| bblanchon.PDFium.Win32 / PDFium | MIT / BSD-3-Clause | 包装包为 MIT，内含 `pdfium.dll` 为 Chromium PDFium（BSD-3-Clause），分发时保留许可全文 |
 | RaTeX 原生库 | MIT | M0 V3 已核对 `RaTeX 1.0.0` 包内 `LICENSE`（Sylinko, MIT）、`licenses/RaTeX-MIT.txt`（erweixin, MIT）及 `THIRD_PARTY_NOTICES.win-x64.txt`（依赖全部 MIT / Unicode-3.0） |
 | KaTeX 字体 | SIL OFL 1.1 | 随 Arc 的公式包与 `RaTeX 1.0.0` 内嵌，保留 `KaTeX-fonts-NOTICE.txt` 与 `SIL-OFL-1.1.txt` |
 | ONNX Runtime | MIT | — |
