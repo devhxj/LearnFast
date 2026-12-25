@@ -1,0 +1,140 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using LearnFast.Contracts.Course;
+
+namespace LearnFast.Contracts.Cook;
+
+/// <summary>文本模型配置快照（随 <c>llm/config.enc</c> 加密保存，不含明文密钥到日志/导出）。</summary>
+public sealed record LlmProviderConfigPayload
+{
+    public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentConfigSchemaVersion;
+    public required string ProviderKey { get; init; }
+    /// <summary>协议标识：<c>chat_completions</c> / <c>responses</c> / <c>anthropic_messages</c> / <c>google_interactions</c> / <c>google_generate_content</c>。</summary>
+    public required string Protocol { get; init; }
+    public required string Endpoint { get; init; }
+    public string? ApiKey { get; init; }
+    public required string Model { get; init; }
+    public string? ReasoningEffort { get; init; }
+    public bool SupportsTools { get; init; }
+    public bool SupportsStructuredOutput { get; init; }
+    public bool SupportsReasoningEffort { get; init; }
+    public int ContextWindowTokens { get; init; } = 32_768;
+    public int MaxOutputTokens { get; init; } = 4_096;
+    public decimal? InputPricePerMillion { get; init; }
+    public decimal? OutputPricePerMillion { get; init; }
+    public decimal? CachedInputPricePerMillion { get; init; }
+    public string PriceSource { get; init; } = LearnFastDomainConstants.PriceSources.Unknown;
+    public string? PriceVerifiedDate { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
+}
+
+/// <summary>做熟规划阶段提交的单个主题条目。</summary>
+public sealed record CookOutlineTopicPayload
+{
+    public required string Id { get; init; }
+    public required string Title { get; init; }
+    public int Weight { get; init; } = 1;
+    public int EstimatedMinutes { get; init; } = 25;
+    public IReadOnlyList<string> PrereqTopicIds { get; init; } = [];
+    public IReadOnlyList<string> SourceRefs { get; init; } = [];
+}
+
+/// <summary><c>submit_outline</c> 工具提交的大纲草稿。</summary>
+public sealed record CookOutlinePayload
+{
+    public required string CourseTitle { get; init; }
+    public string? Summary { get; init; }
+    public IReadOnlyList<CookOutlineTopicPayload> Topics { get; init; } = [];
+    public IReadOnlyList<GlossaryEntryPayload> Glossary { get; init; } = [];
+    public IReadOnlyList<FormulaSheetEntryPayload> FormulaSheet { get; init; } = [];
+}
+
+/// <summary><c>submit_lesson</c> 工具提交的单主题课程草稿。</summary>
+public sealed record CookDraftLessonPayload
+{
+    public required string TopicId { get; init; }
+    public IReadOnlyList<LessonPayload> Lessons { get; init; } = [];
+    public Dictionary<string, CitationPayload> Citations { get; init; } = [];
+}
+
+/// <summary><c>submit_exercises</c> 工具提交的单主题练习草稿。</summary>
+public sealed record CookDraftExercisesPayload
+{
+    public required string TopicId { get; init; }
+    public IReadOnlyList<ExercisePayload> Exercises { get; init; } = [];
+    public Dictionary<string, CitationPayload> Citations { get; init; } = [];
+}
+
+/// <summary><c>submit_cards</c> 工具提交的单主题闪卡草稿。</summary>
+public sealed record CookDraftCardsPayload
+{
+    public required string TopicId { get; init; }
+    public IReadOnlyList<CardPayload> Cards { get; init; } = [];
+    public Dictionary<string, CitationPayload> Citations { get; init; } = [];
+}
+
+/// <summary><c>submit_answer</c> 独立审题角色提交的解答草稿。</summary>
+public sealed record CookDraftAnswerPayload
+{
+    public required string ExerciseId { get; init; }
+    public required string Answer { get; init; }
+    public string? ReasoningSummary { get; init; }
+}
+
+/// <summary><c>submit_verdict</c> 裁判角色提交的裁决草稿。</summary>
+public sealed record CookDraftVerdictPayload
+{
+    public required string ExerciseId { get; init; }
+    /// <summary>裁决状态：<c>verified</c> / <c>corrected</c> / <c>disputed</c>。</summary>
+    public required string Status { get; init; }
+    public string? CorrectedAnswer { get; init; }
+    public string? Reason { get; init; }
+}
+
+/// <summary>做熟运行持久化清单（<c>runs/&lt;runId&gt;/run.json</c>）。</summary>
+public sealed record CookRunRecordPayload
+{
+    public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
+    public required string RunId { get; init; }
+    public required string CourseId { get; init; }
+    public string ScaleTier { get; init; } = "compact";
+    public string PromptVersion { get; init; } = "p1";
+    public string AlgorithmVersion { get; init; } = "a1";
+    public string ModelVersionDigest { get; init; } = "unknown";
+    public string EndReason { get; init; } = "running";
+    public bool OutlineApproved { get; init; }
+    public string? StartedAtUtc { get; init; }
+    public string? CompletedAtUtc { get; init; }
+    public string? PauseReason { get; init; }
+    public Dictionary<string, string> UnitReuseKeys { get; init; } = [];
+    public Dictionary<string, string> UnitStatuses { get; init; } = [];
+    public CookOutlinePayload? ApprovedOutline { get; init; }
+}
+
+/// <summary>按角色累计的 Token 与费用汇总（<c>runs/&lt;runId&gt;/usage.json</c>）。</summary>
+public sealed record CookRoleUsagePayload(int Calls, long InputTokens, long OutputTokens, long CachedInputTokens);
+
+public sealed record CookUsageSummaryPayload
+{
+    public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
+    public required string RunId { get; init; }
+    public string PriceSource { get; init; } = LearnFastDomainConstants.PriceSources.Unknown;
+    public long TotalInputTokens { get; init; }
+    public long TotalOutputTokens { get; init; }
+    public long TotalCachedInputTokens { get; init; }
+    public decimal? KnownCostSpent { get; init; }
+    public bool HasUnknownPriceUsage { get; init; }
+    public Dictionary<string, CookRoleUsagePayload> ByRole { get; init; } = [];
+}
+
+/// <summary>做熟事件日志条目（<c>runs/&lt;runId&gt;/events.jsonl</c>）。</summary>
+public sealed record CookEventLogEntryPayload(
+    long Sequence,
+    string Channel,
+    string RunId,
+    string? RunKey,
+    string Kind,
+    string PayloadJson,
+    string TimestampUtc);

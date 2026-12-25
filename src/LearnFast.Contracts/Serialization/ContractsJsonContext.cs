@@ -61,6 +61,18 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(CookAgentEventPayload))]
 [JsonSerializable(typeof(AgentRunOutcome))]
 [JsonSerializable(typeof(CookWorkflowCheckpointPayload))]
+[JsonSerializable(typeof(LlmProviderConfigPayload))]
+[JsonSerializable(typeof(CookOutlineTopicPayload))]
+[JsonSerializable(typeof(CookOutlinePayload))]
+[JsonSerializable(typeof(CookDraftLessonPayload))]
+[JsonSerializable(typeof(CookDraftExercisesPayload))]
+[JsonSerializable(typeof(CookDraftCardsPayload))]
+[JsonSerializable(typeof(CookDraftAnswerPayload))]
+[JsonSerializable(typeof(CookDraftVerdictPayload))]
+[JsonSerializable(typeof(CookRunRecordPayload))]
+[JsonSerializable(typeof(CookRoleUsagePayload))]
+[JsonSerializable(typeof(CookUsageSummaryPayload))]
+[JsonSerializable(typeof(CookEventLogEntryPayload))]
 public sealed partial class ContractsJsonContext : JsonSerializerContext
 {
 }
