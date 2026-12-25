@@ -8,8 +8,8 @@
 
 | 编号 | 验证什么 | 通过标准 |
 |---|---|---|
-| V1 | 五个工程的骨架，AwAUI 加 AwA.Arc 的 Release win-x64 NativeAOT 发布 | 发布日志没有 IL 裁剪告警和动态代码告警。产物含 `LearnFast.exe`，不含 `LearnFast.App.dll` 和 `coreclr.dll`。软件渲染和 GPU 渲染下都能启动。构建后存在性断言覆盖原生库、模型和许可全文 |
-| V2 | MAF 1.29.0 的 Harness 与 Workflows 在 AOT 下的冒烟 | 一个 Harness 运行实例完成带工具调用的流式对话。验证结束原因与错误分离、上下文超 75% 裁剪、截断工具调用拦截、前缀提示缓存字段。工作流发出事件流并写出检查点，重启后从检查点恢复 |
+| V1 | 五个工程的骨架，AwAUI 加 AwA.Arc 的 Release win-x64 NativeAOT 发布 | 发布日志没有 IL 裁剪告警和动态代码告警。产物含 `LearnFast.exe`，不含 `LearnFast.App.dll` 和 `coreclr.dll`。软件渲染和 GPU 渲染下都能启动。构建后存在性断言覆盖原生库、模型和许可全文（Batch A 进度：AOT 零告警与无头自检已通过，真实桌面双模式窗口与后续批次原生库/模型/许可全文待验证，详见 [m0-report.md](../verification/m0-report.md)） |
+| V2 | MAF 1.29.0 的 Harness 与 Workflows 在 AOT 下的冒烟 | 一个 Harness 运行实例完成带工具调用的流式对话。验证结束原因与错误分离、上下文超 75% 裁剪、截断工具调用拦截、前缀提示缓存字段。工作流发出事件流并写出检查点，重启后从检查点恢复（Batch A 进度：已通过，实测细节见 [m0-report.md](../verification/m0-report.md)） |
 | V3 | 公式渲染 | Windows x64 上用 Arc 的 RaTeX 托管层加上游 `RaTeX` 的原生库，渲染课程里常见的公式：分式、根式、求和、积分、矩阵。核对上游包的许可证正文 |
 | V4 | Markdown 与 Mermaid | StreamMark 渲染正文、表格、代码块和行内公式。24 种 Mermaid 图各渲染一例，记录不支持的图种 |
 | V5 | 本地语音合成 | 用 sherpa-onnx 的 Kokoro 模型和 KokoroSharp 各朗读同一段中文课文，比较自然度、一段话的生成时间、内存和 AOT 发布日志。KokoroSharp 重点看它依赖的 NumSharp |

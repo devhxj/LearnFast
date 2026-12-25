@@ -260,6 +260,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 ### 工作流、检查点与复用
 
+- **工作流与检查点实测约束（MAF 1.29.0）。** `StreamingRun.WatchStreamAsync` 默认 `blockOnPendingRequest: true`，在 `RequestPort` 暂停点若不由当前循环直接响应，须传 `blockOnPendingRequest: false` 以便先释放流等待 UI 确认；`FileSystemJsonCheckpointStore` 在 Windows 上持有 `index.jsonl` 打开句柄，须以 `using` 显式释放（见 `CookSmokeWorkflow.CheckpointScope`）；`HarnessAgentOptions.DisableCompaction` 当前标记为实验诊断 `MAAI001`，已在工厂处局部抑制并注明移除条件。
 - 阶段之间用 MAF Workflows 串接。大纲确认用工作流的「请求人工输入」事件暂停，等用户在界面上确认后继续。
 - 检查点用 `CheckpointManager.CreateJson` 加文件存储，写进课程包的 `runs/<runId>/`。模型运行期间不持有 SQLite 写事务。
 - 每个单元的结果带一个确定性复用键，按以下字段规范化拼接后计算 `SHA-256`：
@@ -378,7 +379,8 @@ new HarnessAgent(client, new HarnessAgentOptions
 |---|---|---|
 | 正文 | `AwAUI.Arc.StreamMark` | 流式 Markdown。自带的残缺语法补全也适合导师对话 |
 | 公式 | `AwAUI.Arc.StreamMark.RaTeX` | 托管层加原生库 `libratex_ffi`。Windows 和 Linux 的原生库由上游 `RaTeX` 包提供 |
-| 示意图 | `AwAUI.Arc.StreamMark.Mermaid` | 24 种图。`MermaidRenderer.RenderSvg` 直接得到 SVG |
+| 桌面入口 | `AwAUI.Desktop.App` | 统一打包 Windows/macOS/Linux 后端并按目标 RID 裁剪；默认自动检测平台，无需调用已过时的 `UsePlatformDetect()` |
+| 示意图 | `AwAUI.Arc.StreamMark.Mermaid` | 24 种图。`StreamMark.Mermaid.MermaidRenderer.RenderSvg` 直接得到 SVG（注意命名空间为 `StreamMark.Mermaid`） |
 | 封面与插画 | `AwAUI.Svg` | 解析后录制成 `DisplayList` 缓存 |
 | 水彩动画 | `DrawingSurface` 加 Arc 弹簧引擎 | 自绘播放器，逐层合成 SVG |
 | 函数图像 | 本地求值，自写 SVG 生成器 | 表达式解析器与判分共用 |

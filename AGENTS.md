@@ -27,7 +27,7 @@ LearnFast is a local-first desktop app. It cooks (做熟) raw study materials �
 
 `docs/architecture/` is the single source of truth. Its [README](docs/architecture/README.md) gives the reading order, the verified fact baseline and what to take from each reference project; read it and [04](docs/architecture/04-module-architecture-and-boundaries.md) before starting work. The [seven invariants](docs/architecture/01-product-design-and-principles.md#七项不变量) in 01 are checked at every review (gate G3). [docs/workshop/](docs/workshop/2026-12-25-product-planning-workshop.md) records how the plan was discussed; it is a process record and yields to the architecture docs. `docs/research/` holds behaviour-level analyses of reference projects (currently [aula](docs/research/2026-12-25-aula-analysis.md)); they are research material, yield to the architecture docs, and must not contain code, prompts or assets from those projects.
 
-State on 2026-12-25: the repository holds documents only. The layout and commands below are the agreed target. Update this paragraph, and the command list, as each piece is actually built. The GitHub remote is <https://github.com/devhxj/LearnFast>; on that date it was empty and the local folder was not yet a git repository.
+State on 2026-12-25 (M0 Batch A): the git repository is initialized on `main` (remote <https://github.com/devhxj/LearnFast>) and contains the 7-project `LearnFast.slnx` skeleton with `global.json`, `Directory.Build.props`, `Directory.Packages.props` and `nuget.config`. V1 (NativeAOT zero-warning `LearnFast.exe` + headless `--smoke-test`) and V2 (MAF 1.29.0 Harness & Workflows checkpoint resume) passed initial verification; real desktop GPU/`--software` window launch and Batch B–E (V3–V15) remain pending. See [docs/verification/m0-report.md](docs/verification/m0-report.md).
 
 ```
 LearnFast.slnx
@@ -52,11 +52,12 @@ tests/
 Toolchain: .NET SDK `11.0.100`, target baseline `net11.0`. Run every .NET command from the repository root.
 
 - Restore and build (gate G1): `dotnet restore LearnFast.slnx`, then `dotnet build LearnFast.slnx --no-restore`. No errors, and no new compiler or source-generator warnings. Maintain `LearnFast.slnx` by hand: SDK 11's `dotnet sln add` auto-adds referenced projects and fails if they are also listed explicitly.
-- Run all tests (gate G2): `dotnet test LearnFast.slnx --no-restore -v minimal`.
+- Run all tests (gate G2, native MTP mode via `global.json`): `dotnet test --solution LearnFast.slnx --no-build`.
+- Publish win-x64 NativeAOT and assert artifacts/zero warnings: `dotnet publish src/LearnFast.App/LearnFast.App.csproj -c Release -r win-x64 -o artifacts/win-x64-aot`, then `dotnet run --file scripts/verify_publish.cs -- artifacts/win-x64-aot artifacts/win-x64-aot-publish.log` and `artifacts\win-x64-aot\LearnFast.exe --smoke-test`.
 - Run without a model or a network: set `LEARNFAST_FAKE_AI=1` so the whole app uses the scripted `FakeChatClient`, for demos and self-checks.
 - Release win-x64 publishes `LearnFast.App` with NativeAOT and `IlcInstructionSet=avx2`. The publish log must be free of IL trimming and dynamic-code warnings.
 
-Target CLI arguments for `Program.cs` (defined in [04 · 从启动入口看代码](docs/architecture/04-module-architecture-and-boundaries.md#从启动入口看代码), not built yet): `--desktop` (default), `--ingest-worker` (stdio JSON-Lines ingest/OCR subprocess), `--smoke-test` (headless offline self-check returning exit code `0`), `--software` (force software rasterizer) and `--devtools`. Update this line once `Program.cs` exists.
+CLI arguments in `src/LearnFast.App/Program.cs`: `--desktop` (default), `--ingest-worker` (Batch A placeholder, protocol due in Batch C), `--smoke-test` (headless offline self-check returning exit code `0`), `--software` (force software rasterizer) and `--devtools`.
 
 - Do not create or use PowerShell (`.ps1`) scripts for repo tooling, bulk edits, or one-off automation; use file-based C# single-file apps (`dotnet <script>.cs` or `dotnet run --file scripts/Name.cs -- <args>` on .NET SDK 11, placed outside `.csproj` directories) instead, and remove temporary scripts when done.
 
