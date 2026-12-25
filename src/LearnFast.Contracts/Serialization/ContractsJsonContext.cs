@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Editing;
 using LearnFast.Contracts.Events;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Learning;
@@ -86,6 +87,13 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(TutorConversationPayload))]
 [JsonSerializable(typeof(TutorTurnRequestPayload))]
 [JsonSerializable(typeof(TutorTurnResultPayload))]
+[JsonSerializable(typeof(CourseEditItemPayload))]
+[JsonSerializable(typeof(CourseEditPlanPayload))]
+[JsonSerializable(typeof(MergeConflictPayload))]
+[JsonSerializable(typeof(CourseEditUndoRecordPayload))]
+[JsonSerializable(typeof(CourseUndoFileEntryPayload))]
+[JsonSerializable(typeof(CourseCommitSummaryPayload))]
+[JsonSerializable(typeof(CourseCommitDiffPayload))]
 public sealed partial class ContractsJsonContext : JsonSerializerContext
 {
 }

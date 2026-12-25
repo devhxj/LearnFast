@@ -23,6 +23,8 @@ public sealed class TutorPageState
     public TutorPanelMode PanelMode { get; set; } = TutorPanelMode.MainChat;
 
     public string DraftInput { get; set; } = string.Empty;
+    public bool IsStreaming { get; private set; }
+    public string StreamingReplyText { get; private set; } = string.Empty;
     public string? ExerciseContextPrompt { get; set; }
     public string? ExerciseStudentAttempt { get; set; }
     public bool TurnHasUntrustedExternalInput { get; private set; }
@@ -37,9 +39,26 @@ public sealed class TutorPageState
     public MemorySelectionPreviewPayload? MemoryPreview { get; set; }
     public TutorApprovalRequestPayload? PendingBulkClearApproval { get; set; }
 
+    public void BeginStreaming()
+    {
+        IsStreaming = true;
+        StreamingReplyText = string.Empty;
+    }
+
+    public void AppendStreamingToken(string delta)
+    {
+        if (!string.IsNullOrEmpty(delta))
+        {
+            IsStreaming = true;
+            StreamingReplyText += delta;
+        }
+    }
+
     public void ApplyTurnResult(string userText, TutorTurnResultPayload result, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(result);
+        IsStreaming = false;
+        StreamingReplyText = string.Empty;
         TurnHasUntrustedExternalInput = TurnHasUntrustedExternalInput || result.TurnHasUntrustedExternalInput;
         MemoryPreview = result.MemoryPreview;
 

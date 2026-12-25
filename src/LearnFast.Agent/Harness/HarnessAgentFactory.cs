@@ -80,4 +80,42 @@ public static class HarnessAgentFactory
 #pragma warning restore MAAI001
         });
     }
+
+    /// <summary>
+    /// 构造二期 M2.2 增量改课 <see cref="HarnessAgent"/> 实例。
+    /// </summary>
+    /// <remarks>
+    /// 遵循 04 约定：与做熟精简配置不同，增量改课开启计划模式（<c>AgentModeProvider</c>）与待办（<c>TodoProvider</c>），
+    /// 同时继续禁用网页搜索、自动审批、内置文件记忆与遥测，写入始终经宿主审批协调器与路径白名单守卫。
+    /// </remarks>
+    public static HarnessAgent CreateIncrementalEditAgent(
+        IChatClient chatClient,
+        string name,
+        string instructions,
+        ChatOptions chatOptions,
+        int maxIterations)
+    {
+        ArgumentNullException.ThrowIfNull(chatClient);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
+        ArgumentNullException.ThrowIfNull(chatOptions);
+
+        return new HarnessAgent(chatClient, new HarnessAgentOptions
+        {
+            Name = name,
+            HarnessInstructions = instructions,
+            ChatOptions = chatOptions,
+            MaximumIterationsPerRequest = maxIterations,
+            DisableAgentSkillsProvider = true,
+            DisableWebSearch = true,
+            DisableToolAutoApproval = true,
+            DisableFileMemory = true,
+            DisableTodoProvider = false,
+            DisableAgentModeProvider = false,
+            DisableOpenTelemetry = true,
+#pragma warning disable MAAI001 // 同 CreateCookRoleAgent：MAF 1.29.0 实验标记移除后删除 pragma。
+            DisableCompaction = true
+#pragma warning restore MAAI001
+        });
+    }
 }

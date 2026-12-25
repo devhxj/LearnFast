@@ -141,7 +141,10 @@ public static class AppStrings
             ["exam.practice_weak"] = "练薄弱点",
             ["exam.wrong_only"] = "只看错题",
             ["search.title"] = "全局搜索",
-            ["search.empty"] = "未找到匹配片段，可尝试更换关键词或重建索引。"
+            ["search.empty"] = "未找到匹配片段，可尝试更换关键词或重建索引。",
+            ["edit.title"] = "增量改课与版本历史",
+            ["edit.create_plan"] = "生成改课计划（先预览差异）",
+            ["edit.history_title"] = "只读版本历史"
         };
 
         var source = new DictionaryLocalizationSource().Add("zh-Hans", dict);

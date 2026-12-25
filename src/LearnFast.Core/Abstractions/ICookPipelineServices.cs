@@ -1,5 +1,6 @@
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Editing;
 using LearnFast.Contracts.Events;
 
 namespace LearnFast.Core.Abstractions;
@@ -9,6 +10,13 @@ public interface ICourseGitService
 {
     bool HasRepository(string courseDirectory);
     string? CommitCourseSnapshot(string courseDirectory, string message, string authorName = "LearnFast");
+}
+
+/// <summary>课程包本地 Git 版本历史只读浏览与差异读取契约。</summary>
+public interface ICourseHistoryReader
+{
+    IReadOnlyList<CourseCommitSummaryPayload> ListCommits(string courseDirectory, int maxCount = 30);
+    CourseCommitDiffPayload? GetCommitDiff(string courseDirectory, string sha, int maxLines = 200);
 }
 
 /// <summary>做熟运行期单次任务作用域的草稿与证据集合（由宿主独占维护）。</summary>

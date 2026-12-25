@@ -74,6 +74,36 @@ public static class LearnFastDomainConstants
         public const string SideQuestion = "side_question";
     }
 
+    /// <summary>增量改课单条操作类型。</summary>
+    public static class CourseEditOperations
+    {
+        public const string AddExercise = "add_exercise";
+        public const string AddCard = "add_card";
+        public const string UpdateLesson = "update_lesson";
+        public const string UpdateExercise = "update_exercise";
+        public const string DeleteExercise = "delete_exercise";
+        public const string UpdateManifest = "update_manifest";
+    }
+
+    /// <summary>增量改课计划生命周期状态。</summary>
+    public static class CourseEditPlanStatuses
+    {
+        public const string AwaitingApproval = "awaiting_approval";
+        public const string Applying = "applying";
+        public const string Completed = "completed";
+        public const string Partial = "partial";
+        public const string Abandoned = "abandoned";
+        public const string Undone = "undone";
+    }
+
+    /// <summary>增量改课撤销事务状态（支持崩溃恢复）。</summary>
+    public static class UndoTransactionStatuses
+    {
+        public const string InProgress = "in_progress";
+        public const string Completed = "completed";
+        public const string CompletedWithConflicts = "completed_with_conflicts";
+    }
+
     /// <summary>主题生命周期状态。</summary>
     public static class TopicStatuses
     {

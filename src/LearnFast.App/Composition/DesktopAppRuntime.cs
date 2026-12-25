@@ -9,6 +9,7 @@ using LearnFast.Core.Grading;
 using LearnFast.Core.Scheduling;
 using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Cook;
+using LearnFast.Infrastructure.Editing;
 using LearnFast.Infrastructure.Git;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Persistence;
@@ -99,6 +100,7 @@ public sealed class DesktopAppRuntime : IDisposable
             Grading,
             BuildCapabilitySnapshot,
             GitHistory);
+        CourseEdits = new CourseEditService(CourseRepository, Grading, GitHistory);
     }
 
     public string ConfigDirectory { get; }
@@ -118,6 +120,7 @@ public sealed class DesktopAppRuntime : IDisposable
     public FileSystemTutorConversationRepository TutorConversations { get; }
     public HybridRetrievalService RetrievalService { get; }
     public TutorService TutorService { get; }
+    public CourseEditService CourseEdits { get; }
 
     public AppSettingsPayload Settings { get; private set; }
     public UiThemePayload Theme { get; private set; }

@@ -1,3 +1,4 @@
+using LearnFast.Contracts.Editing;
 using LearnFast.Core.Abstractions;
 using LibGit2Sharp;
 
@@ -10,10 +11,11 @@ namespace LearnFast.Infrastructure.Git;
 /// 每次做熟定稿或增量改课各提交一次；仅纳入课程包内容与引用元数据，
 /// 自动忽略运行日志（<c>runs/</c>）、检索库（<c>index.sqlite*</c>）、语音缓存与敏感加密文件。
 /// </remarks>
-public sealed class GitCourseHistoryService : ICourseGitService
+public sealed class GitCourseHistoryService : ICourseGitService, ICourseHistoryReader
 {
     private const string DefaultGitIgnore = """
         runs/
+        edits/
         index.sqlite
         index.sqlite-wal
         index.sqlite-shm
@@ -59,5 +61,56 @@ public sealed class GitCourseHistoryService : ICourseGitService
         var sig = new Signature(authorName, "local@learnfast.app", now);
         var commit = repo.Commit(message, sig, sig);
         return commit.Sha;
+    }
+
+    public IReadOnlyList<CourseCommitSummaryPayload> ListCommits(string courseDirectory, int maxCount = 30)
+    {
+        if (!HasRepository(courseDirectory))
+        {
+            return [];
+        }
+
+        using var repo = new Repository(courseDirectory);
+        if (repo.Head?.Tip is null)
+        {
+            return [];
+        }
+
+        var limit = Math.Clamp(maxCount, 1, 200);
+        return repo.Commits
+            .QueryBy(new CommitFilter { IncludeReachableFrom = repo.Head.Tip })
+            .Take(limit)
+            .Select(c => new CourseCommitSummaryPayload(
+                c.Sha,
+                c.Sha.Length >= 7 ? c.Sha[..7] : c.Sha,
+                c.MessageShort,
+                c.Author.Name,
+                c.Author.When))
+            .ToList();
+    }
+
+    public CourseCommitDiffPayload? GetCommitDiff(string courseDirectory, string sha, int maxLines = 200)
+    {
+        if (!HasRepository(courseDirectory) || string.IsNullOrWhiteSpace(sha))
+        {
+            return null;
+        }
+
+        using var repo = new Repository(courseDirectory);
+        var commit = repo.Lookup<Commit>(sha);
+        if (commit is null)
+        {
+            return null;
+        }
+
+        var parentTree = commit.Parents.FirstOrDefault()?.Tree;
+        using var patch = repo.Diff.Compare<Patch>(parentTree, commit.Tree);
+        var lines = patch.Content
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n');
+        var limited = lines.Length > maxLines
+            ? [.. lines.Take(maxLines), "... (差异已截断)"]
+            : lines;
+        return new CourseCommitDiffPayload(commit.Sha, commit.MessageShort, limited);
     }
 }

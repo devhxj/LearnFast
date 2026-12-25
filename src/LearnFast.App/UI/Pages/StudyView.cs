@@ -15,7 +15,10 @@ public sealed class StudyView : Component
 {
     public required StudyPageState State { get; init; }
     public required ThemePalette Palette { get; init; }
+    public TutorPageState? EmbeddedTutorState { get; init; }
+    public bool ShowTutorSidebar { get; set; }
     public Action? OnStateChanged { get; init; }
+    public Action<string>? OnOpenSideQuestion { get; init; }
 
     protected override Node Build()
     {
@@ -36,6 +39,7 @@ public sealed class StudyView : Component
         modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_guided"), State.Mode == StudyWalkMode.Guided, () => { State.Mode = StudyWalkMode.Guided; OnStateChanged?.Invoke(); }));
         modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_free"), State.Mode == StudyWalkMode.Free, () => { State.Mode = StudyWalkMode.Free; OnStateChanged?.Invoke(); }));
         modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, AppStrings.Get("nav.tutor"), ShowTutorSidebar, () => { ShowTutorSidebar = !ShowTutorSidebar; OnStateChanged?.Invoke(); }));
         top.Children.Add(modeRow);
         root.Children.Add(top);
 
@@ -65,6 +69,23 @@ public sealed class StudyView : Component
                     new Text($"来源：{cit.SourceId}（第 {cit.Locator.Page ?? cit.Locator.Slide ?? 1} 页）") { Style = $"font-size: 12px; color: {p.MutedInk};" },
                     new Text(cit.Quote ?? "（无摘录）") { Style = $"font-size: 13px; color: {p.Ink};" },
                     Btn(p, "收起", p.MutedInk, () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); })
+                }
+            });
+        }
+
+        if (ShowTutorSidebar && EmbeddedTutorState is not null)
+        {
+            bodyRow.Children.Add(new Div
+            {
+                Style = $"width: 320px; padding: 12px; border-radius: 10px; background-color: {p.Paper}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 8px;",
+                Children =
+                {
+                    new TutorView
+                    {
+                        State = EmbeddedTutorState,
+                        Palette = p,
+                        OnStateChanged = OnStateChanged
+                    }
                 }
             });
         }
@@ -159,9 +180,9 @@ public sealed class StudyView : Component
                 break;
         }
 
-        if (b.Refs.Count > 0)
+        if (b.Refs.Count > 0 || !string.IsNullOrWhiteSpace(b.Markdown ?? b.Text ?? b.Prompt))
         {
-            var refRow = new Div { Style = "display: flex; flex-direction: row; gap: 6px;" };
+            var refRow = new Div { Style = "display: flex; flex-direction: row; gap: 6px; align-items: center;" };
             foreach (var r in b.Refs)
             {
                 refRow.Children.Add(new Div
@@ -169,6 +190,22 @@ public sealed class StudyView : Component
                     Style = $"padding: 2px 6px; border-radius: 4px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
                     OnClick = _ => { State.ActiveCitationId = r; OnStateChanged?.Invoke(); },
                     Children = { new Text($"[{r}]") { Style = $"font-size: 11px; color: {p.Indigo};" } }
+                });
+            }
+
+            var excerpt = (b.Markdown ?? b.Text ?? b.Prompt ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(excerpt) && OnOpenSideQuestion is not null)
+            {
+                refRow.Children.Add(new Div
+                {
+                    Style = $"padding: 2px 6px; border-radius: 4px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
+                    OnClick = _ =>
+                    {
+                        ShowTutorSidebar = true;
+                        OnOpenSideQuestion(excerpt.Length > 120 ? excerpt[..120] : excerpt);
+                        OnStateChanged?.Invoke();
+                    },
+                    Children = { new Text(AppStrings.Get("tutor.tab_side")) { Style = $"font-size: 11px; color: {p.MutedInk};" } }
                 });
             }
 

@@ -8,6 +8,7 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
+using LearnFast.Contracts.Editing;
 using LearnFast.Contracts.Learning;
 using LearnFast.Core.Abstractions;
 using LearnFast.Infrastructure.Speech;
@@ -33,6 +34,7 @@ public sealed class MainPage : Component
     public const string TabCookPanel = "cook_panel";
     public const string TabStudy = "study";
     public const string TabSearch = "search";
+    public const string TabCourseEdit = "course_edit";
 
     private readonly State<string> _activeTab = new(TabToday);
     private readonly State<string> _themeMode = new("warm_paper");
@@ -61,9 +63,80 @@ public sealed class MainPage : Component
     public ReviewSessionState? ReviewState { get; init; }
     public ExamSessionState? ExamState { get; init; }
     public TutorPageState? TutorState { get; init; }
+    public IReadOnlyList<CourseEditPlanPayload>? EditPlans { get; init; }
+    public IReadOnlyList<CourseCommitSummaryPayload>? CommitHistory { get; init; }
+    public CourseCommitDiffPayload? SelectedCommitDiff { get; init; }
     public DailyPlanPayload? TodayPlan { get; init; }
     public IReadOnlyList<RetrievalHit>? SearchHits { get; init; }
     public Action<string>? OnOpenReadyTopic { get; init; }
+
+    public string ActiveTabId => _activeTab.Value;
+
+    /// <summary>
+    /// 统一处理桌面端全局快捷键（<c>Ctrl/⌘+1..5</c>、<c>Ctrl/⌘+K</c>、<c>Ctrl/⌘+N</c>、<c>Ctrl/⌘+,</c>
+    /// 及复习页单键 <c>Space</c> / <c>1..4</c> / <c>Z</c>）。
+    /// </summary>
+    /// <remarks>
+    /// 当输入框处于输入法组字（<c>IsComposing</c>）或当前焦点在文本框内时，单键复习快捷键不会抢占按键。
+    /// </remarks>
+    public bool HandleShortcut(string key, bool primaryModifier, bool isComposing = false, bool focusInTextInput = false)
+    {
+        if (isComposing || string.IsNullOrEmpty(key))
+        {
+            return false;
+        }
+
+        if (primaryModifier)
+        {
+            var next = key.ToLowerInvariant() switch
+            {
+                "1" => TabToday,
+                "2" => TabCourses,
+                "3" => TabReview,
+                "4" => TabExam,
+                "5" => TabTutor,
+                "k" => TabSearch,
+                "n" => TabNewCourse,
+                "," => TabSettings,
+                _ => null
+            };
+
+            if (next is not null)
+            {
+                _activeTab.Value = next;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (focusInTextInput || _activeTab.Value != TabReview || ReviewState is null)
+        {
+            return false;
+        }
+
+        switch (key.ToLowerInvariant())
+        {
+            case " ":
+            case "space":
+                ReviewState.Flip();
+                _workflowVersion.Value++;
+                return true;
+            case "1":
+            case "2":
+            case "3":
+            case "4":
+                ReviewState.RateCurrent(int.Parse(key, System.Globalization.CultureInfo.InvariantCulture), DateTimeOffset.UtcNow);
+                _workflowVersion.Value++;
+                return true;
+            case "z":
+                ReviewState.UndoLast(DateTimeOffset.UtcNow);
+                _workflowVersion.Value++;
+                return true;
+            default:
+                return false;
+        }
+    }
 
     private void EnsureInitializedFromProps()
     {
@@ -105,6 +178,13 @@ public sealed class MainPage : Component
             TabCookPanel => BuildCookPanel(palette),
             TabStudy => BuildStudy(palette),
             TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette },
+            TabCourseEdit => new CourseHistoryAndEditView
+            {
+                Palette = palette,
+                Plans = EditPlans ?? [],
+                Commits = CommitHistory ?? [],
+                SelectedDiff = SelectedCommitDiff
+            },
             TabCourses => BuildCoursesView(palette),
             TabReview => BuildReview(palette),
             TabExam => BuildExam(palette),
@@ -115,6 +195,7 @@ public sealed class MainPage : Component
         return new Div
         {
             Style = $"display: flex; flex-direction: column; min-height: 100%; background-color: {palette.Paper}; color: {palette.Ink};",
+            OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
             Children =
             {
                 BuildTopBar(palette, tab),
@@ -214,6 +295,7 @@ public sealed class MainPage : Component
         row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.new_course"), p.Indigo, () => _activeTab.Value = TabNewCourse));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => _activeTab.Value = TabIngestReview));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => _activeTab.Value = TabCookPanel));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("edit.title"), p.Ochre, () => _activeTab.Value = TabCourseEdit));
         wrap.Children.Add(row);
         return wrap;
     }
@@ -290,7 +372,22 @@ public sealed class MainPage : Component
             return BuildEmptyCard(p, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample);
         }
 
-        return new StudyView { State = StudyState, Palette = p, OnStateChanged = () => _workflowVersion.Value++ };
+        return new StudyView
+        {
+            State = StudyState,
+            Palette = p,
+            EmbeddedTutorState = TutorState,
+            OnOpenSideQuestion = excerpt =>
+            {
+                if (TutorState is not null)
+                {
+                    TutorState.SideQuestionExcerpt = excerpt;
+                    TutorState.PanelMode = TutorPanelMode.SideQuestion;
+                    _workflowVersion.Value++;
+                }
+            },
+            OnStateChanged = () => _workflowVersion.Value++
+        };
     }
 
     private Node BuildReview(ThemePalette p)

@@ -109,18 +109,53 @@ public sealed class TutorView : Component
             }
         }
 
+        if (State.IsStreaming)
+        {
+            col.Children.Add(new Div
+            {
+                Style = $"padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 6px;",
+                Children =
+                {
+                    new Text("导师（流式输出中…）") { Style = $"font-size: 11px; font-weight: 600; color: {p.Indigo};" },
+                    new Text(string.IsNullOrEmpty(State.StreamingReplyText) ? "…" : State.StreamingReplyText) { Style = $"font-size: 14px; color: {p.Ink};" }
+                }
+            });
+        }
+
         foreach (var approval in State.Approvals.Where(a => a.Status == LearnFastDomainConstants.ApprovalStatuses.Pending))
         {
             col.Children.Add(BuildApprovalCard(p, approval));
         }
 
+        var composerInput = new TextArea
+        {
+            Value = State.DraftInput,
+            Placeholder = AppStrings.Get("tutor.composer_hint"),
+            Style = $"flex: 1; min-height: 54px; padding: 8px 10px; border-radius: 6px; background-color: {p.Paper}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 13px;",
+            OnInput = ev => State.DraftInput = ev.Value ?? string.Empty,
+            OnSubmit = ev =>
+            {
+                var prompt = !string.IsNullOrWhiteSpace(ev.Value) ? ev.Value : State.DraftInput;
+                if (!string.IsNullOrWhiteSpace(prompt))
+                {
+                    State.DraftInput = string.Empty;
+                    OnSendPrompt?.Invoke(prompt);
+                }
+            }
+        };
+
         col.Children.Add(new Div
         {
-            Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center;",
+            Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; gap: 10px; align-items: flex-end;",
             Children =
             {
-                new Text(AppStrings.Get("tutor.composer_hint")) { Style = $"font-size: 12px; color: {p.MutedInk};" },
-                Btn(p, AppStrings.Get("tutor.send_sample"), p.Indigo, () => OnSendPrompt?.Invoke(string.IsNullOrWhiteSpace(State.DraftInput) ? "请结合资料解释这个概念" : State.DraftInput))
+                composerInput,
+                Btn(p, AppStrings.Get("tutor.send_sample"), p.Indigo, () =>
+                {
+                    var prompt = string.IsNullOrWhiteSpace(State.DraftInput) ? "请结合资料解释这个概念" : State.DraftInput;
+                    State.DraftInput = string.Empty;
+                    OnSendPrompt?.Invoke(prompt);
+                })
             }
         });
 
@@ -200,6 +235,15 @@ public sealed class TutorView : Component
             Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Ochre};",
             Children = { new Text(AppStrings.Get("tutor.side_notice")) { Style = $"font-size: 12px; color: {p.Ochre};" } }
         });
+
+        var sideInput = new Input
+        {
+            Value = State.SideQuestionExcerpt ?? string.Empty,
+            Placeholder = "可粘贴或修改要旁问的摘录…",
+            Style = $"padding: 8px 10px; border-radius: 6px; background-color: {p.Paper}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 13px;",
+            OnInput = ev => State.SideQuestionExcerpt = ev.Value
+        };
+        col.Children.Add(sideInput);
 
         if (!string.IsNullOrWhiteSpace(State.SideQuestionExcerpt))
         {

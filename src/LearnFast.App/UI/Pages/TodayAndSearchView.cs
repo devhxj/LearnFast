@@ -77,12 +77,23 @@ public sealed class GlobalSearchView : Component
 {
     public required IReadOnlyList<RetrievalHit> Hits { get; init; }
     public required ThemePalette Palette { get; init; }
+    public string QueryText { get; set; } = string.Empty;
+    public Action<string>? OnSearchSubmit { get; init; }
 
     protected override Node Build()
     {
         var p = Palette;
         var root = new Div { Style = "display: flex; flex-direction: column; gap: 12px;" };
         root.Children.Add(new Text(AppStrings.Get("search.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
+
+        root.Children.Add(new Input
+        {
+            Value = QueryText,
+            Placeholder = "输入关键词搜索课程与资料（Enter 搜索，F9 口述）…",
+            Style = $"padding: 10px 12px; border-radius: 8px; background-color: {p.Card}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 14px;",
+            OnInput = ev => QueryText = ev.Value ?? string.Empty,
+            OnSubmit = ev => OnSearchSubmit?.Invoke(ev.Value ?? QueryText)
+        });
 
         if (Hits.Count == 0)
         {
