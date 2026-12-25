@@ -51,7 +51,7 @@ public sealed class CourseSearchIndex : IDisposable
     public bool HasFts5 => _hasFts5;
     public bool HasSqliteVec => _hasSqliteVec;
 
-    public static CourseSearchIndex Open(string dbPath, int embeddingDim = 0)
+    public static CourseSearchIndex Open(string dbPath, int embeddingDim = 0, bool forceManagedInvertedIndex = false)
     {
         var dir = Path.GetDirectoryName(dbPath);
         if (!string.IsNullOrEmpty(dir))
@@ -73,12 +73,20 @@ public sealed class CourseSearchIndex : IDisposable
             pragma.ExecuteNonQuery();
         }
 
-        var hasFts5 = ProbeFts5(conn);
+        var hasFts5 = !forceManagedInvertedIndex && ProbeFts5(conn);
         var hasVec = embeddingDim > 0 && TryLoadSqliteVec(conn);
 
         var index = new CourseSearchIndex(conn, hasFts5, hasVec, embeddingDim);
         index.EnsureSchema();
         return index;
+    }
+
+    public string? GetMeta(string key)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = "SELECT value FROM index_meta WHERE key = $k;";
+        cmd.Parameters.AddWithValue("$k", key);
+        return cmd.ExecuteScalar() as string;
     }
 
     public void RebuildAtomically(
@@ -274,6 +282,38 @@ public sealed class CourseSearchIndex : IDisposable
         }
 
         var distinct = queryTokens.Distinct(StringComparer.Ordinal).Take(16).ToList();
+        if (_hasFts5)
+        {
+            // 优先使用 FTS5 BM25；所有词元经双引号转义，避免 LaTeX 反斜杠或用户输入符号触发 FTS5 语法错误。
+            var ftsQuery = string.Join(" OR ", distinct.Select(t => $"\"{t.Replace("\"", "\"\"", StringComparison.Ordinal)}\""));
+            try
+            {
+                using var ftsCmd = _connection.CreateCommand();
+                ftsCmd.CommandText = """
+                    SELECT chunk_id
+                    FROM chunks_fts
+                    WHERE chunks_fts MATCH $q
+                    ORDER BY bm25(chunks_fts), chunk_id ASC
+                    LIMIT $lim;
+                    """;
+                ftsCmd.Parameters.AddWithValue("$q", ftsQuery);
+                ftsCmd.Parameters.AddWithValue("$lim", limit);
+
+                var ftsIds = new List<string>();
+                using var ftsReader = ftsCmd.ExecuteReader();
+                while (ftsReader.Read())
+                {
+                    ftsIds.Add(ftsReader.GetString(0));
+                }
+
+                return ftsIds;
+            }
+            catch (SqliteException)
+            {
+                // 若 FTS5 虚拟表缺失（如历史库切换），自动退回纯托管倒排表。
+            }
+        }
+
         using var cmd = _connection.CreateCommand();
         var paramNames = new List<string>(distinct.Count);
         for (var i = 0; i < distinct.Count; i++)

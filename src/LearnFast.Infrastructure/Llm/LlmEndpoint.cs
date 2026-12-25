@@ -108,6 +108,20 @@ public static class LlmEndpoint
         return uri;
     }
 
+    public static bool TryValidatePublicHttpsUri(string? rawUrl, out Uri? uri)
+    {
+        try
+        {
+            uri = ValidatePublicHttpsUri(rawUrl ?? string.Empty);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            uri = null;
+            return false;
+        }
+    }
+
     public static bool IsDisallowedAddress(IPAddress ip)
     {
         if (IPAddress.IsLoopback(ip) || IPAddress.Any.Equals(ip) || IPAddress.IPv6Any.Equals(ip))
