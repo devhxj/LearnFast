@@ -2,10 +2,12 @@ using AwA.Arc.Motion;
 using AwAUI;
 using AwAUI.UI;
 using LearnFast.App.Composition;
+using LearnFast.App.State;
 using LearnFast.App.UI.Components;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.App;
+using LearnFast.Contracts.Cook;
 using LearnFast.Infrastructure.Speech;
 
 namespace LearnFast.App.UI.Pages;
@@ -23,6 +25,10 @@ public sealed class MainPage : Component
     public const string TabTutor = "tutor";
     public const string TabSettings = "settings";
     public const string TabOnboarding = "onboarding";
+    public const string TabNewCourse = "new_course";
+    public const string TabIngestReview = "ingest_review";
+    public const string TabOutline = "outline";
+    public const string TabCookPanel = "cook_panel";
 
     private readonly State<string> _activeTab = new(TabToday);
     private readonly State<string> _themeMode = new("warm_paper");
@@ -32,14 +38,22 @@ public sealed class MainPage : Component
     private readonly State<string> _selectedProtocol = new("chat_completions");
     private readonly State<string> _motionLevel = new("system");
     private readonly State<int> _micVersion = new(0);
+    private readonly State<string> _scaleTier = new("compact");
+    private readonly State<bool> _topicSeedMode = new(false);
+    private readonly State<int> _workflowVersion = new(0);
 
     private DesktopAppRuntime? _runtime;
+    private CookOutlinePayload? _editableOutline;
     private bool _initialized;
 
     public bool SoftwareMode { get; init; }
     public DesktopAppRuntime? Runtime { get; init; }
     public string InitialTab { get; init; } = TabToday;
     public string InitialThemeMode { get; init; } = "warm_paper";
+    public IngestReviewState? IngestState { get; init; }
+    public CookOutlinePayload? InitialOutline { get; init; }
+    public CookPanelState? CookState { get; init; }
+    public Action<string>? OnOpenReadyTopic { get; init; }
 
     private void EnsureInitializedFromProps()
     {
@@ -50,6 +64,7 @@ public sealed class MainPage : Component
 
         _initialized = true;
         _runtime = Runtime;
+        _editableOutline = InitialOutline;
         _activeTab.Value = InitialTab;
         _themeMode.Value = Runtime?.Theme.Mode is { Length: > 0 } m && InitialThemeMode == "warm_paper" ? m : InitialThemeMode;
         _onboardingStep.Value = Runtime?.Onboarding.CurrentStep ?? 1;
@@ -75,7 +90,10 @@ public sealed class MainPage : Component
         {
             TabSettings => BuildSettingsView(palette),
             TabOnboarding => BuildOnboardingView(palette),
-            TabCourses => BuildEmptyCard(palette, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample),
+            TabNewCourse or TabOutline => BuildNewCourseOrOutline(palette, includeOutline: tab == TabOutline),
+            TabIngestReview => BuildIngestReview(palette),
+            TabCookPanel => BuildCookPanel(palette),
+            TabCourses => BuildCoursesView(palette),
             TabReview => BuildEmptyCard(palette, AppStrings.Get("review.empty_title"), AppStrings.Get("review.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses),
             TabExam => BuildEmptyCard(palette, AppStrings.Get("exam.empty_title"), AppStrings.Get("exam.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses),
             TabTutor => BuildEmptyCard(palette, AppStrings.Get("tutor.phase2_title"), AppStrings.Get("tutor.phase2_desc"), AppStrings.Get("nav.today"), () => _activeTab.Value = TabToday),
@@ -174,6 +192,82 @@ public sealed class MainPage : Component
         bar.Children.Add(leftGroup);
         bar.Children.Add(rightGroup);
         return bar;
+    }
+
+    private Node BuildCoursesView(ThemePalette p)
+    {
+        var wrap = new Div { Style = "display: flex; flex-direction: column; gap: 12px;" };
+        wrap.Children.Add(BuildEmptyCard(p, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample));
+        var row = new Div { Style = "display: flex; flex-direction: row; gap: 10px;" };
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.new_course"), p.Indigo, () => _activeTab.Value = TabNewCourse));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => _activeTab.Value = TabIngestReview));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => _activeTab.Value = TabCookPanel));
+        wrap.Children.Add(row);
+        return wrap;
+    }
+
+    private Node BuildIngestReview(ThemePalette p)
+    {
+        _ = _workflowVersion.Value;
+        var state = IngestState ?? new IngestReviewState([]);
+        return new IngestReviewView
+        {
+            ReviewState = state,
+            Palette = p,
+            OnStateChanged = () => _workflowVersion.Value++,
+            OnProceedToOutline = () => _activeTab.Value = TabOutline,
+            OnReOcrPage = (srcId, pageNo) => _statusBanner.Value = $"已提交 {srcId} 第 {pageNo} 页重识别请求。"
+        };
+    }
+
+    private Node BuildNewCourseOrOutline(ThemePalette p, bool includeOutline)
+    {
+        _ = _workflowVersion.Value;
+        return new NewCourseAndOutlineView
+        {
+            Palette = p,
+            ScaleTier = _scaleTier.Value,
+            TopicSeedMode = _topicSeedMode.Value,
+            Outline = includeOutline ? _editableOutline : null,
+            InputPricePerMillion = _runtime?.LlmConfig.InputPricePerMillion,
+            OutputPricePerMillion = _runtime?.LlmConfig.OutputPricePerMillion,
+            OnSelectScale = tier => _scaleTier.Value = tier,
+            OnToggleSeedMode = seed => _topicSeedMode.Value = seed,
+            OnProceedToReview = () => _activeTab.Value = TabIngestReview,
+            OnAdjustTopicWeight = (topicId, delta) =>
+            {
+                if (_editableOutline is null) return;
+                var topics = _editableOutline.Topics.Select(t =>
+                    t.Id == topicId ? t with { Weight = Math.Clamp(t.Weight + delta, 1, 10) } : t).ToList();
+                _editableOutline = _editableOutline with { Topics = topics };
+                _workflowVersion.Value++;
+            },
+            OnApproveOutlineAndCook = () => _activeTab.Value = TabCookPanel
+        };
+    }
+
+    private Node BuildCookPanel(ThemePalette p)
+    {
+        _ = _workflowVersion.Value;
+        var state = CookState ?? new CookPanelState();
+        return new CookMonitorView
+        {
+            PanelState = state,
+            Palette = p,
+            OnLearnTopicNow = topicId =>
+            {
+                if (state.CanOpenTopicForEarlyStudy(topicId))
+                {
+                    _statusBanner.Value = $"已打开就绪主题 {topicId} 进行先学。";
+                    OnOpenReadyTopic?.Invoke(topicId);
+                }
+            },
+            OnPause = () => { state.IsPaused = true; state.PauseReason = "用户手动暂停"; _workflowVersion.Value++; },
+            OnResume = () => { state.IsPaused = false; state.PauseReason = null; _workflowVersion.Value++; },
+            OnCancel = () => { state.IsRunning = false; state.IsPaused = true; _workflowVersion.Value++; },
+            OnChangeConcurrency = c => { state.MaxWriteConcurrency = c; _workflowVersion.Value++; },
+            OnResolvePending = id => { state.ResolvePendingItem(id); _workflowVersion.Value++; }
+        };
     }
 
     private Node BuildTodayView(ThemePalette p, SpringSpec spring)
