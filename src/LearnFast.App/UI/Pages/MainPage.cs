@@ -60,6 +60,7 @@ public sealed class MainPage : Component
     public StudyPageState? StudyState { get; init; }
     public ReviewSessionState? ReviewState { get; init; }
     public ExamSessionState? ExamState { get; init; }
+    public TutorPageState? TutorState { get; init; }
     public DailyPlanPayload? TodayPlan { get; init; }
     public IReadOnlyList<RetrievalHit>? SearchHits { get; init; }
     public Action<string>? OnOpenReadyTopic { get; init; }
@@ -107,7 +108,7 @@ public sealed class MainPage : Component
             TabCourses => BuildCoursesView(palette),
             TabReview => BuildReview(palette),
             TabExam => BuildExam(palette),
-            TabTutor => BuildEmptyCard(palette, AppStrings.Get("tutor.phase2_title"), AppStrings.Get("tutor.phase2_desc"), AppStrings.Get("nav.today"), () => _activeTab.Value = TabToday),
+            TabTutor => BuildTutor(palette),
             _ => BuildTodayView(palette, spring)
         };
 
@@ -328,6 +329,22 @@ public sealed class MainPage : Component
                 }
             },
             OnPracticeWeakTopics = () => _activeTab.Value = TabCourses
+        };
+    }
+
+    private Node BuildTutor(ThemePalette p)
+    {
+        _ = _workflowVersion.Value;
+        if (TutorState is null)
+        {
+            return BuildEmptyCard(p, AppStrings.Get("tutor.phase2_title"), AppStrings.Get("tutor.phase2_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses);
+        }
+
+        return new TutorView
+        {
+            State = TutorState,
+            Palette = p,
+            OnStateChanged = () => _workflowVersion.Value++
         };
     }
 

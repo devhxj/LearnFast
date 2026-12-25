@@ -1,7 +1,9 @@
+using LearnFast.Agent.Runners;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Serialization;
+using LearnFast.Core.Abstractions;
 using LearnFast.Core.Capabilities;
 using LearnFast.Core.Grading;
 using LearnFast.Core.Scheduling;
@@ -10,7 +12,10 @@ using LearnFast.Infrastructure.Cook;
 using LearnFast.Infrastructure.Git;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Persistence;
+using LearnFast.Infrastructure.Retrieval;
 using LearnFast.Infrastructure.Speech;
+using LearnFast.Infrastructure.Tutor;
+using Microsoft.Extensions.AI;
 
 namespace LearnFast.App.Composition;
 
@@ -20,6 +25,10 @@ namespace LearnFast.App.Composition;
 public sealed class DesktopAppRuntime : IDisposable
 {
     private readonly EncryptedConfigStore _encryptedStore;
+    private readonly HybridEmbeddingClient _embeddingClient;
+    private readonly RerankService _rerankService;
+    private readonly ProviderRuntimeMemory _llmRuntimeMemory = new();
+    private readonly ProviderRequestPacer _llmPacer = new();
 
     public DesktopAppRuntime(
         string? configDirectory = null,
@@ -70,6 +79,26 @@ public sealed class DesktopAppRuntime : IDisposable
 
         Dictation = new DictationController(audioProbe ?? new WindowsAudioCaptureProbe(), () => AsrConfig);
         SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig);
+
+        MemoryStore = new FileSystemMemoryStoreRepository(DataDirectory);
+        TutorConversations = new FileSystemTutorConversationRepository(CourseRepository);
+        _embeddingClient = new HybridEmbeddingClient();
+        _rerankService = new RerankService(new RerankConfigPayload { Mode = "disabled" });
+        RetrievalService = new HybridRetrievalService(
+            CourseRepository,
+            _embeddingClient,
+            new EmbeddingRequestOptions { ProviderType = "disabled" },
+            _rerankService);
+        var tutorRoleRunner = new TutorRoleRunner(CreateTutorChatClient, Grading);
+        TutorService = new TutorService(
+            CourseRepository,
+            RetrievalService,
+            MemoryStore,
+            TutorConversations,
+            tutorRoleRunner,
+            Grading,
+            BuildCapabilitySnapshot,
+            GitHistory);
     }
 
     public string ConfigDirectory { get; }
@@ -85,6 +114,10 @@ public sealed class DesktopAppRuntime : IDisposable
     public DailyPlanScheduler DailyPlan { get; }
     public DictationController Dictation { get; }
     public HybridSpeechRecognizer SpeechRecognizer { get; }
+    public FileSystemMemoryStoreRepository MemoryStore { get; }
+    public FileSystemTutorConversationRepository TutorConversations { get; }
+    public HybridRetrievalService RetrievalService { get; }
+    public TutorService TutorService { get; }
 
     public AppSettingsPayload Settings { get; private set; }
     public UiThemePayload Theme { get; private set; }
@@ -163,7 +196,14 @@ public sealed class DesktopAppRuntime : IDisposable
     public void Dispose()
     {
         SpeechRecognizer.Dispose();
+        _embeddingClient.Dispose();
+        _rerankService.Dispose();
     }
+
+    private IChatClient CreateTutorChatClient() =>
+        UseFakeAi
+            ? new ScriptedTutorFakeChatClient(supportsTools: true)
+            : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer);
 
     private static string ResolveDataDirectory(string configDir, string fallback)
     {
