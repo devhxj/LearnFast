@@ -43,7 +43,8 @@ public sealed class DesktopAppRuntime : IDisposable
         IAudioCaptureProbe? audioProbe = null,
         Action<Action>? uiDispatcher = null,
         IPlatformFileDialogService? fileDialogs = null,
-        ICourseGitService? historyService = null)
+        ICourseGitService? historyService = null,
+        IPlatformMediaCaptureService? mediaCapture = null)
     {
         ConfigDirectory = configDirectory
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LearnFast");
@@ -125,9 +126,13 @@ public sealed class DesktopAppRuntime : IDisposable
         OpenEndedGrader = new OpenEndedGradingService(CreateTutorChatClient);
         LmsSync = new LmsReadOnlySyncService(CourseRepository);
         FileDialogs = fileDialogs ?? new LearnFast.App.Platform.WindowsPlatformFileDialogService();
+        MediaCapture = mediaCapture ?? new LearnFast.App.Platform.UnsupportedMediaCaptureService();
+        Lifecycle = new AppLifecycleCoordinator(CourseRepository);
     }
 
     public IPlatformFileDialogService FileDialogs { get; }
+    public IPlatformMediaCaptureService MediaCapture { get; }
+    public AppLifecycleCoordinator Lifecycle { get; }
 
     public string ConfigDirectory { get; }
     public string DataDirectory { get; }

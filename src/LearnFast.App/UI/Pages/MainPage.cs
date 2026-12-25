@@ -55,10 +55,12 @@ public sealed partial class MainPage : Component
     private readonly State<bool> _topicSeedMode = new(false);
     private readonly State<int> _workflowVersion = new(0);
     private readonly State<ViewportMetrics> _viewport = new(ViewportMetrics.DesktopDefault);
+    private readonly NavigationHistoryStack _navHistory = new(TabToday);
 
     private DesktopAppRuntime? _runtime;
     private CookOutlinePayload? _editableOutline;
     private FsrsFitResultPayload? _liveFsrsFit;
+    private bool _studyTutorSidebarOpen;
     private bool _initialized;
 
     public bool SoftwareMode { get; init; }
@@ -87,7 +89,66 @@ public sealed partial class MainPage : Component
     public Action<string>? OnOpenReadyTopic { get; init; }
 
     public string ActiveTabId => _activeTab.Value;
+    public bool CanGoBack => _navHistory.CanGoBack || _activeTab.Value != TabToday;
     public AdaptiveLayoutProfile CurrentLayout => AdaptiveLayoutProfile.Resolve(_viewport.Value);
+
+    /// <summary>切换到目标页面并记录到跨平台导航返回栈。</summary>
+    public void NavigateTo(string tabId)
+    {
+        EnsureInitializedFromProps();
+        if (string.IsNullOrWhiteSpace(tabId))
+        {
+            return;
+        }
+
+        _navHistory.Push(tabId);
+        _activeTab.Value = tabId;
+    }
+
+    /// <summary>
+    /// 处理 Android 系统返回键 / 边缘侧滑返回及移动顶栏返回按钮：
+    /// 优先关闭当前页抽屉/侧栏与旁问，再按历史栈退回上一页；已在根页且无可关闭层时返回 <see langword="false"/>。
+    /// </summary>
+    public bool HandleBackNavigation()
+    {
+        EnsureInitializedFromProps();
+
+        if (_activeTab.Value == TabStudy && StudyState is { ActiveCitationId: not null })
+        {
+            StudyState.ActiveCitationId = null;
+            _workflowVersion.Value++;
+            return true;
+        }
+
+        if (_activeTab.Value == TabStudy && _studyTutorSidebarOpen)
+        {
+            _studyTutorSidebarOpen = false;
+            _workflowVersion.Value++;
+            return true;
+        }
+
+        if (_activeTab.Value == TabTutor && TutorState is { PanelMode: TutorPanelMode.SideQuestion })
+        {
+            TutorState.CloseAndDiscardSideQuestion();
+            _workflowVersion.Value++;
+            return true;
+        }
+
+        if (_navHistory.TryPop(out var previous))
+        {
+            _activeTab.Value = previous;
+            return true;
+        }
+
+        if (_activeTab.Value != TabToday)
+        {
+            _navHistory.ResetTo(TabToday);
+            _activeTab.Value = TabToday;
+            return true;
+        }
+
+        return false;
+    }
 
     /// <summary>在窗口缩放、Android 旋屏/分屏或软键盘弹出收起时更新视口度量，触发表单与导航壳层自适应重排。</summary>
     public void UpdateViewport(ViewportMetrics viewport)
@@ -127,7 +188,7 @@ public sealed partial class MainPage : Component
 
             if (next is not null)
             {
-                _activeTab.Value = next;
+                NavigateTo(next);
                 return true;
             }
 
@@ -173,7 +234,13 @@ public sealed partial class MainPage : Component
         _runtime = Runtime;
         _editableOutline = InitialOutline;
         _viewport.Value = Viewport;
+        _navHistory.ResetTo(InitialTab);
         _activeTab.Value = InitialTab;
+        if (_runtime is not null)
+        {
+            _runtime.Lifecycle.ActiveExam = ExamState;
+            _runtime.Lifecycle.ActiveCookPanel = CookState;
+        }
         _themeMode.Value = Runtime?.Theme.Mode is { Length: > 0 } m && InitialThemeMode == "warm_paper" ? m : InitialThemeMode;
         _onboardingStep.Value = Runtime?.Onboarding.CurrentStep ?? 1;
         _sampleCourseReady.Value = Runtime?.Onboarding.SampleCourseCopied ?? false;
@@ -332,7 +399,19 @@ public sealed partial class MainPage : Component
         {
             Style = $"display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: {(int)(8 + safe.Top)}px {(int)(12 + safe.Right)}px 8px {(int)(12 + safe.Left)}px; background-color: {p.Card}; border-bottom: 1px solid {p.Border}; gap: 8px;"
         };
-        bar.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};" });
+        var titleLeft = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px;" };
+        if (_navHistory.CanGoBack)
+        {
+            titleLeft.Children.Add(new Div
+            {
+                Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
+                OnClick = _ => HandleBackNavigation(),
+                Children = { new Text("← " + AppStrings.Get("nav.back")) { Style = $"font-size: 12px; color: {p.Indigo};" } }
+            });
+        }
+
+        titleLeft.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};" });
+        bar.Children.Add(titleLeft);
 
         var actions = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 6px;" };
         actions.Children.Add(new Div
@@ -344,7 +423,7 @@ public sealed partial class MainPage : Component
         actions.Children.Add(new Div
         {
             Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer;",
-            OnClick = _ => _activeTab.Value = TabSettings,
+            OnClick = _ => NavigateTo(TabSettings),
             Children = { new Text(AppStrings.Get("nav.settings")) { Style = $"font-size: 12px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};" } }
         });
         bar.Children.Add(actions);
@@ -374,7 +453,7 @@ public sealed partial class MainPage : Component
             bar.Children.Add(new Div
             {
                 Style = $"flex: 1; min-height: {layout.MinTouchTargetPx}px; padding: 6px 4px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {(selected ? p.Paper : p.Card)}; border-top: 2px solid {(selected ? p.Indigo : p.Card)};",
-                OnClick = _ => _activeTab.Value = id,
+                OnClick = _ => NavigateTo(id),
                 Children =
                 {
                     new Text(label)
@@ -407,13 +486,22 @@ public sealed partial class MainPage : Component
 
         var top = new Div { Style = "display: flex; flex-direction: column; gap: 6px;" };
         top.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 14px; font-weight: 700; color: {p.Ink}; padding: 4px 2px;" });
+        if (_navHistory.CanGoBack)
+        {
+            top.Children.Add(new Div
+            {
+                Style = $"min-height: 44px; padding: 6px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {p.Paper}; border: 1px solid {p.Border};",
+                OnClick = _ => HandleBackNavigation(),
+                Children = { new Text("← " + AppStrings.Get("nav.back")) { Style = $"font-size: 11px; color: {p.Indigo};" } }
+            });
+        }
         foreach (var (id, label) in navItems)
         {
             var selected = activeTab == id;
             top.Children.Add(new Div
             {
                 Style = $"min-height: {layout.MinTouchTargetPx}px; padding: 8px 6px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {(selected ? p.Paper : p.Card)}; border: 1px solid {(selected ? p.Indigo : p.Border)};",
-                OnClick = _ => _activeTab.Value = id,
+                OnClick = _ => NavigateTo(id),
                 Children =
                 {
                     new Text(label) { Style = $"font-size: 12px; font-weight: {(selected ? "700" : "400")}; color: {(selected ? p.Indigo : p.Ink)};" }
@@ -431,7 +519,7 @@ public sealed partial class MainPage : Component
         bottom.Children.Add(new Div
         {
             Style = $"min-height: 44px; padding: 6px; border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer; display: flex; align-items: center; justify-content: center;",
-            OnClick = _ => _activeTab.Value = TabSettings,
+            OnClick = _ => NavigateTo(TabSettings),
             Children = { new Text(AppStrings.Get("nav.settings")) { Style = $"font-size: 11px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};" } }
         });
 
@@ -520,14 +608,14 @@ public sealed partial class MainPage : Component
         var wrap = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
         wrap.Children.Add(BuildEmptyCard(p, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample));
         var row = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.new_course"), p.Indigo, () => _activeTab.Value = TabNewCourse));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => _activeTab.Value = TabIngestReview));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => _activeTab.Value = TabCookPanel));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("edit.title"), p.Ochre, () => _activeTab.Value = TabCourseEdit));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.mistakes"), p.Cinnabar, () => _activeTab.Value = TabMistakes));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.stats"), p.Indigo, () => _activeTab.Value = TabStats));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.share"), p.MutedInk, () => _activeTab.Value = TabShare));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.phase3"), p.Indigo, () => _activeTab.Value = TabPhase3));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.new_course"), p.Indigo, () => NavigateTo(TabNewCourse)));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => NavigateTo(TabIngestReview)));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => NavigateTo(TabCookPanel)));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("edit.title"), p.Ochre, () => NavigateTo(TabCourseEdit)));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.mistakes"), p.Cinnabar, () => NavigateTo(TabMistakes)));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.stats"), p.Indigo, () => NavigateTo(TabStats)));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.share"), p.MutedInk, () => NavigateTo(TabShare)));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.phase3"), p.Indigo, () => NavigateTo(TabPhase3)));
         wrap.Children.Add(row);
         return wrap;
     }
@@ -561,7 +649,8 @@ public sealed partial class MainPage : Component
             OutputPricePerMillion = _runtime?.LlmConfig.OutputPricePerMillion,
             OnSelectScale = tier => _scaleTier.Value = tier,
             OnToggleSeedMode = seed => _topicSeedMode.Value = seed,
-            OnProceedToReview = () => _activeTab.Value = TabIngestReview,
+            OnCapturePhoto = () => _ = CapturePhotoForCourseAsync(),
+            OnProceedToReview = () => NavigateTo(TabIngestReview),
             OnAdjustTopicWeight = (topicId, delta) =>
             {
                 if (_editableOutline is null) return;
@@ -613,8 +702,10 @@ public sealed partial class MainPage : Component
             Palette = p,
             Layout = layout,
             EmbeddedTutorState = TutorState,
+            ShowTutorSidebar = _studyTutorSidebarOpen,
             OnOpenSideQuestion = excerpt =>
             {
+                _studyTutorSidebarOpen = true;
                 if (TutorState is not null)
                 {
                     TutorState.SideQuestionExcerpt = excerpt;

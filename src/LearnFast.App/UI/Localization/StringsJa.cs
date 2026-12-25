@@ -323,6 +323,11 @@ internal static class StringsJa
         ["action.tts_ready"] = "読み上げ音声を合成しました（{0} バイト）。",
         ["action.lms_deferred"] = "{0} の読み取り専用同期を記録しました：実ブラウザログイン連携は最終段階で接続します。",
         ["action.fsrs_reset"] = "FSRS-6 の既定 21 パラメータに戻しました。",
-        ["action.cancelled"] = "操作をキャンセルしました。"
+        ["action.cancelled"] = "操作をキャンセルしました。",
+        ["nav.back"] = "戻る",
+        ["new_course.capture_photo"] = "カメラで板書・プリントを撮影",
+        ["review.touch_gesture_hint"] = "タップで反転 · 左スワイプ:もう一度 · 右:普通 · 上:簡単 · 下:難しい",
+        ["lifecycle.paused_background"] = "バックグラウンド移行のため自動一時停止し下書きを保存しました。",
+        ["action.camera_unavailable"] = "この端末では直接撮影に対応していません。ファイル選択から画像や PDF を読み込んでください。"
     };
 }

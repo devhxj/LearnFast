@@ -96,4 +96,52 @@ public sealed class AdaptiveLayoutProfileTests
         var negative = new SafeAreaInsets(Bottom: -10, KeyboardBottom: -5);
         Assert.Equal(0, negative.EffectiveBottom);
     }
+
+    [Fact]
+    public void NavigationHistoryStack_DeduplicatesCapsDepthAndPopsCleanly()
+    {
+        var stack = new NavigationHistoryStack("today", maxDepth: 4);
+        Assert.False(stack.CanGoBack);
+        Assert.False(stack.Push("today"));
+
+        Assert.True(stack.Push("courses"));
+        Assert.True(stack.Push("study"));
+        Assert.True(stack.Push("settings"));
+        Assert.True(stack.Push("review")); // 超过上限 4，丢弃最早的 "today"
+        Assert.Equal(4, stack.Depth);
+        Assert.True(stack.CanGoBack);
+
+        Assert.True(stack.TryPop(out var p1));
+        Assert.Equal("settings", p1);
+        Assert.True(stack.TryPop(out var p2));
+        Assert.Equal("study", p2);
+        Assert.True(stack.TryPop(out var p3));
+        Assert.Equal("courses", p3);
+        Assert.False(stack.TryPop(out _));
+
+        stack.ResetTo("today");
+        Assert.Equal("today", stack.Current);
+        Assert.False(stack.CanGoBack);
+    }
+
+    [Fact]
+    public void ReviewGestureController_DistinguishesTapSwipesAndDiagonalRejection()
+    {
+        // 轻触始终翻转
+        Assert.Equal(ReviewGestureAction.Flip, ReviewGestureController.Evaluate(100, 100, 106, 104, showingBack: false));
+        Assert.Equal(ReviewGestureAction.Flip, ReviewGestureController.Evaluate(100, 100, 100, 100, showingBack: true));
+
+        // 未翻开背面时滑动不误评分
+        Assert.Equal(ReviewGestureAction.None, ReviewGestureController.Evaluate(200, 100, 50, 100, showingBack: false));
+
+        // 已翻开背面时四向滑动对应 FSRS 1..4 档
+        Assert.Equal(1, ReviewGestureController.ToFsrsRating(ReviewGestureController.Evaluate(200, 100, 80, 105, showingBack: true)));
+        Assert.Equal(3, ReviewGestureController.ToFsrsRating(ReviewGestureController.Evaluate(80, 100, 200, 105, showingBack: true)));
+        Assert.Equal(4, ReviewGestureController.ToFsrsRating(ReviewGestureController.Evaluate(100, 220, 105, 100, showingBack: true)));
+        Assert.Equal(2, ReviewGestureController.ToFsrsRating(ReviewGestureController.Evaluate(100, 100, 105, 220, showingBack: true)));
+
+        // 对角线斜滑与短抖动被拒绝，不触发误操作
+        Assert.Equal(ReviewGestureAction.None, ReviewGestureController.Evaluate(100, 100, 180, 175, showingBack: true));
+        Assert.Equal(ReviewGestureAction.None, ReviewGestureController.Evaluate(100, 100, 130, 100, showingBack: true));
+    }
 }

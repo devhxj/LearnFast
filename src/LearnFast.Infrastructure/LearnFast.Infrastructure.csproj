@@ -14,13 +14,22 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
-    <PackageReference Include="sqlite-vec" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" />
     <PackageReference Include="Microsoft.ML.Tokenizers" />
-    <PackageReference Include="LibGit2Sharp" />
-    <PackageReference Include="bblanchon.PDFium.Win32" />
     <PackageReference Include="Sdcb.SimdCodecs" />
     <PackageReference Include="Sdcb.SimdPaddleOCR" />
     <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Small" />
+  </ItemGroup>
+
+  <!-- 桌面专属原生包（Android/iOS 构建跳过；移动端自动改用 FileSnapshotCourseHistoryService、IPdfDocumentReader 与纯词法回退）。 -->
+  <ItemGroup Condition="!$(TargetFramework.Contains('-android')) And !$(TargetFramework.Contains('-ios'))">
+    <PackageReference Include="sqlite-vec" />
+    <PackageReference Include="LibGit2Sharp" />
+    <PackageReference Include="bblanchon.PDFium.Win32" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$(TargetFramework.Contains('-android')) Or $(TargetFramework.Contains('-ios'))">
+    <Compile Remove="Git\GitCourseHistoryService.cs" />
+    <Compile Remove="Ingest\PdfiumDocumentReader.cs" />
   </ItemGroup>
 </Project>

@@ -323,6 +323,11 @@ internal static class StringsZhHans
         ["action.tts_ready"] = "朗读合成完成（缓存键已生成，共 {0} 字节）。",
         ["action.lms_deferred"] = "已记录 {0} 只读同步请求：真实浏览器登录会话联调将在最后阶段接入。",
         ["action.fsrs_reset"] = "已恢复 FSRS-6 默认 21 权重参数。",
-        ["action.cancelled"] = "已取消操作。"
+        ["action.cancelled"] = "已取消操作。",
+        ["nav.back"] = "返回",
+        ["new_course.capture_photo"] = "拍照导入白板/讲义",
+        ["review.touch_gesture_hint"] = "轻触卡片翻转 · 左滑重来 · 右滑良好 · 上滑容易 · 下滑困难",
+        ["lifecycle.paused_background"] = "应用切入后台，已自动暂停并保存草稿。",
+        ["action.camera_unavailable"] = "当前设备不支持直接拍照导入，请改用文件选择导入图片或 PDF。"
     };
 }

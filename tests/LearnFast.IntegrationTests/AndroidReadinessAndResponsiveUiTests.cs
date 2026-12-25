@@ -233,4 +233,90 @@ public sealed class AndroidReadinessAndResponsiveUiTests
         Assert.Equal(NavigationChromeKind.TopBar, page.CurrentLayout.NavigationChrome);
         Assert.Equal("Again (1)", ResponsiveLayoutStyle.AdaptLabelForInputMode(page.CurrentLayout, "Again (1)"));
     }
+
+    [Fact]
+    public async Task MobileBackNavigationAndLifecycleCoordinator_PreserveExamDraftsPauseCookAndCleanMemory()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var dir = Directory.CreateTempSubdirectory("learnfast-android-lifecycle-");
+        try
+        {
+            var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
+            var topic = topics[0];
+            using var runtime = new LearnFast.App.Composition.DesktopAppRuntime(
+                configDirectory: Path.Combine(dir.FullName, "cfg"),
+                dataDirectory: Path.Combine(dir.FullName, "data"),
+                masterKeyProvider: new InMemoryMasterKeyProvider());
+            await BuiltinSampleCourseFactory.SaveIntoRepositoryAsync(runtime.CourseRepository, ct);
+
+            var studyState = new StudyPageState(manifest, topic, topic.Lessons[0])
+            {
+                ActiveCitationId = manifest.Citations.Keys.First()
+            };
+            var examInstance = new ExamInstancePayload
+            {
+                ExamId = "ex-bg-1",
+                CourseId = manifest.Id,
+                Seed = 7,
+                Status = "in_progress",
+                RemainingSeconds = 1120,
+                QuestionIds = [topic.Exercises[0].Id],
+                DraftAnswers = new() { [topic.Exercises[0].Id] = "0" }
+            };
+            var examState = new ExamSessionState(examInstance, topic.Exercises.ToDictionary(e => e.Id, StringComparer.Ordinal));
+            var cookState = new CookPanelState { IsRunning = true };
+
+            var page = new MainPage
+            {
+                SoftwareMode = true,
+                Runtime = runtime,
+                Viewport = ViewportMetrics.AndroidPhonePortrait,
+                InitialTab = MainPage.TabToday,
+                StudyState = studyState,
+                ExamState = examState,
+                CookState = cookState
+            };
+
+            // 1. 模拟 Android 连续导航 + 返回键优先级：关闭引用抽屉 → 退出学习页 → 退出课程页 → 回到今日根页 → 交还系统
+            page.NavigateTo(MainPage.TabCourses);
+            page.NavigateTo(MainPage.TabStudy);
+            Assert.Equal(MainPage.TabStudy, page.ActiveTabId);
+            Assert.NotNull(studyState.ActiveCitationId);
+
+            Assert.True(page.HandleBackNavigation()); // 先关引用面板
+            Assert.Null(studyState.ActiveCitationId);
+            Assert.Equal(MainPage.TabStudy, page.ActiveTabId);
+
+            Assert.True(page.HandleBackNavigation()); // 退回 Courses
+            Assert.Equal(MainPage.TabCourses, page.ActiveTabId);
+
+            Assert.True(page.HandleBackNavigation()); // 退回 Today 根页
+            Assert.Equal(MainPage.TabToday, page.ActiveTabId);
+
+            Assert.False(page.HandleBackNavigation()); // 已在根页，返回 false 交由系统处理
+
+            // 2. 模拟 Android OnPause/OnStop 切后台与 OnTrimMemory 低内存
+            var cacheCleared = false;
+            runtime.Lifecycle.RegisterLowMemoryCacheCleaner(() => cacheCleared = true);
+            var now = new DateTimeOffset(2026, 12, 25, 13, 0, 0, TimeSpan.Zero);
+
+            await runtime.Lifecycle.OnBackgroundingAsync(now, ct);
+            Assert.True(cookState.IsPaused);
+            var persistedExam = await runtime.CourseRepository.LoadExamAsync(manifest.Id, "ex-bg-1", ct);
+            Assert.NotNull(persistedExam);
+            Assert.Equal(1120, persistedExam!.RemainingSeconds);
+            Assert.Equal("0", persistedExam.DraftAnswers[topic.Exercises[0].Id]);
+
+            var cleaned = runtime.Lifecycle.OnLowMemory();
+            Assert.Equal(1, cleaned);
+            Assert.True(cacheCleared);
+
+            runtime.Lifecycle.OnResuming(now.AddMinutes(5));
+            Assert.Equal(now.AddMinutes(5), runtime.Lifecycle.LastResumedUtc);
+        }
+        finally
+        {
+            if (dir.Exists) dir.Delete(recursive: true);
+        }
+    }
 }

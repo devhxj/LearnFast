@@ -323,6 +323,11 @@ internal static class StringsEn
         ["action.tts_ready"] = "Speech synthesis ready ({0} bytes).",
         ["action.lms_deferred"] = "Recorded {0} read-only sync request: live browser login integration is deferred to the final step.",
         ["action.fsrs_reset"] = "Reset to default FSRS-6 21 weights.",
-        ["action.cancelled"] = "Operation cancelled."
+        ["action.cancelled"] = "Operation cancelled.",
+        ["nav.back"] = "Back",
+        ["new_course.capture_photo"] = "Capture Whiteboard / Handout Photo",
+        ["review.touch_gesture_hint"] = "Tap card to flip · Swipe Left: Again · Right: Good · Up: Easy · Down: Hard",
+        ["lifecycle.paused_background"] = "App moved to background; active work paused and drafts saved.",
+        ["action.camera_unavailable"] = "Direct camera capture is unavailable on this device. Use file import for photos or PDFs."
     };
 }

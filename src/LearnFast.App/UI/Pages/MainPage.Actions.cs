@@ -484,4 +484,26 @@ public sealed partial class MainPage
         _statusBanner.Value = AppStrings.Get("action.fsrs_reset");
         _workflowVersion.Value++;
     }
+
+    private async Task CapturePhotoForCourseAsync()
+    {
+        if (_runtime is null || !_runtime.MediaCapture.IsCameraCaptureAvailable)
+        {
+            _statusBanner.Value = AppStrings.Get("action.camera_unavailable");
+            _workflowVersion.Value++;
+            return;
+        }
+
+        var photoPath = await _runtime.MediaCapture.CapturePhotoAsync(AppStrings.Get("new_course.capture_photo")).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(photoPath))
+        {
+            _statusBanner.Value = AppStrings.Get("action.cancelled");
+            _workflowVersion.Value++;
+            return;
+        }
+
+        _statusBanner.Value = AppStrings.Format("action.saved", Path.GetFileName(photoPath));
+        NavigateTo(TabIngestReview);
+        _workflowVersion.Value++;
+    }
 }

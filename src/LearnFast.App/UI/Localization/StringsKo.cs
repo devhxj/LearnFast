@@ -323,6 +323,11 @@ internal static class StringsKo
         ["action.tts_ready"] = "읽어주기 오디오 합성 완료({0}바이트).",
         ["action.lms_deferred"] = "{0} 읽기 전용 동기화 요청 기록됨: 실제 브라우저 로그인 연동은 마지막 단계에서 진행합니다.",
         ["action.fsrs_reset"] = "FSRS-6 기본 21개 가중치로 복원했습니다.",
-        ["action.cancelled"] = "작업이 취소되었습니다."
+        ["action.cancelled"] = "작업이 취소되었습니다.",
+        ["nav.back"] = "뒤로",
+        ["new_course.capture_photo"] = "카메라로 필기/유인물 촬영",
+        ["review.touch_gesture_hint"] = "탭하여 뒤집기 · 왼쪽:다시 · 오른쪽:좋음 · 위:쉬움 · 아래:어려움",
+        ["lifecycle.paused_background"] = "백그라운드 전환으로 자동 일시정지하고 임시 답안을 저장했습니다.",
+        ["action.camera_unavailable"] = "현재 기기에서는 직접 촬영을 지원하지 않습니다. 파일 선택으로 이미지나 PDF를 가져오세요."
     };
 }

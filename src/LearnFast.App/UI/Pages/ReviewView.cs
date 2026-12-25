@@ -11,6 +11,8 @@ namespace LearnFast.App.UI.Pages;
 /// </summary>
 public sealed class ReviewView : Component
 {
+    private (double X, double Y)? _pointerDownPos;
+
     public required ReviewSessionState State { get; init; }
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
@@ -45,7 +47,27 @@ public sealed class ReviewView : Component
 
         var flash = new Div
         {
-            Style = $"padding: {(layout.IsCompactPhone ? 18 : 32)}px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 14px;",
+            Style = $"padding: {(layout.IsCompactPhone ? 18 : 32)}px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 14px; cursor: pointer;",
+            OnPointerDown = ev => _pointerDownPos = (ev.Position.X, ev.Position.Y),
+            OnPointerUp = ev =>
+            {
+                if (_pointerDownPos is not { } start)
+                {
+                    return;
+                }
+
+                _pointerDownPos = null;
+                var action = ReviewGestureController.Evaluate(start.X, start.Y, ev.Position.X, ev.Position.Y, State.ShowingBack);
+                if (action == ReviewGestureAction.Flip)
+                {
+                    State.Flip();
+                    OnStateChanged?.Invoke();
+                }
+                else if (ReviewGestureController.ToFsrsRating(action) is { } rating)
+                {
+                    OnRate?.Invoke(rating);
+                }
+            },
             Children =
             {
                 new Text(card.Front) { Style = $"font-size: {(layout.IsCompactPhone ? 18 : 20)}px; font-weight: 600; color: {p.Ink};" },
@@ -54,6 +76,11 @@ public sealed class ReviewView : Component
                     : new Text(AppStrings.Get("review.flip_hint")) { Style = $"font-size: 13px; color: {p.MutedInk};" }
             }
         };
+        if (layout.IsTouchLayout)
+        {
+            flash.Children.Add(new Text(AppStrings.Get("review.touch_gesture_hint")) { Style = $"font-size: 11px; color: {p.MutedInk};" });
+        }
+
         root.Children.Add(flash);
 
         var actions = new Div { Style = "display: flex; flex-direction: row; gap: 8px; flex-wrap: wrap;" };

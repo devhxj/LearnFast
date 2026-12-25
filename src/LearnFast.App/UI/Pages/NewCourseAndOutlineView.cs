@@ -21,6 +21,7 @@ public sealed class NewCourseAndOutlineView : Component
     public decimal? OutputPricePerMillion { get; init; }
     public Action<string>? OnSelectScale { get; init; }
     public Action<bool>? OnToggleSeedMode { get; init; }
+    public Action? OnCapturePhoto { get; init; }
     public Action? OnProceedToReview { get; init; }
     public Action<string, int>? OnAdjustTopicWeight { get; init; }
     public Action? OnApproveOutlineAndCook { get; init; }
@@ -64,7 +65,14 @@ public sealed class NewCourseAndOutlineView : Component
 
         if (Outline is null)
         {
-            root.Children.Add(ActionBtn(p, AppStrings.Get("new_course.to_review"), p.Indigo, () => OnProceedToReview?.Invoke()));
+            var nextActions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
+            if (!TopicSeedMode && (Layout.IsTouchLayout || OnCapturePhoto is not null))
+            {
+                nextActions.Children.Add(ActionBtn(p, AppStrings.Get("new_course.capture_photo"), p.Moss, () => OnCapturePhoto?.Invoke()));
+            }
+
+            nextActions.Children.Add(ActionBtn(p, AppStrings.Get("new_course.to_review"), p.Indigo, () => OnProceedToReview?.Invoke()));
+            root.Children.Add(nextActions);
             return root;
         }
 
