@@ -467,7 +467,8 @@ public sealed class CourseEditService : ICourseEditService
                 TopicId = topicId,
                 Difficulty = 3,
                 Prompt = $"【增量练习】根据「{instruction.Trim()}」计算 120° 的参考角（单位：度）。",
-                Answer = JsonSerializer.SerializeToElement(60),
+                // 与 BuiltinSampleCourseFactory 一致：用 JsonDocument 直接构造，避免 JsonSerializer.SerializeToElement<T> 的反射路径（IL2026/IL3050，NativeAOT 下不可用）。
+                Answer = JsonDocument.Parse("60").RootElement.Clone(),
                 Tolerance = 0.01,
                 Unit = "度",
                 Hints = ["第二象限角的参考角为 180° - θ。"],
