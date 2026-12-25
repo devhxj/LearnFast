@@ -8,6 +8,8 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
+using LearnFast.Contracts.Learning;
+using LearnFast.Core.Abstractions;
 using LearnFast.Infrastructure.Speech;
 
 namespace LearnFast.App.UI.Pages;
@@ -29,6 +31,8 @@ public sealed class MainPage : Component
     public const string TabIngestReview = "ingest_review";
     public const string TabOutline = "outline";
     public const string TabCookPanel = "cook_panel";
+    public const string TabStudy = "study";
+    public const string TabSearch = "search";
 
     private readonly State<string> _activeTab = new(TabToday);
     private readonly State<string> _themeMode = new("warm_paper");
@@ -53,6 +57,11 @@ public sealed class MainPage : Component
     public IngestReviewState? IngestState { get; init; }
     public CookOutlinePayload? InitialOutline { get; init; }
     public CookPanelState? CookState { get; init; }
+    public StudyPageState? StudyState { get; init; }
+    public ReviewSessionState? ReviewState { get; init; }
+    public ExamSessionState? ExamState { get; init; }
+    public DailyPlanPayload? TodayPlan { get; init; }
+    public IReadOnlyList<RetrievalHit>? SearchHits { get; init; }
     public Action<string>? OnOpenReadyTopic { get; init; }
 
     private void EnsureInitializedFromProps()
@@ -93,9 +102,11 @@ public sealed class MainPage : Component
             TabNewCourse or TabOutline => BuildNewCourseOrOutline(palette, includeOutline: tab == TabOutline),
             TabIngestReview => BuildIngestReview(palette),
             TabCookPanel => BuildCookPanel(palette),
+            TabStudy => BuildStudy(palette),
+            TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette },
             TabCourses => BuildCoursesView(palette),
-            TabReview => BuildEmptyCard(palette, AppStrings.Get("review.empty_title"), AppStrings.Get("review.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses),
-            TabExam => BuildEmptyCard(palette, AppStrings.Get("exam.empty_title"), AppStrings.Get("exam.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses),
+            TabReview => BuildReview(palette),
+            TabExam => BuildExam(palette),
             TabTutor => BuildEmptyCard(palette, AppStrings.Get("tutor.phase2_title"), AppStrings.Get("tutor.phase2_desc"), AppStrings.Get("nav.today"), () => _activeTab.Value = TabToday),
             _ => BuildTodayView(palette, spring)
         };
@@ -270,8 +281,62 @@ public sealed class MainPage : Component
         };
     }
 
+    private Node BuildStudy(ThemePalette p)
+    {
+        _ = _workflowVersion.Value;
+        if (StudyState is null)
+        {
+            return BuildEmptyCard(p, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample);
+        }
+
+        return new StudyView { State = StudyState, Palette = p, OnStateChanged = () => _workflowVersion.Value++ };
+    }
+
+    private Node BuildReview(ThemePalette p)
+    {
+        _ = _workflowVersion.Value;
+        if (ReviewState is null)
+        {
+            return BuildEmptyCard(p, AppStrings.Get("review.empty_title"), AppStrings.Get("review.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses);
+        }
+
+        return new ReviewView
+        {
+            State = ReviewState,
+            Palette = p,
+            OnRate = r => { ReviewState.RateCurrent(r, DateTimeOffset.UtcNow); _workflowVersion.Value++; },
+            OnUndo = () => { ReviewState.UndoLast(DateTimeOffset.UtcNow); _workflowVersion.Value++; },
+            OnFreeReview = () => { ReviewState.StartFreeReview(10); _workflowVersion.Value++; },
+            OnStateChanged = () => _workflowVersion.Value++
+        };
+    }
+
+    private Node BuildExam(ThemePalette p)
+    {
+        _ = _workflowVersion.Value;
+        return new ExamView
+        {
+            Session = ExamState,
+            Palette = p,
+            OnStartSampleExam = TriggerCopySample,
+            OnSubmitExam = () =>
+            {
+                if (ExamState is not null && _runtime is not null)
+                {
+                    ExamState.Submit(_runtime.Grading);
+                    _workflowVersion.Value++;
+                }
+            },
+            OnPracticeWeakTopics = () => _activeTab.Value = TabCourses
+        };
+    }
+
     private Node BuildTodayView(ThemePalette p, SpringSpec spring)
     {
+        if (TodayPlan is not null)
+        {
+            return new TodayPlanView { Plan = TodayPlan, Palette = p, OnOpenSampleCourse = TriggerCopySample };
+        }
         var modeText = SoftwareMode ? "软件渲染 (--software)" : "默认渲染 (GPU 优先)";
         var sampleText = _sampleCourseReady.Value ? AppStrings.Get("courses.sample_ready") : AppStrings.Get("today.empty_desc");
 

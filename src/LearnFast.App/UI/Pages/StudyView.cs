@@ -1,0 +1,194 @@
+using AwAUI.UI;
+using LearnFast.App.State;
+using LearnFast.App.UI.Localization;
+using LearnFast.App.UI.Styles;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Core.Watercolor;
+
+namespace LearnFast.App.UI.Pages;
+
+/// <summary>
+/// 水彩风学习页（M1.7）：三种走法、8 类内容块、「先猜一猜」阻塞下一步、8 FPS 双模式水彩动画播放器与引用摘录侧栏。
+/// </summary>
+public sealed class StudyView : Component
+{
+    public required StudyPageState State { get; init; }
+    public required ThemePalette Palette { get; init; }
+    public Action? OnStateChanged { get; init; }
+
+    protected override Node Build()
+    {
+        var p = Palette;
+        var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
+
+        // 顶部栏：课标题 + 三种走法切换 + 步号进度
+        var top = new Div
+        {
+            Style = $"display: flex; flex-direction: row; justify-content: space-between; align-items: center; padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border};"
+        };
+        top.Children.Add(new Text($"{State.Lesson.Title}（第 {State.CurrentStepIndex + 1} / {Math.Max(1, State.Lesson.Steps.Count)} 步）")
+        {
+            Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};"
+        });
+
+        var modeRow = new Div { Style = "display: flex; flex-direction: row; gap: 6px;" };
+        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_guided"), State.Mode == StudyWalkMode.Guided, () => { State.Mode = StudyWalkMode.Guided; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_free"), State.Mode == StudyWalkMode.Free, () => { State.Mode = StudyWalkMode.Free; OnStateChanged?.Invoke(); }));
+        modeRow.Children.Add(ModePill(p, AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); }));
+        top.Children.Add(modeRow);
+        root.Children.Add(top);
+
+        // 主体：左侧内容块 + 可选右侧引用摘录栏
+        var bodyRow = new Div { Style = "display: flex; flex-direction: row; gap: 16px;" };
+        var contentCol = new Div { Style = "flex: 1; display: flex; flex-direction: column; gap: 12px;" };
+
+        var blocks = State.Mode == StudyWalkMode.Reading
+            ? State.Lesson.Steps.SelectMany(s => s).ToList()
+            : State.CurrentBlocks;
+
+        foreach (var block in blocks)
+        {
+            contentCol.Children.Add(RenderBlock(p, block));
+        }
+
+        bodyRow.Children.Add(contentCol);
+
+        if (State.ActiveCitation is { } cit)
+        {
+            bodyRow.Children.Add(new Div
+            {
+                Style = $"width: 260px; padding: 14px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 8px;",
+                Children =
+                {
+                    new Text(AppStrings.Get("study.citations_title")) { Style = $"font-size: 13px; font-weight: 600; color: {p.Indigo};" },
+                    new Text($"来源：{cit.SourceId}（第 {cit.Locator.Page ?? cit.Locator.Slide ?? 1} 页）") { Style = $"font-size: 12px; color: {p.MutedInk};" },
+                    new Text(cit.Quote ?? "（无摘录）") { Style = $"font-size: 13px; color: {p.Ink};" },
+                    Btn(p, "收起", p.MutedInk, () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); })
+                }
+            });
+        }
+
+        root.Children.Add(bodyRow);
+
+        // 底部步进控制条（分步模式下 ask 未答时阻塞下一步）
+        if (State.Mode != StudyWalkMode.Reading)
+        {
+            var blocked = State.CurrentStepHasBlockingAsk;
+            var footer = new Div
+            {
+                Style = $"padding: 10px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center;"
+            };
+            footer.Children.Add(Btn(p, AppStrings.Get("study.prev_step"), p.MutedInk, () => { State.TryPrevStep(); OnStateChanged?.Invoke(); }));
+            if (blocked)
+            {
+                footer.Children.Add(new Text(AppStrings.Get("study.ask_gate")) { Style = $"font-size: 12px; color: {p.Cinnabar};" });
+            }
+
+            footer.Children.Add(Btn(p, AppStrings.Get("study.next_step"), blocked ? p.MutedInk : p.Moss, () => { State.TryNextStep(); OnStateChanged?.Invoke(); }));
+            root.Children.Add(footer);
+        }
+
+        return root;
+    }
+
+    private Node RenderBlock(ThemePalette p, ContentBlockPayload b)
+    {
+        var card = new Div
+        {
+            Style = $"padding: 14px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;"
+        };
+
+        switch (b.Type)
+        {
+            case LearnFastDomainConstants.BlockTypes.Heading:
+                card.Children.Add(new Text(b.Text ?? string.Empty) { Style = $"font-size: 18px; font-weight: 700; color: {p.Ink};" });
+                break;
+            case LearnFastDomainConstants.BlockTypes.Text:
+                card.Children.Add(new Text(b.Markdown ?? b.Text ?? string.Empty) { Style = $"font-size: 14px; color: {p.Ink};" });
+                break;
+            case LearnFastDomainConstants.BlockTypes.Callout:
+                card.Children.Add(new Text($"[{b.Variant ?? "key_point"}] {b.Title}") { Style = $"font-size: 13px; font-weight: 600; color: {p.Ochre};" });
+                card.Children.Add(new Text(b.Markdown ?? string.Empty) { Style = $"font-size: 13px; color: {p.Ink};" });
+                break;
+            case LearnFastDomainConstants.BlockTypes.Formula:
+                card.Children.Add(new Text(b.Latex ?? string.Empty) { Style = $"font-size: 15px; font-weight: 600; color: {p.Indigo};" });
+                if (!string.IsNullOrWhiteSpace(b.SpokenText))
+                {
+                    card.Children.Add(new Text($"朗读槽位：{b.SpokenText}") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+                }
+
+                break;
+            case LearnFastDomainConstants.BlockTypes.Diagram:
+                var svg = BuiltinWatercolorObjects.RenderUnitCircleSvg(p.ModeId);
+                card.Children.Add(new Text(b.Title ?? "内置水彩示意图") { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
+                card.Children.Add(new Text($"已按封闭原语生成（{svg.Length} 字节，随 {p.ModeId} 自动换色）") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+                break;
+            case LearnFastDomainConstants.BlockTypes.FunctionPlot:
+                var plotSvg = BuiltinWatercolorObjects.RenderFunctionPlotSvg("sin(x)", -Math.PI, Math.PI, p.ModeId);
+                card.Children.Add(new Text(b.Title ?? "函数图像") { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
+                card.Children.Add(new Text($"已本地采样生成折线图（{plotSvg.Length} 字节）") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+                break;
+            case LearnFastDomainConstants.BlockTypes.Ask:
+                card.Children.Add(new Text(b.Prompt ?? "先猜一猜") { Style = $"font-size: 14px; font-weight: 600; color: {p.Indigo};" });
+                var optRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px; flex-wrap: wrap;" };
+                foreach (var opt in b.Options ?? [])
+                {
+                    optRow.Children.Add(Btn(p, opt, p.Indigo, () => { State.AnswerAsk(); OnStateChanged?.Invoke(); }));
+                }
+
+                card.Children.Add(optRow);
+                break;
+            case LearnFastDomainConstants.BlockTypes.Film:
+                var frame = State.EvaluateFilmFrame(b);
+                var scene = b.Scenes is { Count: > 0 } ? b.Scenes[Math.Clamp(frame.SceneIndex, 0, b.Scenes.Count - 1)] : null;
+                card.Children.Add(new Text($"{b.Title}（8 FPS 整帧播放器 · 第 {frame.SceneIndex + 1} 幕 · 帧 {frame.GlobalFrame}）")
+                {
+                    Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};"
+                });
+                card.Children.Add(new Text($"{scene?.Title}：{scene?.Caption}") { Style = $"font-size: 13px; color: {p.MutedInk};" });
+                var filmCtrl = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
+                filmCtrl.Children.Add(Btn(p, State.FilmStepPageMode ? AppStrings.Get("study.film_play") : AppStrings.Get("study.film_pages"), p.Indigo, () => { State.FilmStepPageMode = !State.FilmStepPageMode; OnStateChanged?.Invoke(); }));
+                filmCtrl.Children.Add(Btn(p, "前进 8 帧", p.Ochre, () => { State.FilmGlobalFrame += WatercolorFilmClock.Fps; OnStateChanged?.Invoke(); }));
+                filmCtrl.Children.Add(Btn(p, "回到开头", p.MutedInk, () => { State.FilmGlobalFrame = 0; OnStateChanged?.Invoke(); }));
+                card.Children.Add(filmCtrl);
+                break;
+            default:
+                // 未知未来块温和占位，不阻塞前后内容块。
+                card.Children.Add(new Text($"暂不支持的内容块类型：{b.Type}") { Style = $"font-size: 12px; color: {p.MutedInk};" });
+                break;
+        }
+
+        if (b.Refs.Count > 0)
+        {
+            var refRow = new Div { Style = "display: flex; flex-direction: row; gap: 6px;" };
+            foreach (var r in b.Refs)
+            {
+                refRow.Children.Add(new Div
+                {
+                    Style = $"padding: 2px 6px; border-radius: 4px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
+                    OnClick = _ => { State.ActiveCitationId = r; OnStateChanged?.Invoke(); },
+                    Children = { new Text($"[{r}]") { Style = $"font-size: 11px; color: {p.Indigo};" } }
+                });
+            }
+
+            card.Children.Add(refRow);
+        }
+
+        return card;
+    }
+
+    private static Node ModePill(ThemePalette p, string text, bool active, Action onClick) => new Div
+    {
+        Style = $"padding: 4px 10px; border-radius: 6px; cursor: pointer; background-color: {(active ? p.Indigo : p.Paper)}; border: 1px solid {(active ? p.Indigo : p.Border)};",
+        OnClick = _ => onClick(),
+        Children = { new Text(text) { Style = $"font-size: 12px; color: {(active ? p.Card : p.Ink)};" } }
+    };
+
+    private static Node Btn(ThemePalette p, string text, string bg, Action onClick) => new Div
+    {
+        Style = $"padding: 6px 12px; border-radius: 6px; background-color: {bg}; cursor: pointer;",
+        OnClick = _ => onClick(),
+        Children = { new Text(text) { Style = $"font-size: 12px; color: {p.Card};" } }
+    };
+}

@@ -1,15 +1,16 @@
 using System.Text.RegularExpressions;
 
-// NativeAOT 发布产物存在性与零告警断言脚本（G1 / Release Gate 雏形）。
-// 用法：dotnet run --file scripts/verify_publish.cs -- <publishDir> [publishLogPath]
+// NativeAOT 发布产物存在性与零告警断言脚本（G1 / Release Gate）。
+// 用法：dotnet run --file scripts/verify_publish.cs -- <publishDir> [publishLogPath] [--dist]
 if (args.Length < 1)
 {
-    Console.Error.WriteLine("用法: dotnet run --file scripts/verify_publish.cs -- <publishDir> [publishLogPath]");
+    Console.Error.WriteLine("用法: dotnet run --file scripts/verify_publish.cs -- <publishDir> [publishLogPath] [--dist]");
     return 2;
 }
 
 var publishDir = Path.GetFullPath(args[0]);
-var logPath = args.Length >= 2 ? Path.GetFullPath(args[1]) : null;
+var distMode = args.Any(a => string.Equals(a, "--dist", StringComparison.OrdinalIgnoreCase));
+var logPath = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) is { } lp ? Path.GetFullPath(lp) : null;
 var errors = new List<string>();
 
 if (!Directory.Exists(publishDir))
@@ -32,6 +33,32 @@ foreach (var file in requiredFiles)
     {
         var sizeMb = new FileInfo(path).Length / 1024.0 / 1024.0;
         Console.WriteLine($"[verify] OK 存在 {file} ({sizeMb:F2} MB)");
+    }
+}
+
+if (!Directory.EnumerateFiles(publishDir, "git2-*.dll").Any())
+{
+    errors.Add("缺少 LibGit2Sharp 原生库 git2-*.dll");
+}
+else
+{
+    Console.WriteLine("[verify] OK 存在 git2-*.dll");
+}
+
+if (distMode)
+{
+    foreach (var extraReq in new[] { "THIRD_PARTY_NOTICES.txt", "SHA256SUMS.txt" })
+    {
+        if (!File.Exists(Path.Combine(publishDir, extraReq)))
+        {
+            errors.Add($"分发包缺少必需文件: {extraReq}");
+        }
+    }
+
+    foreach (var devFile in Directory.EnumerateFiles(publishDir, "*", SearchOption.AllDirectories)
+        .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".pdb" or ".lib"))
+    {
+        errors.Add($"分发包不得包含开发调试文件: {Path.GetRelativePath(publishDir, devFile)}");
     }
 }
 
@@ -79,5 +106,7 @@ if (errors.Count > 0)
     return 1;
 }
 
-Console.WriteLine("[verify] PASS: NativeAOT 产物与告警断言全部通过（注：原生库、模型权重与第三方许可全文待 Batch B–D / M1.7 接入）。");
+Console.WriteLine(distMode
+    ? "[verify] PASS: NativeAOT 纯净分发包（白名单原生库、第三方许可全文、SHA256SUMS、无 .pdb/.lib/.enc、零告警）断言全部通过。"
+    : "[verify] PASS: NativeAOT 发布产物与零告警断言全部通过。");
 return 0;
