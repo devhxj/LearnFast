@@ -1,0 +1,505 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Core.Abstractions;
+
+namespace LearnFast.Core.Grading;
+
+/// <summary>
+/// 一期六种题型的本地五态判分器（纯逻辑，永不抛异常，得分恒在 <c>[0, 1]</c>）。
+/// </summary>
+public sealed partial class GradingEngine : IGradingEngine
+{
+    private static readonly HashSet<string> LeadingArticles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "a", "an", "the", "el", "la", "los", "las", "un", "una", "le", "les", "der", "die", "das"
+    };
+
+    public GradingResult Grade(ExercisePayload exercise, string? studentResponse, bool usedHint = false)
+    {
+        try
+        {
+            if (exercise is null)
+            {
+                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "null_exercise", "题目数据无效。");
+            }
+
+            return exercise.Type switch
+            {
+                LearnFastDomainConstants.ExerciseTypes.SingleChoice => GradeSingleChoice(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.MultiChoice => GradeMultiChoice(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.TrueFalse => GradeTrueFalse(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.ShortAnswer => GradeShortAnswer(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.Numeric => GradeNumeric(exercise, studentResponse),
+                LearnFastDomainConstants.ExerciseTypes.Expression => GradeExpression(exercise, studentResponse),
+                _ => new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "unsupported_type", $"暂不支持本地判分的题型：{exercise.Type}")
+            };
+        }
+        catch (Exception ex)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "internal_format_error", $"无法解析作答：{ex.Message}");
+        }
+    }
+
+    public GradingResult SelfCheckAnswerKey(ExercisePayload exercise)
+    {
+        if (exercise.Answer is not { } ans)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "missing_answer", "缺少标准答案。");
+        }
+
+        var rawKey = exercise.Type switch
+        {
+            LearnFastDomainConstants.ExerciseTypes.SingleChoice when ans.ValueKind == JsonValueKind.Number => ans.GetInt32().ToString(CultureInfo.InvariantCulture),
+            LearnFastDomainConstants.ExerciseTypes.MultiChoice when ans.ValueKind == JsonValueKind.Array => string.Join(',', ans.EnumerateArray().Select(e => e.GetInt32())),
+            LearnFastDomainConstants.ExerciseTypes.TrueFalse when ans.ValueKind is JsonValueKind.True or JsonValueKind.False => ans.GetBoolean() ? "true" : "false",
+            LearnFastDomainConstants.ExerciseTypes.ShortAnswer => exercise.AcceptedAnswers?.FirstOrDefault() ?? (ans.ValueKind == JsonValueKind.String ? ans.GetString() : null),
+            LearnFastDomainConstants.ExerciseTypes.Numeric => $"{ans.GetRawText().Trim('"')}{(string.IsNullOrWhiteSpace(exercise.Unit) ? "" : " " + exercise.Unit)}",
+            LearnFastDomainConstants.ExerciseTypes.Expression when ans.ValueKind == JsonValueKind.String => ans.GetString(),
+            _ => ans.ToString()
+        };
+
+        return Grade(exercise, rawKey);
+    }
+
+    private static GradingResult GradeSingleChoice(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.Number } ans || !ans.TryGetInt32(out var expected))
+        {
+            return FormatError("invalid_answer_key", "单选答案键无效。");
+        }
+
+        if (!TryParseChoiceIndex(input, ex.Options?.Count ?? 0, out var picked))
+        {
+            return FormatError("invalid_choice_index", "请输入有效的选项编号或字母。");
+        }
+
+        if (picked == expected)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "回答正确。");
+        }
+
+        var key = picked.ToString(CultureInfo.InvariantCulture);
+        var diagnosis = ex.Diagnosis is not null && ex.Diagnosis.TryGetValue(key, out var d) ? d : null;
+        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_choice", diagnosis ?? "选项不正确，请查看解析。");
+    }
+
+    private static GradingResult GradeMultiChoice(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.Array } ans)
+        {
+            return FormatError("invalid_answer_key", "多选答案键无效。");
+        }
+
+        var expected = ans.EnumerateArray().Select(e => e.GetInt32()).ToHashSet();
+        if (expected.Count == 0)
+        {
+            return FormatError("empty_answer_key", "多选答案集合不能为空。");
+        }
+
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return FormatError("empty_input", "请至少选择一个选项。");
+        }
+
+        var picked = new HashSet<int>();
+        var parts = input.Split([',', '，', ' ', ';', '；'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts)
+        {
+            if (!TryParseChoiceIndex(part, ex.Options?.Count ?? 0, out var idx))
+            {
+                return FormatError("invalid_choice_index", $"无法识别选项：{part}");
+            }
+
+            picked.Add(idx);
+        }
+
+        if (picked.SetEquals(expected))
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "全部选对。");
+        }
+
+        var missing = expected.Except(picked).Count();
+        var wrong = picked.Except(expected).Count();
+        var firstWrongDiag = picked.Except(expected)
+            .Select(i => ex.Diagnosis is not null && ex.Diagnosis.TryGetValue(i.ToString(CultureInfo.InvariantCulture), out var d) ? d : null)
+            .FirstOrDefault(d => d is not null);
+
+        var feedback = firstWrongDiag ?? $"漏选 {missing} 项，错选 {wrong} 项。";
+        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_choice_set", feedback);
+    }
+
+    private static GradingResult GradeTrueFalse(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.True or JsonValueKind.False } ans)
+        {
+            return FormatError("invalid_answer_key", "判断答案键无效。");
+        }
+
+        var expected = ans.GetBoolean();
+        var norm = NormalizeBasic(input);
+        bool? picked = norm switch
+        {
+            "true" or "t" or "1" or "对" or "正确" or "是" or "yes" or "y" => true,
+            "false" or "f" or "0" or "错" or "错误" or "否" or "no" or "n" => false,
+            _ => null
+        };
+
+        if (picked is null)
+        {
+            return FormatError("invalid_boolean", "请输入对/错或 true/false。");
+        }
+
+        return picked == expected
+            ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "回答正确。")
+            : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_boolean", "判断有误。");
+    }
+
+    private static GradingResult GradeShortAnswer(ExercisePayload ex, string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return FormatError("empty_input", "作答为空，请输入答案。");
+        }
+
+        var candidates = new List<string>();
+        if (ex.AcceptedAnswers is not null)
+        {
+            candidates.AddRange(ex.AcceptedAnswers);
+        }
+
+        if (ex.Answer is { ValueKind: JsonValueKind.String } ansStr && !string.IsNullOrWhiteSpace(ansStr.GetString()))
+        {
+            candidates.Add(ansStr.GetString()!);
+        }
+
+        if (candidates.Count == 0)
+        {
+            return FormatError("missing_answer_key", "短答题缺少标准答案。");
+        }
+
+        if (ex.StrictLanguageRules)
+        {
+            var actualStrict = NormalizeLanguageStrict(input);
+            foreach (var cand in candidates)
+            {
+                if (string.Equals(actualStrict, NormalizeLanguageStrict(cand), StringComparison.Ordinal))
+                {
+                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "回答正确。");
+                }
+            }
+
+            // 语言课严格计重音、冠词与拼写：「差一点」判 0 分且仅提示检查项而不泄答案。
+            var actualLoose = NormalizeLooseForNearMiss(input);
+            foreach (var cand in candidates)
+            {
+                var candStrict = NormalizeLanguageStrict(cand);
+                var candLoose = NormalizeLooseForNearMiss(cand);
+                if (string.Equals(actualLoose, candLoose, StringComparison.Ordinal))
+                {
+                    var hasAccentDiff = !string.Equals(StripDiacritics(actualStrict), StripDiacritics(candStrict), StringComparison.Ordinal)
+                        ? "冠词或用词"
+                        : "重音/变音符号";
+                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "near_miss", $"差一点：请检查{hasAccentDiff}。");
+                }
+
+                if (LevenshteinDistance(actualStrict, candStrict) == 1)
+                {
+                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "near_miss", "差一点：请检查拼写。");
+                }
+            }
+
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_text", "答案不匹配。");
+        }
+
+        var normActual = NormalizeShortAnswerGeneral(input);
+        foreach (var cand in candidates)
+        {
+            if (string.Equals(normActual, NormalizeShortAnswerGeneral(cand), StringComparison.Ordinal))
+            {
+                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "回答正确。");
+            }
+        }
+
+        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_text", "答案不匹配。");
+    }
+
+    private static GradingResult GradeNumeric(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { } ans || !TryExtractJsonDouble(ans, out var expectedValue))
+        {
+            return FormatError("invalid_answer_key", "数值题标准答案无效。");
+        }
+
+        if (!TryParseNumericWithUnit(input, out var actualValue, out var actualUnit))
+        {
+            return FormatError("invalid_number", "无法识别输入的数值格式（支持小数、分数、百分数与科学计数）。");
+        }
+
+        var targetValue = expectedValue;
+        var expectedUnit = ex.Unit?.Trim();
+
+        if (!string.IsNullOrEmpty(expectedUnit))
+        {
+            if (string.IsNullOrEmpty(actualUnit))
+            {
+                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "missing_unit", $"数值已读取，请补上单位（例如 {expectedUnit}）。");
+            }
+
+            if (!string.Equals(actualUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
+            {
+                if (ex.UnitTable is not null
+                    && ex.UnitTable.TryGetValue(actualUnit, out var actualFactor)
+                    && ex.UnitTable.TryGetValue(expectedUnit, out var expectedFactor)
+                    && expectedFactor != 0)
+                {
+                    actualValue = actualValue * actualFactor / expectedFactor;
+                }
+                else
+                {
+                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "wrong_unit", $"单位与要求不符（期望 {expectedUnit}）。");
+                }
+            }
+        }
+
+        var tol = ex.Tolerance ?? 1e-6;
+        if (MathExpressionEngine.NumbersClose(targetValue, actualValue, tol))
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "回答正确。");
+        }
+
+        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "out_of_tolerance", "数值超出允许容差。");
+    }
+
+    private static GradingResult GradeExpression(ExercisePayload ex, string? input)
+    {
+        if (ex.Answer is not { ValueKind: JsonValueKind.String } ans || string.IsNullOrWhiteSpace(ans.GetString()))
+        {
+            return FormatError("invalid_answer_key", "表达式题标准答案无效。");
+        }
+
+        Dictionary<string, (double Min, double Max, bool IntegerOnly)>? domainMap = null;
+        if (ex.Domain is not null)
+        {
+            domainMap = ex.Domain.ToDictionary(
+                p => p.Key.ToLowerInvariant(),
+                p => (p.Value.Min, p.Value.Max, p.Value.IntegerOnly),
+                StringComparer.Ordinal);
+        }
+
+        var cmp = MathExpressionEngine.AreEquivalent(ans.GetString(), input, ex.Variables, domainMap);
+        if (cmp == ExpressionCompareStatus.FormatError)
+        {
+            return FormatError("invalid_expression", "无法解析输入的数学表达式，请检查括号与符号。");
+        }
+
+        if (cmp == ExpressionCompareStatus.InsufficientDomainPoints)
+        {
+            return FormatError("domain_error", "表达式在给定定义域内无法得到足够的有效采样点。");
+        }
+
+        if (cmp == ExpressionCompareStatus.NotEquivalent)
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "not_equivalent", "表达式与标准答案不等价。");
+        }
+
+        // 值已等价：若题面指定了形式约束（如 factored_no_expand），不符时返回 WrongForm。
+        if (string.Equals(ex.RequiredForm, "factored", StringComparison.OrdinalIgnoreCase)
+            && input is not null && !input.Contains('('))
+        {
+            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "form_not_factored", "表达式等价，但尚未按要求写成因式分解形式。");
+        }
+
+        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "表达式等价，回答正确。");
+    }
+
+    private static bool TryParseChoiceIndex(string? input, int optionCount, out int index)
+    {
+        index = -1;
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return false;
+        }
+
+        var s = input.Trim();
+        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var num))
+        {
+            index = num;
+            return optionCount <= 0 || (index >= 0 && index < optionCount);
+        }
+
+        if (s.Length == 1 && char.IsAsciiLetter(s[0]))
+        {
+            index = char.ToUpperInvariant(s[0]) - 'A';
+            return optionCount <= 0 || (index >= 0 && index < optionCount);
+        }
+
+        return false;
+    }
+
+    public static bool TryParseNumericWithUnit(string? input, out double value, out string? unit)
+    {
+        value = double.NaN;
+        unit = null;
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return false;
+        }
+
+        var s = input.Trim().Replace("−", "-", StringComparison.Ordinal).Replace("，", "", StringComparison.Ordinal);
+
+        // 带分数：如 "1 1/2 kg"
+        var mixed = MixedFractionRegex().Match(s);
+        if (mixed.Success)
+        {
+            var whole = double.Parse(mixed.Groups[1].Value, CultureInfo.InvariantCulture);
+            var num = double.Parse(mixed.Groups[2].Value, CultureInfo.InvariantCulture);
+            var den = double.Parse(mixed.Groups[3].Value, CultureInfo.InvariantCulture);
+            if (den == 0) return false;
+            var sign = whole < 0 || mixed.Groups[1].Value.StartsWith('-') ? -1.0 : 1.0;
+            value = whole + sign * (num / den);
+            unit = NullIfEmpty(mixed.Groups[4].Value);
+            return double.IsFinite(value);
+        }
+
+        // 分数：如 "3/4 m"
+        var frac = SimpleFractionRegex().Match(s);
+        if (frac.Success)
+        {
+            var num = double.Parse(frac.Groups[1].Value, CultureInfo.InvariantCulture);
+            var den = double.Parse(frac.Groups[2].Value, CultureInfo.InvariantCulture);
+            if (den == 0) return false;
+            value = num / den;
+            unit = NullIfEmpty(frac.Groups[3].Value);
+            return double.IsFinite(value);
+        }
+
+        // 小数、整数、科学计数法、百分数
+        var numMatch = ScalarWithUnitRegex().Match(s);
+        if (!numMatch.Success)
+        {
+            return false;
+        }
+
+        if (!double.TryParse(numMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+        {
+            return false;
+        }
+
+        if (numMatch.Groups[2].Value == "%")
+        {
+            value /= 100.0;
+        }
+
+        unit = NullIfEmpty(numMatch.Groups[3].Value);
+        return double.IsFinite(value);
+    }
+
+    private static bool TryExtractJsonDouble(JsonElement el, out double value)
+    {
+        if (el.ValueKind == JsonValueKind.Number)
+        {
+            return el.TryGetDouble(out value);
+        }
+
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            return TryParseNumericWithUnit(el.GetString(), out value, out _);
+        }
+
+        value = double.NaN;
+        return false;
+    }
+
+    private static string NormalizeBasic(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var norm = raw.Normalize(NormalizationForm.FormKC).Trim().ToLowerInvariant();
+        return MultiSpaceRegex().Replace(norm, " ");
+    }
+
+    private static string NormalizeShortAnswerGeneral(string raw)
+    {
+        var s = StripDiacritics(NormalizeBasic(raw));
+        s = PunctRegex().Replace(s, " ");
+        var words = s.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where((w, i) => !(i == 0 && LeadingArticles.Contains(w)))
+            .ToArray();
+        return string.Join(' ', words);
+    }
+
+    private static string NormalizeLanguageStrict(string raw)
+    {
+        var s = NormalizeBasic(raw);
+        s = PunctRegex().Replace(s, " ");
+        return MultiSpaceRegex().Replace(s, " ").Trim();
+    }
+
+    private static string NormalizeLooseForNearMiss(string raw)
+    {
+        var s = StripDiacritics(NormalizeLanguageStrict(raw));
+        var words = s.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where((w, i) => !(i == 0 && LeadingArticles.Contains(w)))
+            .ToArray();
+        return string.Join(' ', words);
+    }
+
+    private static string StripDiacritics(string s)
+    {
+        var formD = s.Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(formD.Length);
+        foreach (var ch in formD)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
+            {
+                sb.Append(ch);
+            }
+        }
+
+        return sb.ToString().Normalize(NormalizationForm.FormC);
+    }
+
+    private static int LevenshteinDistance(string a, string b)
+    {
+        if (a.Length == 0) return b.Length;
+        if (b.Length == 0) return a.Length;
+        var prev = new int[b.Length + 1];
+        var curr = new int[b.Length + 1];
+        for (var j = 0; j <= b.Length; j++) prev[j] = j;
+        for (var i = 1; i <= a.Length; i++)
+        {
+            curr[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+
+            (prev, curr) = (curr, prev);
+        }
+
+        return prev[b.Length];
+    }
+
+    private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    private static GradingResult FormatError(string code, string message) =>
+        new(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, code, message);
+
+    [GeneratedRegex(@"^\s*([+-]?\d+)\s+(\d+)\s*/\s*(\d+)\s*(.*?)\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex MixedFractionRegex();
+
+    [GeneratedRegex(@"^\s*([+-]?\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(.*?)\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex SimpleFractionRegex();
+
+    [GeneratedRegex(@"^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)(%?)\s*(.*?)\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex ScalarWithUnitRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex MultiSpaceRegex();
+
+    [GeneratedRegex(@"[.,;:!?。，；：！？""'“”‘’]+", RegexOptions.CultureInvariant)]
+    private static partial Regex PunctRegex();
+}

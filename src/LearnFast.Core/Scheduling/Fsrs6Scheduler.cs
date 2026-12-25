@@ -1,0 +1,293 @@
+using LearnFast.Contracts.Learning;
+using LearnFast.Core.Abstractions;
+
+namespace LearnFast.Core.Scheduling;
+
+/// <summary>
+/// FSRS-6 间隔重复调度器（纯函数，显式传入 <c>utcNow</c>）。
+/// </summary>
+/// <remarks>
+/// 使用 FSRS-6 21 参数模型（含可训练幂律衰减指数 <c>w[20]</c> 与同日复习稳定度 <c>w[17..19]</c>）。
+/// 默认参数对应 <c>open-spaced-repetition</c> 公开 FSRS-6 默认权重；
+/// 当前单元测试校验了不变量与单调性，后续待导入官方 FSRS-6 测试向量 JSON 做逐位对拍。
+/// </remarks>
+public sealed class Fsrs6Scheduler : IFsrsScheduler
+{
+    public const double DefaultDesiredRetention = 0.9;
+    private static readonly int[] LearningStepsMinutes = [1, 10];
+    private static readonly int[] RelearningStepsMinutes = [10];
+
+    // FSRS-6 默认 21 参数向量 w[0..20]
+    public static readonly double[] DefaultWeights =
+    [
+        0.212, 1.2931, 2.3065, 8.2956,
+        6.4133, 0.8334, 3.0194, 0.001,
+        1.8722, 0.1666, 0.796, 1.4835,
+        0.0614, 0.2629, 1.6483, 0.6014,
+        1.8729, 0.5425, 0.0912, 0.0658,
+        0.1542
+    ];
+
+    private readonly double[] _w;
+    private readonly double _desiredRetention;
+    private readonly double _decay;
+    private readonly double _factor;
+
+    public Fsrs6Scheduler(double[]? weights = null, double desiredRetention = DefaultDesiredRetention)
+    {
+        if (desiredRetention is <= 0.7 or >= 0.99)
+        {
+            throw new ArgumentOutOfRangeException(nameof(desiredRetention), "目标保留率须在 (0.7, 0.99) 内。");
+        }
+
+        _w = weights ?? DefaultWeights;
+        if (_w.Length != 21)
+        {
+            throw new ArgumentException("FSRS-6 需要精确 21 个权重参数。", nameof(weights));
+        }
+
+        _desiredRetention = desiredRetention;
+        _decay = -_w[20];
+        _factor = Math.Pow(0.9, 1.0 / _decay) - 1.0;
+    }
+
+    public double Retrievability(FsrsCardStatePayload card, DateTimeOffset utcNow)
+    {
+        if (card.State == "new" || card.LastReviewUtc is null || card.Stability <= 0)
+        {
+            return 0.0;
+        }
+
+        var elapsedDays = Math.Max(0.0, (utcNow - card.LastReviewUtc.Value).TotalDays);
+        return Math.Pow(1.0 + _factor * elapsedDays / card.Stability, _decay);
+    }
+
+    public (FsrsCardStatePayload Next, ReviewLogEntryPayload Log) Review(
+        FsrsCardStatePayload card,
+        int rating,
+        DateTimeOffset utcNow,
+        string entryId)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        if (rating is < 1 or > 4)
+        {
+            throw new ArgumentOutOfRangeException(nameof(rating), "FSRS 评分必须为 1(重来)、2(困难)、3(良好) 或 4(容易)。");
+        }
+
+        var before = card;
+        FsrsCardStatePayload next;
+
+        if (card.State == "new")
+        {
+            var s0 = InitStability(rating);
+            var d0 = InitDifficulty(rating);
+            next = rating switch
+            {
+                1 => card with { State = "learning", Step = 0, Stability = s0, Difficulty = d0, DueUtc = utcNow.AddMinutes(LearningStepsMinutes[0]), LastReviewUtc = utcNow, Reps = card.Reps + 1 },
+                2 => card with { State = "learning", Step = 0, Stability = s0, Difficulty = d0, DueUtc = utcNow.AddMinutes((LearningStepsMinutes[0] + LearningStepsMinutes[1]) / 2.0), LastReviewUtc = utcNow, Reps = card.Reps + 1 },
+                3 => card with { State = "learning", Step = 1, Stability = s0, Difficulty = d0, DueUtc = utcNow.AddMinutes(LearningStepsMinutes[1]), LastReviewUtc = utcNow, Reps = card.Reps + 1 },
+                _ => Graduate(card, s0, d0, utcNow)
+            };
+        }
+        else if (card.State is "learning" or "relearning")
+        {
+            var steps = card.State == "learning" ? LearningStepsMinutes : RelearningStepsMinutes;
+            var s = SameDayStability(Math.Max(0.01, card.Stability), rating);
+            var d = NextDifficulty(card.Difficulty, rating);
+
+            if (rating == 1)
+            {
+                next = card with { Step = 0, Stability = s, Difficulty = d, DueUtc = utcNow.AddMinutes(steps[0]), LastReviewUtc = utcNow, Reps = card.Reps + 1 };
+            }
+            else if (rating == 2)
+            {
+                var idx = Math.Clamp(card.Step, 0, steps.Length - 1);
+                next = card with { Stability = s, Difficulty = d, DueUtc = utcNow.AddMinutes(steps[idx] * 1.5), LastReviewUtc = utcNow, Reps = card.Reps + 1 };
+            }
+            else if (rating == 3 && card.Step + 1 < steps.Length)
+            {
+                var nextStep = card.Step + 1;
+                next = card with { Step = nextStep, Stability = s, Difficulty = d, DueUtc = utcNow.AddMinutes(steps[nextStep]), LastReviewUtc = utcNow, Reps = card.Reps + 1 };
+            }
+            else
+            {
+                next = Graduate(card, s, d, utcNow);
+            }
+        }
+        else
+        {
+            // review 状态：按距上次复习天数区分同日与跨日公式。
+            var elapsedDays = card.LastReviewUtc is { } last ? Math.Max(0.0, (utcNow - last).TotalDays) : 0.0;
+            var d = NextDifficulty(card.Difficulty, rating);
+            var s = elapsedDays < 1.0
+                ? SameDayStability(Math.Max(0.01, card.Stability), rating)
+                : rating == 1
+                    ? NextForgetStability(d, Math.Max(0.01, card.Stability), Retrievability(card, utcNow))
+                    : NextRecallStability(d, Math.Max(0.01, card.Stability), Retrievability(card, utcNow), rating);
+
+            if (rating == 1)
+            {
+                next = card with
+                {
+                    State = "relearning",
+                    Step = 0,
+                    Stability = s,
+                    Difficulty = d,
+                    DueUtc = utcNow.AddMinutes(RelearningStepsMinutes[0]),
+                    LastReviewUtc = utcNow,
+                    Reps = card.Reps + 1,
+                    Lapses = card.Lapses + 1
+                };
+            }
+            else
+            {
+                var intervalDays = NextIntervalDays(s);
+                next = card with
+                {
+                    State = "review",
+                    Step = 0,
+                    Stability = s,
+                    Difficulty = d,
+                    DueUtc = utcNow.AddDays(intervalDays),
+                    LastReviewUtc = utcNow,
+                    Reps = card.Reps + 1
+                };
+            }
+        }
+
+        var log = new ReviewLogEntryPayload
+        {
+            EntryId = entryId,
+            CardId = card.CardId,
+            Rating = rating,
+            ReviewedAtUtc = utcNow,
+            Before = before,
+            After = next
+        };
+
+        return (next, log);
+    }
+
+    /// <summary>单步撤销：返回恢复到评分前的卡片快照及撤销日志条目。</summary>
+    public static (FsrsCardStatePayload Restored, ReviewLogEntryPayload UndoLog) Undo(
+        ReviewLogEntryPayload lastEntry,
+        DateTimeOffset utcNow,
+        string undoEntryId)
+    {
+        ArgumentNullException.ThrowIfNull(lastEntry);
+        var undoLog = new ReviewLogEntryPayload
+        {
+            EntryId = undoEntryId,
+            CardId = lastEntry.CardId,
+            Rating = lastEntry.Rating,
+            ReviewedAtUtc = utcNow,
+            Before = lastEntry.After,
+            After = lastEntry.Before,
+            IsUndo = true
+        };
+        return (lastEntry.Before, undoLog);
+    }
+
+    /// <summary>构建当日复习队列：到期复习卡与分钟级学习步优先，新卡受每日上限控制。</summary>
+    public IReadOnlyList<FsrsCardStatePayload> BuildDailyQueue(
+        ReviewsSnapshotPayload snapshot,
+        DateTimeOffset utcNow,
+        string localDate,
+        int dailyNewLimit = 20)
+    {
+        var alreadyNew = string.Equals(snapshot.LastNewCardLocalDate, localDate, StringComparison.Ordinal)
+            ? snapshot.NewCardsStudiedToday
+            : 0;
+        var remainingNew = Math.Max(0, dailyNewLimit - alreadyNew);
+
+        var dueLearning = snapshot.Cards.Values
+            .Where(c => c.State is "learning" or "relearning" && c.DueUtc <= utcNow.AddMinutes(20))
+            .OrderBy(c => c.DueUtc)
+            .ToList();
+
+        var dueReview = snapshot.Cards.Values
+            .Where(c => c.State == "review" && c.DueUtc <= utcNow)
+            .OrderBy(c => Retrievability(c, utcNow))
+            .ThenBy(c => c.DueUtc)
+            .ToList();
+
+        var newCards = snapshot.Cards.Values
+            .Where(c => c.State == "new")
+            .OrderBy(c => c.CardId, StringComparer.Ordinal)
+            .Take(remainingNew)
+            .ToList();
+
+        var result = new List<FsrsCardStatePayload>(dueLearning.Count + dueReview.Count + newCards.Count);
+        result.AddRange(dueLearning);
+        result.AddRange(dueReview);
+        result.AddRange(newCards);
+        return result;
+    }
+
+    public int NextIntervalDays(double stability)
+    {
+        var raw = stability / _factor * (Math.Pow(_desiredRetention, 1.0 / _decay) - 1.0);
+        return Math.Max(1, (int)Math.Round(raw));
+    }
+
+    private FsrsCardStatePayload Graduate(FsrsCardStatePayload card, double s, double d, DateTimeOffset utcNow)
+    {
+        var intervalDays = NextIntervalDays(s);
+        return card with
+        {
+            State = "review",
+            Step = 0,
+            Stability = s,
+            Difficulty = d,
+            DueUtc = utcNow.AddDays(intervalDays),
+            LastReviewUtc = utcNow,
+            Reps = card.Reps + 1
+        };
+    }
+
+    private double InitStability(int rating) => Math.Max(0.1, _w[rating - 1]);
+
+    private double InitDifficulty(int rating) =>
+        Math.Clamp(_w[4] - Math.Exp(_w[5] * (rating - 1)) + 1.0, 1.0, 10.0);
+
+    private double NextDifficulty(double d, int rating)
+    {
+        var delta = -_w[6] * (rating - 3);
+        var damped = d + delta * ((10.0 - d) / 9.0);
+        var meanReverted = _w[7] * InitDifficulty(4) + (1.0 - _w[7]) * damped;
+        return Math.Clamp(meanReverted, 1.0, 10.0);
+    }
+
+    private double SameDayStability(double s, int rating)
+    {
+        var mult = Math.Exp(_w[17] * (rating - 3 + _w[18])) * Math.Pow(s, -_w[19]);
+        if (rating >= 3)
+        {
+            mult = Math.Max(1.0, mult);
+        }
+
+        return Math.Max(0.01, s * mult);
+    }
+
+    private double NextRecallStability(double d, double s, double r, int rating)
+    {
+        var hardPenalty = rating == 2 ? _w[15] : 1.0;
+        var easyBonus = rating == 4 ? _w[16] : 1.0;
+        var growth = Math.Exp(_w[8])
+            * (11.0 - d)
+            * Math.Pow(s, -_w[9])
+            * (Math.Exp(_w[10] * (1.0 - r)) - 1.0)
+            * hardPenalty
+            * easyBonus;
+        return Math.Max(0.01, s * (1.0 + growth));
+    }
+
+    private double NextForgetStability(double d, double s, double r)
+    {
+        var post = _w[11]
+            * Math.Pow(d, -_w[12])
+            * (Math.Pow(s + 1.0, _w[13]) - 1.0)
+            * Math.Exp(_w[14] * (1.0 - r));
+        return Math.Clamp(post, 0.01, s);
+    }
+}
