@@ -216,7 +216,7 @@ flowchart LR
 | 中文衬线字体 | 随包分发思源宋体（SIL OFL），或使用系统字体 | 先用系统字体，M0 之后按效果决定 |
 | 沿用 novelist 代码的方式 | 直接复制进仓库，或抽成两个项目共用的库 | 先复制，两边都稳定后再抽库 |
 | 默认的文本模型供应商 | DeepSeek 或其他 | DeepSeek，与 novelist 一致。只是预设，不绑定 |
-| 界面语言 | 仅简体中文，或从一开始就双语 | 简体中文优先，文案全部经本地化层 |
+| 界面语言 | 仅简体中文，或默认支持多语言 | 默认支持中日韩英四语言（`zh-Hans` / `ja` / `ko` / `en` + 跟随系统），文案经 `AwAUI.Localization`（见 [i18n-cjk-en-report.md](../verification/i18n-cjk-en-report.md)） |
 | 产品名与后缀 | LearnFast 与 `.lfpack` | 按目录名暂定 |
 | 组件库 | AwAUI 加 AwA.Arc，或只用 AwAUI 加 Shadcn 并自研渲染 | AwAUI 加 AwA.Arc。Markdown、公式和图表都在 Arc 里 |
 | 做熟阶段 Harness 的配置 | 精简配置，或全部使用默认配置 | 精简配置，完整能力留给增量改课 |
