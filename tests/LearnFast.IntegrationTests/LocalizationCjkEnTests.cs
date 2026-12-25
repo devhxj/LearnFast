@@ -80,34 +80,26 @@ public sealed class LocalizationCjkEnTests
     [InlineData("en", MainPage.TabSettings, "pine_ink")]
     public void HeadlessRendersMainPageInAllFourCjkEnLocales(string locale, string tab, string themeMode)
     {
-        var prev = AppStrings.CurrentCulture;
-        try
-        {
-            var platform = new HeadlessPlatform();
-            var options = new WindowOptions { Title = "LearnFast i18n", Size = new Size(1024, 680) };
-            var window = platform.CreateWindow(options);
-            using var backend = new SoftwareRenderBackend();
-            var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        var platform = new HeadlessPlatform();
+        var options = new WindowOptions { Title = "LearnFast i18n", Size = new Size(1024, 680) };
+        var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
 
-            host.Mount(new MainPage
-            {
-                SoftwareMode = true,
-                InitialTab = tab,
-                InitialThemeMode = themeMode,
-                InitialLanguage = locale
-            });
-            host.RunFrame();
-
-            var snapshot = host.CaptureSnapshot(1.0f);
-            Assert.NotNull(snapshot);
-            Assert.Equal(1024, snapshot.Width);
-            Assert.Equal(680, snapshot.Height);
-            var px = snapshot.GetPixel(1000, 650);
-            Assert.True(themeMode == "pine_ink" ? px.R < 0.35f && px.G < 0.35f : px.R > 0.75f && px.G > 0.70f);
-        }
-        finally
+        host.Mount(new MainPage
         {
-            AppStrings.SetCulture(prev);
-        }
+            SoftwareMode = true,
+            InitialTab = tab,
+            InitialThemeMode = themeMode,
+            InitialLanguage = locale
+        });
+        host.RunFrame();
+
+        var snapshot = host.CaptureSnapshot(1.0f);
+        Assert.NotNull(snapshot);
+        Assert.Equal(1024, snapshot.Width);
+        Assert.Equal(680, snapshot.Height);
+        var px = snapshot.GetPixel(1000, 650);
+        Assert.True(themeMode == "pine_ink" ? px.R < 0.35f && px.G < 0.35f : px.R > 0.75f && px.G > 0.70f);
     }
 }

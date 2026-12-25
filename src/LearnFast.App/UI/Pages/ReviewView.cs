@@ -21,7 +21,7 @@ public sealed class ReviewView : Component
     {
         var p = Palette;
         var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
-        root.Children.Add(new Text($"闪卡复习（剩余 {State.RemainingCount} 张）") { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
+        root.Children.Add(new Text(AppStrings.Format("review.title", State.RemainingCount)) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
 
         var card = State.CurrentCard;
         if (card is null)
@@ -48,7 +48,7 @@ public sealed class ReviewView : Component
                 new Text(card.Front) { Style = $"font-size: 20px; font-weight: 600; color: {p.Ink};" },
                 State.ShowingBack
                     ? new Text(card.Back) { Style = $"font-size: 16px; color: {p.Indigo};" }
-                    : new Text("（点击下方翻转查看背面）") { Style = $"font-size: 13px; color: {p.MutedInk};" }
+                    : new Text(AppStrings.Get("review.flip_hint")) { Style = $"font-size: 13px; color: {p.MutedInk};" }
             }
         };
         root.Children.Add(flash);

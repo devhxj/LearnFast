@@ -14,6 +14,8 @@ public static class AppStrings
 {
     // AwAUI LocalizationManager 内部持有线程亲和的 State<T>（design/38），按线程创建实例避免跨窗口或并行无头测试越线程读取。
     private static readonly ThreadLocal<LocalizationManager> ThreadManager = new(CreateManager);
+    // AsyncLocal 作用域覆盖仅作用于当前渲染/异步上下文，避免并发无头测试或局部预览互相污染进程全局语言。
+    private static readonly AsyncLocal<string?> ScopedCultureOverride = new();
     private static string _activeCultureTag = ResolveSupportedCulture(LearnFastDomainConstants.UiLocales.System);
 
     /// <summary>
@@ -32,7 +34,23 @@ public static class AppStrings
         new(LearnFastDomainConstants.UiLocales.En, "English")
     ];
 
-    public static string CurrentCulture => Volatile.Read(ref _activeCultureTag);
+    public static string CurrentCulture => ScopedCultureOverride.Value ?? Volatile.Read(ref _activeCultureTag);
+
+    /// <summary>在当前异步/渲染作用域内临时覆盖语言，释放后自动还原，不污染全局状态。</summary>
+    public static IDisposable PushScopedCulture(string? requestedTag)
+    {
+        var previous = ScopedCultureOverride.Value;
+        ScopedCultureOverride.Value = string.IsNullOrWhiteSpace(requestedTag)
+            || string.Equals(requestedTag, LearnFastDomainConstants.UiLocales.System, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : ResolveSupportedCulture(requestedTag);
+        return new ScopedCultureRestorer(previous);
+    }
+
+    private sealed class ScopedCultureRestorer(string? previous) : IDisposable
+    {
+        public void Dispose() => ScopedCultureOverride.Value = previous;
+    }
 
     /// <summary>
     /// 将请求或系统区域标签归一化至受支持的中日韩英四语言之一（无法匹配时回退至英文）。
@@ -80,7 +98,7 @@ public static class AppStrings
     public static string Get(string key)
     {
         var manager = ThreadManager.Value!;
-        var target = Volatile.Read(ref _activeCultureTag);
+        var target = CurrentCulture;
         if (!string.Equals(manager.Culture.Name, target, StringComparison.OrdinalIgnoreCase))
         {
             manager.SetCulture(target);
@@ -88,6 +106,9 @@ public static class AppStrings
 
         return manager.T(key);
     }
+
+    public static string Format(string key, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, Get(key), args);
 
     /// <summary>按指定语言读取文案（供多语言无头渲染与并发测试使用，不修改全局语言状态）。</summary>
     public static string GetForCulture(string key, string cultureTag)

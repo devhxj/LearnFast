@@ -41,7 +41,7 @@ public sealed class IngestReviewView : Component
 
         foreach (var src in ReviewState.Sources)
         {
-            col.Children.Add(new Text($"{src.Title}（{src.Pages.Count} 页）") { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
+            col.Children.Add(new Text(AppStrings.Format("ingest.source_pages", src.Title, src.Pages.Count)) { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
             foreach (var page in src.Pages)
             {
                 var isSelected = ReviewState.SelectedSourceId == src.SourceId && ReviewState.SelectedPageNumber == page.PageNumber;
@@ -54,11 +54,11 @@ public sealed class IngestReviewView : Component
                 };
                 var badgeText = page.Status switch
                 {
-                    LearnFastDomainConstants.SourcePageStatuses.Confirmed => "已确认",
-                    LearnFastDomainConstants.SourcePageStatuses.Excluded => "已排除",
-                    LearnFastDomainConstants.SourcePageStatuses.Failed => "失败",
-                    LearnFastDomainConstants.SourcePageStatuses.PendingOcr => "待OCR",
-                    _ => "待检查"
+                    LearnFastDomainConstants.SourcePageStatuses.Confirmed => AppStrings.Get("ingest.status_confirmed"),
+                    LearnFastDomainConstants.SourcePageStatuses.Excluded => AppStrings.Get("ingest.status_excluded"),
+                    LearnFastDomainConstants.SourcePageStatuses.Failed => AppStrings.Get("ingest.status_failed"),
+                    LearnFastDomainConstants.SourcePageStatuses.PendingOcr => AppStrings.Get("ingest.status_pending_ocr"),
+                    _ => AppStrings.Get("ingest.status_pending_check")
                 };
 
                 var row = new Div
@@ -72,7 +72,7 @@ public sealed class IngestReviewView : Component
                     },
                     Children =
                     {
-                        new Text($"第 {page.PageNumber} 页") { Style = $"font-size: 12px; color: {p.Ink};" },
+                        new Text(AppStrings.Format("ingest.page_item", page.PageNumber)) { Style = $"font-size: 12px; color: {p.Ink};" },
                         new Text(badgeText) { Style = $"font-size: 11px; color: {badgeColor};" }
                     }
                 };
@@ -93,7 +93,7 @@ public sealed class IngestReviewView : Component
 
         if (page is null || ReviewState.SelectedSource is null)
         {
-            card.Children.Add(new Text("请选择左侧一页资料进行检查。") { Style = $"font-size: 14px; color: {p.MutedInk};" });
+            card.Children.Add(new Text(AppStrings.Get("ingest.select_page_hint")) { Style = $"font-size: 14px; color: {p.MutedInk};" });
             return card;
         }
 
@@ -129,7 +129,7 @@ public sealed class IngestReviewView : Component
             canvas.Children.Add(new Div
             {
                 Style = $"position: absolute; left: {f.Box[0] * 100:F1}%; top: {f.Box[1] * 100:F1}%; width: {Math.Max(8.0, f.Box[2] * 100):F1}%; height: {Math.Max(8.0, f.Box[3] * 100):F1}%; border: 1px dashed {p.Indigo};",
-                Children = { new Text(string.IsNullOrWhiteSpace(f.Latex) ? "公式（待补 LaTeX）" : f.Latex) { Style = $"font-size: 10px; color: {p.Indigo};" } }
+                Children = { new Text(string.IsNullOrWhiteSpace(f.Latex) ? AppStrings.Get("ingest.formula_pending") : f.Latex) { Style = $"font-size: 10px; color: {p.Indigo};" } }
             });
         }
 
@@ -139,14 +139,14 @@ public sealed class IngestReviewView : Component
             canvas.Children.Add(new Div
             {
                 Style = $"position: absolute; left: {fig.Box[0] * 100:F1}%; top: {fig.Box[1] * 100:F1}%; width: {Math.Max(8.0, fig.Box[2] * 100):F1}%; height: {Math.Max(8.0, fig.Box[3] * 100):F1}%; border: 1px dashed {p.Ochre};",
-                Children = { new Text(string.IsNullOrWhiteSpace(fig.Caption) ? "图示（待填图注）" : fig.Caption) { Style = $"font-size: 10px; color: {p.Ochre};" } }
+                Children = { new Text(string.IsNullOrWhiteSpace(fig.Caption) ? AppStrings.Get("ingest.figure_pending") : fig.Caption) { Style = $"font-size: 10px; color: {p.Ochre};" } }
             });
         }
 
         card.Children.Add(canvas);
 
         var lowCount = page.Lines.Count(IngestReviewState.IsLowConfidenceLine);
-        card.Children.Add(new Text($"本页识别行：{page.Lines.Count} · 低置信度（朱砂标出）：{lowCount} · 公式区：{page.FormulaRegions.Count} · 图示区：{page.FigureRegions.Count}")
+        card.Children.Add(new Text(AppStrings.Format("ingest.page_metrics", page.Lines.Count, lowCount, page.FormulaRegions.Count, page.FigureRegions.Count))
         {
             Style = $"font-size: 12px; color: {p.MutedInk};"
         });
@@ -172,7 +172,7 @@ public sealed class IngestReviewView : Component
         };
 
         var hint = canProceed
-            ? $"已确认 {ReviewState.ConfirmedPageCount} 页，可进入大纲规划。"
+            ? AppStrings.Format("ingest.confirmed_summary", ReviewState.ConfirmedPageCount)
             : AppStrings.Get("ingest.blocked_hint");
 
         bar.Children.Add(new Text(hint) { Style = $"font-size: 13px; color: {(canProceed ? p.Moss : p.Cinnabar)};" });

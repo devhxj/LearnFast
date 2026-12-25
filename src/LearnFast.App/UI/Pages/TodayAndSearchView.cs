@@ -22,7 +22,7 @@ public sealed class TodayPlanView : Component
         var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
 
         var header = new Div { Style = "display: flex; flex-direction: row; justify-content: space-between; align-items: center;" };
-        header.Children.Add(new Text($"今日学习计划（{Plan.PlannedMinutes} / {Plan.BudgetMinutes} 分钟）")
+        header.Children.Add(new Text(AppStrings.Format("today.plan_heading", Plan.PlannedMinutes, Plan.BudgetMinutes))
         {
             Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};"
         });
@@ -64,7 +64,7 @@ public sealed class TodayPlanView : Component
                 Children =
                 {
                     new Text(item.Title) { Style = $"font-size: 14px; color: {p.Ink};" },
-                    new Text($"{item.EstimatedMinutes} 分钟") { Style = $"font-size: 12px; color: {p.Indigo};" }
+                    new Text(AppStrings.Format("today.minutes_short", item.EstimatedMinutes)) { Style = $"font-size: 12px; color: {p.Indigo};" }
                 }
             });
         }
@@ -89,7 +89,7 @@ public sealed class GlobalSearchView : Component
         root.Children.Add(new Input
         {
             Value = QueryText,
-            Placeholder = "输入关键词搜索课程与资料（Enter 搜索，F9 口述）…",
+            Placeholder = AppStrings.Get("search.placeholder"),
             Style = $"padding: 10px 12px; border-radius: 8px; background-color: {p.Card}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 14px;",
             OnInput = ev => QueryText = ev.Value ?? string.Empty,
             OnSubmit = ev => OnSearchSubmit?.Invoke(ev.Value ?? QueryText)
@@ -108,7 +108,7 @@ public sealed class GlobalSearchView : Component
                 Style = $"padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 4px;",
                 Children =
                 {
-                    new Text($"{h.HeadingPath}（来源 {h.SourceId}）") { Style = $"font-size: 12px; color: {p.Indigo};" },
+                    new Text(AppStrings.Format("study.source_label", h.SourceId, h.Locator.Page ?? h.Locator.Slide ?? 1) + $" · {h.HeadingPath}") { Style = $"font-size: 12px; color: {p.Indigo};" },
                     new Text(h.Text) { Style = $"font-size: 13px; color: {p.Ink};" }
                 }
             });

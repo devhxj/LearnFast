@@ -20,7 +20,7 @@ public sealed class ExamView : Component
     {
         var p = Palette;
         var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
-        root.Children.Add(new Text("模拟考") { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
+        root.Children.Add(new Text(AppStrings.Get("exam.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" });
 
         if (Session is null)
         {
@@ -44,13 +44,13 @@ public sealed class ExamView : Component
                 Style = $"padding: 20px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Moss}; display: flex; flex-direction: column; gap: 10px;",
                 Children =
                 {
-                    new Text($"考试报告：{rep.TotalScore:F1} / {rep.MaxScore:F1}") { Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};" }
+                    new Text(AppStrings.Format("exam.report_title", $"{rep.TotalScore:F1}", $"{rep.MaxScore:F1}")) { Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};" }
                 }
             };
 
             foreach (var (topicId, ratio) in rep.TopicScoreRatios)
             {
-                reportCard.Children.Add(new Text($"主题 {topicId} 得分率：{ratio * 100:F0}%") { Style = $"font-size: 13px; color: {(ratio >= 0.8 ? p.Moss : p.Cinnabar)};" });
+                reportCard.Children.Add(new Text(AppStrings.Format("exam.topic_ratio", topicId, $"{ratio * 100:F0}")) { Style = $"font-size: 13px; color: {(ratio >= 0.8 ? p.Moss : p.Cinnabar)};" });
             }
 
             var actions = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
@@ -68,7 +68,7 @@ public sealed class ExamView : Component
             Style = $"padding: 20px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;",
             Children =
             {
-                new Text($"进行中 · 剩余 {mins:D2}:{secs:D2} · 共 {Session.Instance.QuestionIds.Count} 题 · 已标记 {Session.Instance.FlaggedQuestionIds.Count} 题")
+                new Text(AppStrings.Format("exam.in_progress_status", $"{mins:D2}", $"{secs:D2}", Session.Instance.QuestionIds.Count, Session.Instance.FlaggedQuestionIds.Count))
                 {
                     Style = $"font-size: 15px; font-weight: 600; color: {p.Indigo};"
                 },

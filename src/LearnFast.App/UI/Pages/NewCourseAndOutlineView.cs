@@ -28,7 +28,7 @@ public sealed class NewCourseAndOutlineView : Component
         var p = Palette;
         var est = OutlineEstimateCalculator.Estimate(Outline, ScaleTier, InputPricePerMillion, OutputPricePerMillion);
         var costText = est.PriceKnown
-            ? $"约 {est.EstimatedCost:F4}（{est.EstimatedTokens:N0} Token）"
+            ? AppStrings.Format("outline.cost_estimate", $"{est.EstimatedCost:F4}", est.EstimatedTokens.ToString("N0"))
             : AppStrings.Get("outline.cost_unknown");
 
         var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
@@ -54,7 +54,7 @@ public sealed class NewCourseAndOutlineView : Component
         scaleRow.Children.Add(Pill(p, AppStrings.Get("new_course.scale_deep"), ScaleTier == "deep", () => OnSelectScale?.Invoke("deep")));
         configCard.Children.Add(scaleRow);
 
-        configCard.Children.Add(new Text($"预计规模：{est.EstimatedExercises} 题 · {est.EstimatedCards} 张闪卡 · 约 {est.EstimatedMinutes} 分钟 · 费用：{costText}")
+        configCard.Children.Add(new Text(AppStrings.Format("outline.scale_estimate", est.EstimatedExercises, est.EstimatedCards, est.EstimatedMinutes, costText))
         {
             Style = $"font-size: 13px; color: {p.MutedInk};"
         });
@@ -71,7 +71,7 @@ public sealed class NewCourseAndOutlineView : Component
         {
             Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;"
         };
-        outlineCard.Children.Add(new Text($"课程大纲：《{Outline.CourseTitle}》（{Outline.Topics.Count} 个主题）")
+        outlineCard.Children.Add(new Text(AppStrings.Format("outline.course_title", Outline.CourseTitle, Outline.Topics.Count))
         {
             Style = $"font-size: 15px; font-weight: 600; color: {p.Ink};"
         });
@@ -82,7 +82,7 @@ public sealed class NewCourseAndOutlineView : Component
             {
                 Style = $"padding: 10px 12px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center;"
             };
-            row.Children.Add(new Text($"{topic.Title}（权重 {topic.Weight} · 约 {topic.EstimatedMinutes} 分钟）")
+            row.Children.Add(new Text(AppStrings.Format("outline.topic_row", topic.Title, topic.Weight, topic.EstimatedMinutes))
             {
                 Style = $"font-size: 13px; color: {p.Ink};"
             });

@@ -31,7 +31,7 @@ public sealed class StudyView : Component
         {
             Style = $"display: flex; flex-direction: row; justify-content: space-between; align-items: center; padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border};"
         };
-        top.Children.Add(new Text($"{State.Lesson.Title}（第 {State.CurrentStepIndex + 1} / {Math.Max(1, State.Lesson.Steps.Count)} 步）")
+        top.Children.Add(new Text(AppStrings.Format("study.step_progress", State.Lesson.Title, State.CurrentStepIndex + 1, Math.Max(1, State.Lesson.Steps.Count)))
         {
             Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};"
         });
@@ -68,9 +68,9 @@ public sealed class StudyView : Component
                 Children =
                 {
                     new Text(AppStrings.Get("study.citations_title")) { Style = $"font-size: 13px; font-weight: 600; color: {p.Indigo};" },
-                    new Text($"来源：{cit.SourceId}（第 {cit.Locator.Page ?? cit.Locator.Slide ?? 1} 页）") { Style = $"font-size: 12px; color: {p.MutedInk};" },
-                    new Text(cit.Quote ?? "（无摘录）") { Style = $"font-size: 13px; color: {p.Ink};" },
-                    Btn(p, "收起", p.MutedInk, () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); })
+                    new Text(AppStrings.Format("study.source_label", cit.SourceId, cit.Locator.Page ?? cit.Locator.Slide ?? 1)) { Style = $"font-size: 12px; color: {p.MutedInk};" },
+                    new Text(cit.Quote ?? AppStrings.Get("study.no_quote")) { Style = $"font-size: 13px; color: {p.Ink};" },
+                    Btn(p, AppStrings.Get("common.collapse"), p.MutedInk, () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); })
                 }
             });
         }
@@ -138,22 +138,22 @@ public sealed class StudyView : Component
                 card.Children.Add(new Text(b.Latex ?? string.Empty) { Style = $"font-size: 15px; font-weight: 600; color: {p.Indigo};" });
                 if (!string.IsNullOrWhiteSpace(b.SpokenText))
                 {
-                    card.Children.Add(new Text($"朗读槽位：{b.SpokenText}") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+                    card.Children.Add(new Text(AppStrings.Format("study.spoken_slot", b.SpokenText)) { Style = $"font-size: 11px; color: {p.MutedInk};" });
                 }
 
                 break;
             case LearnFastDomainConstants.BlockTypes.Diagram:
                 var svg = BuiltinWatercolorObjects.RenderUnitCircleSvg(p.ModeId);
-                card.Children.Add(new Text(b.Title ?? "内置水彩示意图") { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
-                card.Children.Add(new Text($"已按封闭原语生成（{svg.Length} 字节，随 {p.ModeId} 自动换色）") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+                card.Children.Add(new Text(b.Title ?? AppStrings.Get("study.default_diagram_title")) { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
+                card.Children.Add(new Text(AppStrings.Format("study.diagram_summary", svg.Length, p.ModeId)) { Style = $"font-size: 11px; color: {p.MutedInk};" });
                 break;
             case LearnFastDomainConstants.BlockTypes.FunctionPlot:
                 var plotSvg = BuiltinWatercolorObjects.RenderFunctionPlotSvg("sin(x)", -Math.PI, Math.PI, p.ModeId);
-                card.Children.Add(new Text(b.Title ?? "函数图像") { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
-                card.Children.Add(new Text($"已本地采样生成折线图（{plotSvg.Length} 字节）") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+                card.Children.Add(new Text(b.Title ?? AppStrings.Get("study.default_plot_title")) { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" });
+                card.Children.Add(new Text(AppStrings.Format("study.plot_summary", plotSvg.Length)) { Style = $"font-size: 11px; color: {p.MutedInk};" });
                 break;
             case LearnFastDomainConstants.BlockTypes.Ask:
-                card.Children.Add(new Text(b.Prompt ?? "先猜一猜") { Style = $"font-size: 14px; font-weight: 600; color: {p.Indigo};" });
+                card.Children.Add(new Text(b.Prompt ?? AppStrings.Get("study.default_ask_title")) { Style = $"font-size: 14px; font-weight: 600; color: {p.Indigo};" });
                 var optRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px; flex-wrap: wrap;" };
                 foreach (var opt in b.Options ?? [])
                 {
@@ -165,20 +165,20 @@ public sealed class StudyView : Component
             case LearnFastDomainConstants.BlockTypes.Film:
                 var frame = State.EvaluateFilmFrame(b);
                 var scene = b.Scenes is { Count: > 0 } ? b.Scenes[Math.Clamp(frame.SceneIndex, 0, b.Scenes.Count - 1)] : null;
-                card.Children.Add(new Text($"{b.Title}（8 FPS 整帧播放器 · 第 {frame.SceneIndex + 1} 幕 · 帧 {frame.GlobalFrame}）")
+                card.Children.Add(new Text(AppStrings.Format("study.film_header", b.Title ?? string.Empty, frame.SceneIndex + 1, frame.GlobalFrame))
                 {
                     Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};"
                 });
-                card.Children.Add(new Text($"{scene?.Title}：{scene?.Caption}") { Style = $"font-size: 13px; color: {p.MutedInk};" });
+                card.Children.Add(new Text($"{scene?.Title}: {scene?.Caption}") { Style = $"font-size: 13px; color: {p.MutedInk};" });
                 var filmCtrl = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
                 filmCtrl.Children.Add(Btn(p, State.FilmStepPageMode ? AppStrings.Get("study.film_play") : AppStrings.Get("study.film_pages"), p.Indigo, () => { State.FilmStepPageMode = !State.FilmStepPageMode; OnStateChanged?.Invoke(); }));
-                filmCtrl.Children.Add(Btn(p, "前进 8 帧", p.Ochre, () => { State.FilmGlobalFrame += WatercolorFilmClock.Fps; OnStateChanged?.Invoke(); }));
-                filmCtrl.Children.Add(Btn(p, "回到开头", p.MutedInk, () => { State.FilmGlobalFrame = 0; OnStateChanged?.Invoke(); }));
+                filmCtrl.Children.Add(Btn(p, AppStrings.Get("study.film_next_frames"), p.Ochre, () => { State.FilmGlobalFrame += WatercolorFilmClock.Fps; OnStateChanged?.Invoke(); }));
+                filmCtrl.Children.Add(Btn(p, AppStrings.Get("study.film_reset"), p.MutedInk, () => { State.FilmGlobalFrame = 0; OnStateChanged?.Invoke(); }));
                 card.Children.Add(filmCtrl);
                 break;
             default:
                 // 未知未来块温和占位，不阻塞前后内容块。
-                card.Children.Add(new Text($"暂不支持的内容块类型：{b.Type}") { Style = $"font-size: 12px; color: {p.MutedInk};" });
+                card.Children.Add(new Text(AppStrings.Format("study.unknown_block", b.Type)) { Style = $"font-size: 12px; color: {p.MutedInk};" });
                 break;
         }
 

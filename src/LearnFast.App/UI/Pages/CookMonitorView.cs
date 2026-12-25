@@ -60,8 +60,8 @@ public sealed class CookMonitorView : Component
     private Node BuildControlsBar(ThemePalette p)
     {
         var costText = PanelState.HasUnknownPriceUsage || PanelState.KnownCostSpent is null
-            ? "费用：未知"
-            : $"费用：{PanelState.KnownCostSpent:F4}";
+            ? AppStrings.Get("cook.cost_unknown")
+            : AppStrings.Format("cook.cost_label", $"{PanelState.KnownCostSpent:F4}");
 
         var bar = new Div
         {
@@ -72,12 +72,12 @@ public sealed class CookMonitorView : Component
         left.Children.Add(Btn(p, AppStrings.Get("cook.pause"), p.Ochre, () => OnPause?.Invoke()));
         left.Children.Add(Btn(p, AppStrings.Get("cook.resume"), p.Moss, () => OnResume?.Invoke()));
         left.Children.Add(Btn(p, AppStrings.Get("cook.cancel"), p.Cinnabar, () => OnCancel?.Invoke()));
-        left.Children.Add(new Text($"并发：{PanelState.MaxWriteConcurrency}") { Style = $"font-size: 12px; color: {p.Ink}; margin-left: 6px;" });
+        left.Children.Add(new Text(AppStrings.Format("cook.concurrency_label", PanelState.MaxWriteConcurrency)) { Style = $"font-size: 12px; color: {p.Ink}; margin-left: 6px;" });
         left.Children.Add(Btn(p, "-", p.MutedInk, () => OnChangeConcurrency?.Invoke(Math.Max(1, PanelState.MaxWriteConcurrency - 1))));
         left.Children.Add(Btn(p, "+", p.MutedInk, () => OnChangeConcurrency?.Invoke(Math.Min(8, PanelState.MaxWriteConcurrency + 1))));
 
         bar.Children.Add(left);
-        bar.Children.Add(new Text($"已就绪：{PanelState.ReadyTopicCount}/{PanelState.Lanes.Count} · Token：{PanelState.TotalInputTokens + PanelState.TotalOutputTokens:N0} · {costText}")
+        bar.Children.Add(new Text(AppStrings.Format("cook.ready_summary", PanelState.ReadyTopicCount, PanelState.Lanes.Count, (PanelState.TotalInputTokens + PanelState.TotalOutputTokens).ToString("N0"), costText))
         {
             Style = $"font-size: 12px; color: {p.MutedInk};"
         });
@@ -114,7 +114,7 @@ public sealed class CookMonitorView : Component
 
             if (!string.IsNullOrWhiteSpace(lane.LastToolCall))
             {
-                card.Children.Add(new Text($"最近工具：{lane.LastToolCall}") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+                card.Children.Add(new Text(AppStrings.Format("cook.last_tool", lane.LastToolCall)) { Style = $"font-size: 11px; color: {p.MutedInk};" });
             }
 
             wrap.Children.Add(card);
@@ -136,7 +136,7 @@ public sealed class CookMonitorView : Component
         {
             var row = new Div { Style = "display: flex; flex-direction: row; justify-content: space-between; align-items: center;" };
             row.Children.Add(new Text($"{item.ItemId} · {item.Reason}") { Style = $"font-size: 12px; color: {p.Cinnabar};" });
-            row.Children.Add(Btn(p, "标记已处理", p.Indigo, () => OnResolvePending?.Invoke(item.ItemId)));
+            row.Children.Add(Btn(p, AppStrings.Get("cook.mark_resolved"), p.Indigo, () => OnResolvePending?.Invoke(item.ItemId)));
             box.Children.Add(row);
         }
 

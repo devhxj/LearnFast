@@ -116,7 +116,7 @@ public sealed class TutorView : Component
                 Style = $"padding: 12px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Indigo}; display: flex; flex-direction: column; gap: 6px;",
                 Children =
                 {
-                    new Text("导师（流式输出中…）") { Style = $"font-size: 11px; font-weight: 600; color: {p.Indigo};" },
+                    new Text(AppStrings.Get("tutor.streaming_label")) { Style = $"font-size: 11px; font-weight: 600; color: {p.Indigo};" },
                     new Text(string.IsNullOrEmpty(State.StreamingReplyText) ? "…" : State.StreamingReplyText) { Style = $"font-size: 14px; color: {p.Ink};" }
                 }
             });
@@ -152,7 +152,7 @@ public sealed class TutorView : Component
                 composerInput,
                 Btn(p, AppStrings.Get("tutor.send_sample"), p.Indigo, () =>
                 {
-                    var prompt = string.IsNullOrWhiteSpace(State.DraftInput) ? "请结合资料解释这个概念" : State.DraftInput;
+                    var prompt = string.IsNullOrWhiteSpace(State.DraftInput) ? AppStrings.Get("tutor.default_prompt") : State.DraftInput;
                     State.DraftInput = string.Empty;
                     OnSendPrompt?.Invoke(prompt);
                 })
@@ -169,7 +169,7 @@ public sealed class TutorView : Component
         {
             Style = $"padding: 12px 16px; border-radius: 10px; background-color: {(isUser ? p.Paper : p.Card)}; border: 1px solid {(msg.HasUntrustedExternalInput ? p.Cinnabar : p.Border)}; display: flex; flex-direction: column; gap: 6px;"
         };
-        card.Children.Add(new Text(isUser ? "学习者" : "导师") { Style = $"font-size: 11px; font-weight: 600; color: {(isUser ? p.MutedInk : p.Indigo)};" });
+        card.Children.Add(new Text(isUser ? AppStrings.Get("tutor.role_user") : AppStrings.Get("tutor.role_assistant")) { Style = $"font-size: 11px; font-weight: 600; color: {(isUser ? p.MutedInk : p.Indigo)};" });
         card.Children.Add(new Text(msg.Text) { Style = $"font-size: 14px; color: {p.Ink};" });
 
         if (msg.Citations.Count > 0)
@@ -178,8 +178,8 @@ public sealed class TutorView : Component
             foreach (var c in msg.Citations)
             {
                 var label = c.IsTopicSeed
-                    ? $"[{c.CitationId}] 大纲推演"
-                    : $"[{c.CitationId}] {c.SourceId}:p{c.Locator.Page ?? c.Locator.Slide ?? 1}";
+                    ? AppStrings.Format("tutor.topic_seed_badge", c.CitationId)
+                    : AppStrings.Format("tutor.source_badge", c.CitationId, c.SourceId, c.Locator.Page ?? c.Locator.Slide ?? 1);
                 citeRow.Children.Add(new Div
                 {
                     Style = $"padding: 2px 6px; border-radius: 4px; background-color: {p.Paper}; border: 1px solid {p.Border};",
@@ -203,7 +203,7 @@ public sealed class TutorView : Component
         card.Children.Add(new Text(a.Summary) { Style = $"font-size: 13px; color: {p.Ink};" });
         if (a.ReasonCodes.Count > 0)
         {
-            card.Children.Add(new Text($"原因代码：{string.Join("、", a.ReasonCodes)}") { Style = $"font-size: 11px; color: {p.MutedInk};" });
+            card.Children.Add(new Text(AppStrings.Format("tutor.reason_codes_label", string.Join(", ", a.ReasonCodes))) { Style = $"font-size: 11px; color: {p.MutedInk};" });
         }
 
         var row = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
@@ -239,7 +239,7 @@ public sealed class TutorView : Component
         var sideInput = new Input
         {
             Value = State.SideQuestionExcerpt ?? string.Empty,
-            Placeholder = "可粘贴或修改要旁问的摘录…",
+            Placeholder = AppStrings.Get("tutor.side_placeholder"),
             Style = $"padding: 8px 10px; border-radius: 6px; background-color: {p.Paper}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 13px;",
             OnInput = ev => State.SideQuestionExcerpt = ev.Value
         };
@@ -250,7 +250,7 @@ public sealed class TutorView : Component
             col.Children.Add(new Div
             {
                 Style = $"padding: 12px 14px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border};",
-                Children = { new Text($"选中摘录：{State.SideQuestionExcerpt}") { Style = $"font-size: 13px; color: {p.MutedInk};" } }
+                Children = { new Text(AppStrings.Format("tutor.side_excerpt_label", State.SideQuestionExcerpt)) { Style = $"font-size: 13px; color: {p.MutedInk};" } }
             });
         }
 
@@ -260,7 +260,7 @@ public sealed class TutorView : Component
         }
 
         var actions = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
-        actions.Children.Add(Btn(p, AppStrings.Get("tutor.side_ask"), p.Indigo, () => OnAskSideQuestion?.Invoke("这段话的核心意思是什么？")));
+        actions.Children.Add(Btn(p, AppStrings.Get("tutor.side_ask"), p.Indigo, () => OnAskSideQuestion?.Invoke(AppStrings.Get("tutor.side_default_question"))));
         actions.Children.Add(Btn(p, AppStrings.Get("tutor.side_save"), p.Moss, () => OnPromoteSideQuestion?.Invoke()));
         actions.Children.Add(Btn(p, AppStrings.Get("tutor.side_discard"), p.MutedInk, () =>
         {
@@ -283,7 +283,7 @@ public sealed class TutorView : Component
             {
                 new Text(preview is null
                     ? AppStrings.Get("tutor.memory_empty")
-                    : $"已入选 {preview.IncludedEntries.Count} / {preview.Items.Count} 条（字符 {preview.TotalEstimatedChars} / {preview.MaxChars}）")
+                    : AppStrings.Format("tutor.memory_count", preview.IncludedEntries.Count, preview.Items.Count, preview.TotalEstimatedChars, preview.MaxChars))
                 {
                     Style = $"font-size: 13px; color: {p.Ink};"
                 },
@@ -295,19 +295,19 @@ public sealed class TutorView : Component
         {
             foreach (var item in preview.Items)
             {
-                var statusLabel = item.Included ? "入选" : "未入选";
+                var statusLabel = item.Included ? AppStrings.Get("tutor.memory_included") : AppStrings.Get("tutor.memory_excluded");
                 var border = item.Included ? p.Moss : p.Border;
                 col.Children.Add(new Div
                 {
                     Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {border}; display: flex; flex-direction: column; gap: 4px;",
                     Children =
                     {
-                        new Text($"[{item.Layer}] · {statusLabel} · {(item.Sensitive ? "敏感" : "常规")}")
+                        new Text($"[{item.Layer}] · {statusLabel} · {(item.Sensitive ? AppStrings.Get("tutor.memory_sensitive") : AppStrings.Get("tutor.memory_normal"))}")
                         {
                             Style = $"font-size: 11px; font-weight: 600; color: {(item.Included ? p.Moss : p.MutedInk)};"
                         },
                         new Text(item.Content) { Style = $"font-size: 13px; color: {p.Ink};" },
-                        new Text($"原因代码：{string.Join("、", item.ReasonCodes)}") { Style = $"font-size: 11px; color: {p.MutedInk};" }
+                        new Text(AppStrings.Format("tutor.reason_codes_label", string.Join(", ", item.ReasonCodes))) { Style = $"font-size: 11px; color: {p.MutedInk};" }
                     }
                 });
             }

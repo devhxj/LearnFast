@@ -133,6 +133,23 @@ public static class LearnFastDomainConstants
         public const string Audio = "audio";
         public const string Subtitle = "subtitle";
         public const string TopicSeed = "topic_seed";
+        public const string LmsFile = "lms_file";
+    }
+
+    /// <summary>三期 M3.1 支持的只读学习平台。</summary>
+    public static class LmsPlatforms
+    {
+        public const string Moodle = "moodle";
+        public const string Canvas = "canvas";
+    }
+
+    /// <summary>三期 M3.1 纯逻辑危险动作分类结论。</summary>
+    public static class LmsActionVerdicts
+    {
+        public const string AllowRead = "allow_read";
+        public const string BlockMutating = "block_mutating";
+        public const string BlockAntiBotOrAuth = "block_anti_bot_or_auth";
+        public const string BlockUnsafeUrl = "block_unsafe_url";
     }
 
     /// <summary>资料读取与确认状态。</summary>

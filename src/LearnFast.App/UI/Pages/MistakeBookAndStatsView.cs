@@ -47,7 +47,7 @@ public sealed class MistakeBookView : Component
                         Style = "display: flex; flex-direction: column; gap: 4px; flex: 1;",
                         Children =
                         {
-                            new Text($"[{item.TopicId}] 阶段 {item.StageIndex + 1}/5（{item.IntervalDays} 天间隔）· 累计错 {item.WrongCount} 次")
+                            new Text(AppStrings.Format("mistakes.entry_meta", item.TopicId, item.StageIndex + 1, item.IntervalDays, item.WrongCount))
                             {
                                 Style = $"font-size: 11px; font-weight: 600; color: {badgeColor};"
                             },
@@ -82,21 +82,21 @@ public sealed class LearningStatsView : Component
 
         // 指标总览行
         var metrics = new Div { Style = "display: flex; flex-direction: row; gap: 12px;" };
-        metrics.Children.Add(MetricCard(p, "总学习时长", $"{Stats.TotalStudySeconds / 60} 分钟"));
-        metrics.Children.Add(MetricCard(p, "连续学习", $"{Stats.CurrentStreakDays} 天"));
-        metrics.Children.Add(MetricCard(p, "正确率", $"{Stats.AccuracyRatio * 100:F0}%"));
-        metrics.Children.Add(MetricCard(p, "到期错题", $"{Stats.DueMistakes} / {Stats.TotalMistakes}"));
+        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.total_time"), AppStrings.Format("stats.minutes_fmt", Stats.TotalStudySeconds / 60)));
+        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.streak"), AppStrings.Format("stats.days_fmt", Stats.CurrentStreakDays)));
+        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.accuracy"), $"{Stats.AccuracyRatio * 100:F0}%"));
+        metrics.Children.Add(MetricCard(p, AppStrings.Get("stats.due_mistakes"), $"{Stats.DueMistakes} / {Stats.TotalMistakes}"));
         root.Children.Add(metrics);
 
         // 分主题掌握度
         var topicsCard = new Div
         {
             Style = $"padding: 14px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;",
-            Children = { new Text("分主题掌握度") { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" } }
+            Children = { new Text(AppStrings.Get("stats.topic_mastery_heading")) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" } }
         };
         foreach (var t in Stats.TopicStats)
         {
-            topicsCard.Children.Add(new Text($"{t.Title}：{t.MeanMastery * 100:F0}%（{t.Level}）")
+            topicsCard.Children.Add(new Text(AppStrings.Format("stats.topic_mastery_row", t.Title, $"{t.MeanMastery * 100:F0}", t.Level))
             {
                 Style = $"font-size: 12px; color: {p.MutedInk};"
             });
@@ -108,7 +108,7 @@ public sealed class LearningStatsView : Component
         var heatCard = new Div
         {
             Style = $"padding: 14px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;",
-            Children = { new Text($"近 {Stats.HeatmapDays.Count} 天学习热力图") { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" } }
+            Children = { new Text(AppStrings.Format("stats.heatmap_heading", Stats.HeatmapDays.Count)) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" } }
         };
         var grid = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 4px;" };
         foreach (var d in Stats.HeatmapDays)

@@ -10,6 +10,7 @@ using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Editing;
 using LearnFast.Contracts.Learning;
+using LearnFast.Contracts.Phase3;
 using LearnFast.Core.Abstractions;
 using LearnFast.Infrastructure.Speech;
 
@@ -38,6 +39,7 @@ public sealed class MainPage : Component
     public const string TabMistakes = "mistakes";
     public const string TabStats = "stats";
     public const string TabShare = "share";
+    public const string TabPhase3 = "phase3";
 
     private readonly State<string> _activeTab = new(TabToday);
     private readonly State<string> _themeMode = new("warm_paper");
@@ -74,6 +76,8 @@ public sealed class MainPage : Component
     public IReadOnlyList<MistakeBookViewItemPayload>? MistakeItems { get; init; }
     public LearningStatsPayload? StatsSnapshot { get; init; }
     public EnhancersConfigPayload? EnhancersConfig { get; init; }
+    public IReadOnlyList<CalendarEventPayload>? CalendarEvents { get; init; }
+    public FsrsFitResultPayload? FsrsFitResult { get; init; }
     public DailyPlanPayload? TodayPlan { get; init; }
     public IReadOnlyList<RetrievalHit>? SearchHits { get; init; }
     public Action<string>? OnOpenReadyTopic { get; init; }
@@ -163,10 +167,6 @@ public sealed class MainPage : Component
         _selectedProtocol.Value = Runtime?.LlmConfig.Protocol ?? "chat_completions";
         _motionLevel.Value = Runtime?.Theme.MotionLevel ?? "system";
         _language.Value = InitialLanguage ?? Runtime?.Theme.Language ?? LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System;
-        if (!string.IsNullOrWhiteSpace(InitialLanguage))
-        {
-            AppStrings.SetCulture(InitialLanguage);
-        }
     }
 
     protected override void OnMount()
@@ -178,6 +178,7 @@ public sealed class MainPage : Component
     protected override Node Build()
     {
         EnsureInitializedFromProps();
+        using var _ = !string.IsNullOrWhiteSpace(InitialLanguage) ? AppStrings.PushScopedCulture(_language.Value) : null;
         var palette = ThemePalette.Resolve(_themeMode.Value);
         var tab = _activeTab.Value;
         var spring = SpringSpec.FromVisual(0.28, 0.15);
@@ -208,6 +209,13 @@ public sealed class MainPage : Component
             {
                 Config = EnhancersConfig ?? _runtime?.EnhancersConfig ?? new EnhancersConfigPayload(),
                 Palette = palette,
+                StatusMessage = _statusBanner.Value
+            },
+            TabPhase3 => new Phase3WorkspaceView
+            {
+                Palette = palette,
+                CalendarEvents = CalendarEvents ?? [],
+                FitResult = FsrsFitResult,
                 StatusMessage = _statusBanner.Value
             },
             TabCourses => BuildCoursesView(palette),
@@ -324,6 +332,7 @@ public sealed class MainPage : Component
         row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.mistakes"), p.Cinnabar, () => _activeTab.Value = TabMistakes));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.stats"), p.Indigo, () => _activeTab.Value = TabStats));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.share"), p.MutedInk, () => _activeTab.Value = TabShare));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.phase3"), p.Indigo, () => _activeTab.Value = TabPhase3));
         wrap.Children.Add(row);
         return wrap;
     }
@@ -338,7 +347,7 @@ public sealed class MainPage : Component
             Palette = p,
             OnStateChanged = () => _workflowVersion.Value++,
             OnProceedToOutline = () => _activeTab.Value = TabOutline,
-            OnReOcrPage = (srcId, pageNo) => _statusBanner.Value = $"已提交 {srcId} 第 {pageNo} 页重识别请求。"
+            OnReOcrPage = (srcId, pageNo) => _statusBanner.Value = AppStrings.Format("main.reocr_queued", srcId, pageNo)
         };
     }
 
@@ -380,11 +389,11 @@ public sealed class MainPage : Component
             {
                 if (state.CanOpenTopicForEarlyStudy(topicId))
                 {
-                    _statusBanner.Value = $"已打开就绪主题 {topicId} 进行先学。";
+                    _statusBanner.Value = AppStrings.Format("main.opened_ready_topic", topicId);
                     OnOpenReadyTopic?.Invoke(topicId);
                 }
             },
-            OnPause = () => { state.IsPaused = true; state.PauseReason = "用户手动暂停"; _workflowVersion.Value++; },
+            OnPause = () => { state.IsPaused = true; state.PauseReason = AppStrings.Get("cook.pause"); _workflowVersion.Value++; },
             OnResume = () => { state.IsPaused = false; state.PauseReason = null; _workflowVersion.Value++; },
             OnCancel = () => { state.IsRunning = false; state.IsPaused = true; _workflowVersion.Value++; },
             OnChangeConcurrency = c => { state.MaxWriteConcurrency = c; _workflowVersion.Value++; },
@@ -479,7 +488,7 @@ public sealed class MainPage : Component
         {
             return new TodayPlanView { Plan = TodayPlan, Palette = p, OnOpenSampleCourse = TriggerCopySample };
         }
-        var modeText = SoftwareMode ? "软件渲染 (--software)" : "默认渲染 (GPU 优先)";
+        var modeText = SoftwareMode ? AppStrings.Get("main.render_software") : AppStrings.Get("main.render_gpu");
         var sampleText = _sampleCourseReady.Value ? AppStrings.Get("courses.sample_ready") : AppStrings.Get("today.empty_desc");
 
         var card = BuildEmptyCard(
@@ -495,7 +504,7 @@ public sealed class MainPage : Component
             Children =
             {
                 new Text(AppStrings.Get("app.tagline")) { Style = $"font-size: 14px; color: {p.Ink};" },
-                new Text($"渲染：{modeText} · 弹簧刚度：{spring.Stiffness:F1} · 主题：{p.ModeId}") { Style = $"font-size: 12px; color: {p.MutedInk};" }
+                new Text(AppStrings.Format("main.runtime_info", modeText, $"{spring.Stiffness:F1}", p.ModeId)) { Style = $"font-size: 12px; color: {p.MutedInk};" }
             }
         };
 
@@ -530,11 +539,11 @@ public sealed class MainPage : Component
         };
         var stepDetail = step switch
         {
-            1 => $"配置目录与数据目录分离，当前数据目录：{_runtime?.DataDirectory ?? "默认应用数据目录"}",
-            2 => "默认预设 DeepSeek，也可添加五种协议任意供应商；无模型同样可离线打开示例课。",
-            3 => "选择中英自动/固定语言并探测麦克风。若无麦克风，可稍后在设置页补齐，界面将持续提示。",
-            4 => "点击下方按钮复制原创示例课程《三角函数与单位圆》（覆盖全部 8 类内容块与 6 种题型）。",
-            _ => "准备就绪！随时可进入今日计划或新建第一门课。"
+            1 => AppStrings.Format("main.onboarding_detail_1", _runtime?.DataDirectory ?? AppStrings.Get("common.default_location")),
+            2 => AppStrings.Get("main.onboarding_detail_2"),
+            3 => AppStrings.Get("main.onboarding_detail_3"),
+            4 => AppStrings.Get("main.onboarding_detail_4"),
+            _ => AppStrings.Get("main.onboarding_detail_5")
         };
 
         var panel = new Div
@@ -543,7 +552,7 @@ public sealed class MainPage : Component
             Children =
             {
                 new Text(AppStrings.Get("onboarding.title")) { Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};" },
-                new Text($"{stepTitle}（第 {step} / 5 步）") { Style = $"font-size: 16px; font-weight: 600; color: {p.Indigo};" },
+                new Text(AppStrings.Format("main.onboarding_step_progress", stepTitle, step)) { Style = $"font-size: 16px; font-weight: 600; color: {p.Indigo};" },
                 new Text(stepDetail) { Style = $"font-size: 14px; color: {p.MutedInk};" }
             }
         };
@@ -598,14 +607,14 @@ public sealed class MainPage : Component
         sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.llm"),
             new Text($"{AppStrings.Get("settings.preview_url")}：{urlPreview}") { Style = $"font-size: 12px; color: {p.MutedInk};" },
             protoRow,
-            BuildActionButton(p, AppStrings.Get("settings.probe_tools"), p.Indigo, () => _statusBanner.Value = "工具探测需填写真实供应商密钥；离线演示已自动启用 FakeChatClient。")));
+            BuildActionButton(p, AppStrings.Get("settings.probe_tools"), p.Indigo, () => _statusBanner.Value = AppStrings.Get("main.probe_tools_offline"))));
 
         // 2. 检索与重排 / OCR / 口述
         sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.retrieval"),
-            new Text("嵌入与重排默认关闭，纯词法 FTS5 / 倒排表基线立即可用。") { Style = $"font-size: 13px; color: {p.MutedInk};" }));
+            new Text(AppStrings.Get("main.retrieval_baseline_note")) { Style = $"font-size: 13px; color: {p.MutedInk};" }));
 
         sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.ocr"),
-            new Text("内嵌 ChineseV6Small 纯 C# 模型（AVX2 加速，无 GPU 要求）。") { Style = $"font-size: 13px; color: {p.MutedInk};" }));
+            new Text(AppStrings.Get("main.ocr_baseline_note")) { Style = $"font-size: 13px; color: {p.MutedInk};" }));
 
         var speechProbeMsg = _runtime?.Dictation.StatusMessage ?? AppStrings.Get("mic.hold_hint");
         sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.speech"),
@@ -640,7 +649,7 @@ public sealed class MainPage : Component
             langRow));
 
         sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.data"),
-            new Text($"数据目录：{_runtime?.DataDirectory ?? "默认位置"}") { Style = $"font-size: 12px; color: {p.MutedInk};" },
+            new Text(AppStrings.Format("main.data_dir_label", _runtime?.DataDirectory ?? AppStrings.Get("common.default_location"))) { Style = $"font-size: 12px; color: {p.MutedInk};" },
             BuildActionButton(p, AppStrings.Get("settings.restore_sample"), p.Moss, TriggerCopySample)));
 
         return sections;
@@ -727,7 +736,7 @@ public sealed class MainPage : Component
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = "尚未初始化运行时，无法探测麦克风。";
+            _statusBanner.Value = AppStrings.Get("main.runtime_not_ready");
             return;
         }
 
@@ -751,7 +760,7 @@ public sealed class MainPage : Component
         if (_runtime is null)
         {
             _sampleCourseReady.Value = true;
-            _statusBanner.Value = "演示模式：内置示例课《三角函数与单位圆》已就绪。";
+            _statusBanner.Value = AppStrings.Get("main.sample_demo_ready");
             return;
         }
 
@@ -759,11 +768,11 @@ public sealed class MainPage : Component
         {
             var manifest = _runtime.EnsureOrRestoreSampleCourseAsync().GetAwaiter().GetResult();
             _sampleCourseReady.Value = true;
-            _statusBanner.Value = $"示例课程《{manifest.Title}》已写入数据目录。";
+            _statusBanner.Value = AppStrings.Format("main.sample_saved", manifest.Title);
         }
         catch (Exception ex)
         {
-            _statusBanner.Value = $"恢复示例课失败：{ex.Message}";
+            _statusBanner.Value = AppStrings.Format("main.sample_restore_failed", ex.Message);
         }
     }
 }

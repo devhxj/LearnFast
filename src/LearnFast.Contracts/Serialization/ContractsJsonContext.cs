@@ -6,6 +6,7 @@ using LearnFast.Contracts.Editing;
 using LearnFast.Contracts.Events;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Learning;
+using LearnFast.Contracts.Phase3;
 using LearnFast.Contracts.Tutor;
 
 namespace LearnFast.Contracts.Serialization;
@@ -106,6 +107,12 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(EnhancersConfigPayload))]
 [JsonSerializable(typeof(LfpackEntryPayload))]
 [JsonSerializable(typeof(LfpackManifestPayload))]
+[JsonSerializable(typeof(LmsActionClassificationPayload))]
+[JsonSerializable(typeof(LmsCourseFileItemPayload))]
+[JsonSerializable(typeof(LmsSyncResultPayload))]
+[JsonSerializable(typeof(CalendarEventPayload))]
+[JsonSerializable(typeof(FsrsFitResultPayload))]
+[JsonSerializable(typeof(ExportResultPayload))]
 public sealed partial class ContractsJsonContext : JsonSerializerContext
 {
 }

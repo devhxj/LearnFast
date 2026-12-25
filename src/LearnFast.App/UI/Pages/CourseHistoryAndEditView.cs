@@ -33,15 +33,15 @@ public sealed class CourseHistoryAndEditView : Component
 
         // 发起改课指令（真实多行 TextArea）
         var opRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
-        opRow.Children.Add(Pill(p, "新增练习", RequestedOperation == LearnFastDomainConstants.CourseEditOperations.AddExercise, () =>
+        opRow.Children.Add(Pill(p, AppStrings.Get("edit.op_add_exercise"), RequestedOperation == LearnFastDomainConstants.CourseEditOperations.AddExercise, () =>
             RequestedOperation = LearnFastDomainConstants.CourseEditOperations.AddExercise));
-        opRow.Children.Add(Pill(p, "更新现有练习（覆盖需确认）", RequestedOperation == LearnFastDomainConstants.CourseEditOperations.UpdateExercise, () =>
+        opRow.Children.Add(Pill(p, AppStrings.Get("edit.op_update_exercise"), RequestedOperation == LearnFastDomainConstants.CourseEditOperations.UpdateExercise, () =>
             RequestedOperation = LearnFastDomainConstants.CourseEditOperations.UpdateExercise));
 
         var input = new TextArea
         {
             Value = InstructionDraft,
-            Placeholder = "描述增量改课需求，例如：再加一道更难的单位圆数值题…",
+            Placeholder = AppStrings.Get("edit.prompt_placeholder"),
             Style = $"min-height: 54px; padding: 8px 10px; border-radius: 6px; background-color: {p.Paper}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 13px;",
             OnInput = ev => InstructionDraft = ev.Value ?? string.Empty
         };
@@ -54,7 +54,7 @@ public sealed class CourseHistoryAndEditView : Component
                 opRow,
                 input,
                 Btn(p, AppStrings.Get("edit.create_plan"), p.Indigo, () => OnCreatePlan?.Invoke(
-                    string.IsNullOrWhiteSpace(InstructionDraft) ? "补充一道巩固练习" : InstructionDraft,
+                    string.IsNullOrWhiteSpace(InstructionDraft) ? AppStrings.Get("edit.default_instruction") : InstructionDraft,
                     RequestedOperation))
             }
         });
@@ -66,7 +66,7 @@ public sealed class CourseHistoryAndEditView : Component
                 Style = $"padding: 12px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Cinnabar}; display: flex; flex-direction: column; gap: 4px;",
                 Children =
                 {
-                    new Text($"撤销合并提示：有 {LastUndoConflicts.Count} 处冲突已保留您的后续修改。") { Style = $"font-size: 13px; font-weight: 600; color: {p.Cinnabar};" },
+                    new Text(AppStrings.Format("edit.conflict_banner", LastUndoConflicts.Count)) { Style = $"font-size: 13px; font-weight: 600; color: {p.Cinnabar};" },
                     new Text(string.Join("；", LastUndoConflicts.Select(c => $"{c.RelativePath}:{c.StartLine} {c.Reason}"))) { Style = $"font-size: 12px; color: {p.Ink};" }
                 }
             });
@@ -98,12 +98,12 @@ public sealed class CourseHistoryAndEditView : Component
             if (plan.Status is LearnFastDomainConstants.CourseEditPlanStatuses.AwaitingApproval or LearnFastDomainConstants.CourseEditPlanStatuses.Partial)
             {
                 var needsDouble = plan.HasUntrustedInput || plan.Items.Any(i => i.Operation is not (LearnFastDomainConstants.CourseEditOperations.AddExercise or LearnFastDomainConstants.CourseEditOperations.AddCard));
-                actions.Children.Add(Btn(p, needsDouble ? "二次确认并应用" : "确认应用", needsDouble ? p.Cinnabar : p.Moss, () => OnApplyPlan?.Invoke(plan.PlanId, needsDouble)));
-                actions.Children.Add(Btn(p, "放弃计划", p.MutedInk, () => OnAbandonPlan?.Invoke(plan.PlanId)));
+                actions.Children.Add(Btn(p, needsDouble ? AppStrings.Get("edit.btn_apply_double") : AppStrings.Get("edit.btn_apply"), needsDouble ? p.Cinnabar : p.Moss, () => OnApplyPlan?.Invoke(plan.PlanId, needsDouble)));
+                actions.Children.Add(Btn(p, AppStrings.Get("edit.btn_abandon"), p.MutedInk, () => OnAbandonPlan?.Invoke(plan.PlanId)));
             }
             else if (plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Completed)
             {
-                actions.Children.Add(Btn(p, "三方合并撤销", p.Ochre, () => OnUndoPlan?.Invoke(plan.PlanId)));
+                actions.Children.Add(Btn(p, AppStrings.Get("edit.btn_undo"), p.Ochre, () => OnUndoPlan?.Invoke(plan.PlanId)));
             }
 
             card.Children.Add(actions);
@@ -119,7 +119,7 @@ public sealed class CourseHistoryAndEditView : Component
 
         if (Commits.Count == 0)
         {
-            historyCard.Children.Add(new Text("暂无课程包 Git 提交记录。") { Style = $"font-size: 12px; color: {p.MutedInk};" });
+            historyCard.Children.Add(new Text(AppStrings.Get("edit.no_commits")) { Style = $"font-size: 12px; color: {p.MutedInk};" });
         }
         else
         {
@@ -136,7 +136,7 @@ public sealed class CourseHistoryAndEditView : Component
 
         if (SelectedDiff is not null)
         {
-            historyCard.Children.Add(new Text($"差异预览：{SelectedDiff.Message}") { Style = $"font-size: 12px; font-weight: 600; color: {p.Indigo};" });
+            historyCard.Children.Add(new Text(AppStrings.Format("edit.diff_preview", SelectedDiff.Message)) { Style = $"font-size: 12px; font-weight: 600; color: {p.Indigo};" });
             foreach (var line in SelectedDiff.DiffLines.Take(20))
             {
                 historyCard.Children.Add(new Text(line) { Style = $"font-size: 11px; color: {p.MutedInk};" });

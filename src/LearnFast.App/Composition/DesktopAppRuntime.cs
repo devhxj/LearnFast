@@ -14,6 +14,7 @@ using LearnFast.Infrastructure.Enhancers;
 using LearnFast.Infrastructure.Git;
 using LearnFast.Infrastructure.Grading;
 using LearnFast.Infrastructure.Llm;
+using LearnFast.Infrastructure.Lms;
 using LearnFast.Infrastructure.Packaging;
 using LearnFast.Infrastructure.Persistence;
 using LearnFast.Infrastructure.Retrieval;
@@ -115,6 +116,7 @@ public sealed class DesktopAppRuntime : IDisposable
         Enhancers = new EnhancerClients(() => EnhancersConfig);
         Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
         OpenEndedGrader = new OpenEndedGradingService(CreateTutorChatClient);
+        LmsSync = new LmsReadOnlySyncService(CourseRepository);
     }
 
     public string ConfigDirectory { get; }
@@ -140,6 +142,7 @@ public sealed class DesktopAppRuntime : IDisposable
     public EnhancerClients Enhancers { get; }
     public LfpackArchiveService Lfpack { get; }
     public OpenEndedGradingService OpenEndedGrader { get; }
+    public LmsReadOnlySyncService LmsSync { get; }
 
     public AppSettingsPayload Settings { get; private set; }
     public UiThemePayload Theme { get; private set; }

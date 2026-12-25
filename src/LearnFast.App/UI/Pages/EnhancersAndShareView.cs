@@ -33,40 +33,40 @@ public sealed class EnhancersAndShareView : Component
             Style = $"padding: 14px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;",
             Children =
             {
-                new Text("增强模型（逐项开启，缺省全部关闭，需显式隐私同意）") { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" },
-                BuildCardRow(p, "vision", "视觉理解（公式/手写/图示转写）", Config.Vision),
-                BuildCardRow(p, "image_gen", "图像生成（水彩位图与封面）", Config.ImageGeneration),
-                BuildCardRow(p, "online_asr", "在线语音识别（长音频转写）", Config.OnlineAsr),
-                BuildCardRow(p, "tts", "朗读与语音合成（本地 / 在线）", Config.Tts)
+                new Text(AppStrings.Get("share.enhancers_heading")) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" },
+                BuildCardRow(p, "vision", AppStrings.Get("share.vision_title"), Config.Vision),
+                BuildCardRow(p, "image_gen", AppStrings.Get("share.image_gen_title"), Config.ImageGeneration),
+                BuildCardRow(p, "online_asr", AppStrings.Get("share.online_asr_title"), Config.OnlineAsr),
+                BuildCardRow(p, "tts", AppStrings.Get("share.tts_title"), Config.Tts)
             }
         };
         root.Children.Add(enhancersCard);
 
         // 2. 本地朗读与录音离线转写
         var mediaRow = new Div { Style = "display: flex; flex-direction: row; gap: 10px;" };
-        mediaRow.Children.Add(Btn(p, "试听朗读", p.Indigo, () => OnPreviewTts?.Invoke()));
-        mediaRow.Children.Add(Btn(p, "录音离线转写为资料页", p.Moss, () => OnTranscribeAudio?.Invoke()));
+        mediaRow.Children.Add(Btn(p, AppStrings.Get("share.preview_tts"), p.Indigo, () => OnPreviewTts?.Invoke()));
+        mediaRow.Children.Add(Btn(p, AppStrings.Get("share.transcribe_audio"), p.Moss, () => OnTranscribeAudio?.Invoke()));
         root.Children.Add(new Div
         {
             Style = $"padding: 14px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;",
             Children =
             {
-                new Text("本地朗读与音视频转写（tts-cache/ 不进导出包）") { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" },
+                new Text(AppStrings.Get("share.media_heading")) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" },
                 mediaRow
             }
         });
 
         // 3. .lfpack 课程包分享与导入
         var shareRow = new Div { Style = "display: flex; flex-direction: row; gap: 10px; align-items: center;" };
-        shareRow.Children.Add(Btn(p, IncludeProgressOnExport ? "含学习进度：开" : "含学习进度：关", p.MutedInk, () => IncludeProgressOnExport = !IncludeProgressOnExport));
-        shareRow.Children.Add(Btn(p, "导出 .lfpack（不含密钥与 .git）", p.Indigo, () => OnExportLfpack?.Invoke(IncludeProgressOnExport)));
-        shareRow.Children.Add(Btn(p, "导入外部 .lfpack（自动标 external）", p.Ochre, () => OnImportLfpack?.Invoke()));
+        shareRow.Children.Add(Btn(p, IncludeProgressOnExport ? AppStrings.Get("share.include_progress_on") : AppStrings.Get("share.include_progress_off"), p.MutedInk, () => IncludeProgressOnExport = !IncludeProgressOnExport));
+        shareRow.Children.Add(Btn(p, AppStrings.Get("share.export_lfpack"), p.Indigo, () => OnExportLfpack?.Invoke(IncludeProgressOnExport)));
+        shareRow.Children.Add(Btn(p, AppStrings.Get("share.import_lfpack"), p.Ochre, () => OnImportLfpack?.Invoke()));
         root.Children.Add(new Div
         {
             Style = $"padding: 14px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;",
             Children =
             {
-                new Text("课程包分享（.lfpack 封闭清单与安全校验）") { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" },
+                new Text(AppStrings.Get("share.lfpack_heading")) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" },
                 shareRow
             }
         });
@@ -94,8 +94,8 @@ public sealed class EnhancersAndShareView : Component
                 Style = "display: flex; flex-direction: row; gap: 6px;",
                 Children =
                 {
-                    Btn(p, card.Enabled ? "已开启" : "已关闭", card.Enabled ? p.Moss : p.MutedInk, () => OnToggleEnhancer?.Invoke(id)),
-                    Btn(p, card.OnlineConsent ? "已同意在线" : "未同意在线", card.OnlineConsent ? p.Indigo : p.Cinnabar, () => OnToggleConsent?.Invoke(id))
+                    Btn(p, card.Enabled ? AppStrings.Get("share.enabled") : AppStrings.Get("share.disabled"), card.Enabled ? p.Moss : p.MutedInk, () => OnToggleEnhancer?.Invoke(id)),
+                    Btn(p, card.OnlineConsent ? AppStrings.Get("share.consent_yes") : AppStrings.Get("share.consent_no"), card.OnlineConsent ? p.Indigo : p.Cinnabar, () => OnToggleConsent?.Invoke(id))
                 }
             }
         }

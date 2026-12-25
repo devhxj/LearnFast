@@ -1,0 +1,323 @@
+using System.Text;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Learning;
+
+namespace LearnFast.Core.Export;
+
+/// <summary>
+/// 三期 M3.2 封闭结构导出与闪卡 CSV/Anki 导入导出器（纯 Core 逻辑，不执行或清洗任意 XML/脚本）。
+/// </summary>
+public static class CourseExporter
+{
+    public static string ExportCourseMarkdown(CourseManifestPayload manifest, IReadOnlyList<TopicFilePayload> topics)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(topics);
+
+        var topicMap = topics.ToDictionary(t => t.TopicId, StringComparer.Ordinal);
+        var sb = new StringBuilder();
+        sb.AppendLine($"# {manifest.Title}");
+        sb.AppendLine();
+        if (!string.IsNullOrWhiteSpace(manifest.ExamDate))
+        {
+            sb.AppendLine($"- Exam Date: `{manifest.ExamDate}`");
+        }
+
+        sb.AppendLine($"- Language: `{manifest.Language}`");
+        sb.AppendLine();
+
+        foreach (var summary in manifest.Topics)
+        {
+            sb.AppendLine($"## {summary.Title}");
+            sb.AppendLine();
+            if (!topicMap.TryGetValue(summary.Id, out var topic))
+            {
+                continue;
+            }
+
+            foreach (var lesson in topic.Lessons)
+            {
+                sb.AppendLine($"### {lesson.Title}");
+                sb.AppendLine();
+                foreach (var block in lesson.Steps.SelectMany(s => s))
+                {
+                    switch (block.Type)
+                    {
+                        case LearnFastDomainConstants.BlockTypes.Heading:
+                            sb.AppendLine($"#### {block.Text}");
+                            break;
+                        case LearnFastDomainConstants.BlockTypes.Text:
+                            sb.AppendLine(block.Markdown ?? block.Text ?? string.Empty);
+                            break;
+                        case LearnFastDomainConstants.BlockTypes.Formula:
+                            sb.AppendLine("$$");
+                            sb.AppendLine(block.Latex ?? string.Empty);
+                            sb.AppendLine("$$");
+                            break;
+                        case LearnFastDomainConstants.BlockTypes.Callout:
+                            sb.AppendLine($"> **{block.Title}**: {block.Markdown}");
+                            break;
+                    }
+
+                    sb.AppendLine();
+                }
+            }
+
+            if (topic.Exercises.Count > 0)
+            {
+                sb.AppendLine("### Exercises");
+                sb.AppendLine();
+                foreach (var ex in topic.Exercises)
+                {
+                    sb.AppendLine($"- **{ex.Id}** ({ex.Type}): {ex.Prompt}");
+                }
+
+                sb.AppendLine();
+            }
+        }
+
+        if (manifest.FormulaSheet.Count > 0)
+        {
+            sb.AppendLine("## Formula Sheet");
+            sb.AppendLine();
+            foreach (var f in manifest.FormulaSheet)
+            {
+                sb.AppendLine($"- **{f.Title}**: ${f.Latex}$");
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    public static string ExportPrintableExamMarkdown(
+        CourseManifestPayload manifest,
+        ExamInstancePayload exam,
+        IReadOnlyDictionary<string, ExercisePayload> exercisesById,
+        bool includeAnswerKey = true)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(exam);
+        ArgumentNullException.ThrowIfNull(exercisesById);
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"# {manifest.Title} — {exam.ExamId}");
+        sb.AppendLine();
+        sb.AppendLine($"Seed: `{exam.Seed}` | Questions: `{exam.QuestionIds.Count}`");
+        sb.AppendLine();
+
+        for (var i = 0; i < exam.QuestionIds.Count; i++)
+        {
+            var id = exam.QuestionIds[i];
+            if (!exercisesById.TryGetValue(id, out var ex))
+            {
+                continue;
+            }
+
+            sb.AppendLine($"## {i + 1}. {ex.Prompt}");
+            if (ex.Options is { Count: > 0 })
+            {
+                for (var o = 0; o < ex.Options.Count; o++)
+                {
+                    sb.AppendLine($"- {(char)('A' + o)}. {ex.Options[o]}");
+                }
+            }
+
+            sb.AppendLine();
+        }
+
+        if (includeAnswerKey)
+        {
+            sb.AppendLine("---");
+            sb.AppendLine("## Answer Key");
+            sb.AppendLine();
+            for (var i = 0; i < exam.QuestionIds.Count; i++)
+            {
+                if (exercisesById.TryGetValue(exam.QuestionIds[i], out var ex))
+                {
+                    sb.AppendLine($"{i + 1}. `{ex.Answer?.GetRawText() ?? "-"}` — {ex.Solution}");
+                }
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>导出 RFC 4180 闪卡 CSV，并中和 Excel 公式注入前缀（= / + / - / @）。</summary>
+    public static string ExportFlashcardsCsv(IReadOnlyList<CardPayload> cards)
+    {
+        ArgumentNullException.ThrowIfNull(cards);
+        var sb = new StringBuilder();
+        sb.Append("front,back,topic_id,refs\r\n");
+        foreach (var card in cards)
+        {
+            sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.Front)));
+            sb.Append(',');
+            sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.Back)));
+            sb.Append(',');
+            sb.Append(EscapeCsvField(card.TopicId));
+            sb.Append(',');
+            sb.Append(EscapeCsvField(string.Join(';', card.Refs)));
+            sb.Append("\r\n");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>导出 Anki 兼容 UTF-8 TSV（显式禁 HTML 执行）。</summary>
+    public static string ExportFlashcardsAnkiTsv(IReadOnlyList<CardPayload> cards)
+    {
+        ArgumentNullException.ThrowIfNull(cards);
+        var sb = new StringBuilder();
+        sb.Append("#separator:tab\n#html:false\n#tags column:3\n");
+        foreach (var card in cards)
+        {
+            var front = SanitizeTsvField(card.Front);
+            var back = SanitizeTsvField(card.Back);
+            var tag = SanitizeTsvField(card.TopicId);
+            sb.Append(front).Append('\t').Append(back).Append('\t').Append(tag).Append('\n');
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>解析导出的 RFC 4180 闪卡 CSV 为强类型卡片列表。</summary>
+    public static IReadOnlyList<CardPayload> ImportFlashcardsCsv(string csvText, string defaultTopicId = "t01")
+    {
+        if (string.IsNullOrWhiteSpace(csvText))
+        {
+            return [];
+        }
+
+        var rows = ParseCsvRows(csvText);
+        var cards = new List<CardPayload>();
+        var startRow = rows.Count > 0 && rows[0].Count >= 2 && string.Equals(rows[0][0], "front", StringComparison.OrdinalIgnoreCase)
+            ? 1
+            : 0;
+
+        for (var i = startRow; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.Count < 2 || string.IsNullOrWhiteSpace(row[0]))
+            {
+                continue;
+            }
+
+            var topicId = row.Count >= 3 && !string.IsNullOrWhiteSpace(row[2]) ? row[2].Trim() : defaultTopicId;
+            var refs = row.Count >= 4 && !string.IsNullOrWhiteSpace(row[3])
+                ? row[3].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                : [];
+            cards.Add(new CardPayload
+            {
+                Id = $"imp_k_{i:0000}",
+                Front = UnescapeSpreadsheetNeutralization(row[0]),
+                Back = UnescapeSpreadsheetNeutralization(row[1]),
+                TopicId = topicId,
+                Refs = refs
+            });
+        }
+
+        return cards;
+    }
+
+    private static string NeutralizeSpreadsheetFormula(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        return value[0] is '=' or '+' or '-' or '@' ? "'" + value : value;
+    }
+
+    private static string UnescapeSpreadsheetNeutralization(string value) =>
+        value.Length >= 2 && value[0] == '\'' && value[1] is '=' or '+' or '-' or '@'
+            ? value[1..]
+            : value;
+
+    private static string EscapeCsvField(string value)
+    {
+        var s = value ?? string.Empty;
+        if (s.ContainsAny([',', '"', '\r', '\n']))
+        {
+            return $"\"{s.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+        }
+
+        return s;
+    }
+
+    private static string SanitizeTsvField(string value) =>
+        (value ?? string.Empty)
+            .Replace('\t', ' ')
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\r', ' ')
+            .Replace('\n', ' ');
+
+    private static List<List<string>> ParseCsvRows(string text)
+    {
+        var rows = new List<List<string>>();
+        var row = new List<string>();
+        var field = new StringBuilder();
+        var inQuotes = false;
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (inQuotes)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '"')
+                    {
+                        field.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    field.Append(ch);
+                }
+            }
+            else if (ch == '"')
+            {
+                inQuotes = true;
+            }
+            else if (ch == ',')
+            {
+                row.Add(field.ToString());
+                field.Clear();
+            }
+            else if (ch == '\r' || ch == '\n')
+            {
+                if (ch == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                row.Add(field.ToString());
+                field.Clear();
+                if (row.Any(c => c.Length > 0))
+                {
+                    rows.Add(row);
+                }
+
+                row = [];
+            }
+            else
+            {
+                field.Append(ch);
+            }
+        }
+
+        if (field.Length > 0 || row.Count > 0)
+        {
+            row.Add(field.ToString());
+            if (row.Any(c => c.Length > 0))
+            {
+                rows.Add(row);
+            }
+        }
+
+        return rows;
+    }
+}
