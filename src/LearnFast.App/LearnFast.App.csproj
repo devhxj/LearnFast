@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>LearnFast.App</RootNamespace>
+    <AssemblyName>LearnFast</AssemblyName>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <IlcInstructionSet Condition="'$(Configuration)' == 'Release'">avx2</IlcInstructionSet>
+    <OptimizationPreference Condition="'$(Configuration)' == 'Release'">Size</OptimizationPreference>
+    <PublishAot Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' == 'win-x64'">true</PublishAot>
+    <StripSymbols Condition="'$(Configuration)' == 'Release'">true</StripSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LearnFast.Contracts\LearnFast.Contracts.csproj" />
+    <ProjectReference Include="..\LearnFast.Core\LearnFast.Core.csproj" />
+    <ProjectReference Include="..\LearnFast.Infrastructure\LearnFast.Infrastructure.csproj" />
+    <ProjectReference Include="..\LearnFast.Agent\LearnFast.Agent.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI.Desktop.App" />
+    <PackageReference Include="AwAUI.Headless" />
+    <PackageReference Include="AwAUI.Arc.Core" />
+    <PackageReference Include="AwAUI.Arc.StreamMark" />
+    <PackageReference Include="AwAUI.Arc.StreamMark.Mermaid" />
+  </ItemGroup>
+</Project>

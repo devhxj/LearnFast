@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>LearnFast.Contracts</RootNamespace>
+    <AssemblyName>LearnFast.Contracts</AssemblyName>
+  </PropertyGroup>
+</Project>

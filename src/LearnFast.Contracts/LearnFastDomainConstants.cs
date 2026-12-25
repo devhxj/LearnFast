@@ -1,0 +1,132 @@
+namespace LearnFast.Contracts;
+
+/// <summary>
+/// 跨层共用的领域常量，统一定义内容块、题型、状态、结束原因与来源枚举。
+/// </summary>
+/// <remarks>
+/// 所有持久化与跨阶段判定均应引用本类型中的稳定标识，避免根据界面显示文本或中文标签推断语义。
+/// </remarks>
+public static class LearnFastDomainConstants
+{
+    public const int CurrentCourseSchemaVersion = 1;
+    public const int CurrentConfigSchemaVersion = 1;
+
+    /// <summary>课程包来源标记，用于区分本地生成与外部导入。</summary>
+    public static class CourseOrigins
+    {
+        public const string Local = "local";
+        public const string External = "external";
+    }
+
+    /// <summary>主题生命周期状态。</summary>
+    public static class TopicStatuses
+    {
+        public const string Empty = "empty";
+        public const string Draft = "draft";
+        public const string Ready = "ready";
+        public const string NeedsReview = "needs_review";
+    }
+
+    /// <summary>资料读取与确认状态。</summary>
+    public static class SourcePageStatuses
+    {
+        public const string PendingCheck = "pending_check";
+        public const string Confirmed = "confirmed";
+        public const string Excluded = "excluded";
+        public const string PendingOcr = "pending_ocr";
+        public const string Failed = "failed";
+    }
+
+    /// <summary>本地判分五态结论。</summary>
+    public static class GradingOutcomes
+    {
+        public const string Correct = "correct";
+        public const string Incorrect = "incorrect";
+        public const string Partial = "partial";
+        public const string FormatError = "format_error";
+        public const string WrongForm = "wrong_form";
+    }
+
+    /// <summary>做熟运行或单角色任务的结束原因（前四项不属于异常）。</summary>
+    public static class RunEndReasons
+    {
+        public const string Completed = "completed";
+        public const string MaxIterations = "max_iterations";
+        public const string Timeout = "timeout";
+        public const string Cancelled = "cancelled";
+        public const string RateLimited = "rate_limited";
+        public const string Failed = "failed";
+    }
+
+    /// <summary>模型单价来源分类。</summary>
+    public static class PriceSources
+    {
+        public const string User = "user";
+        public const string ProviderCatalog = "provider_catalog";
+        public const string BuiltinTable = "builtin_table";
+        public const string Unknown = "unknown";
+    }
+
+    /// <summary>素材来源分层：默认内置与封闭绘图原语，库外回退 SVG，增强接入位图。</summary>
+    public static class AssetSourceKinds
+    {
+        public const string Builtin = "builtin";
+        public const string Primitives = "primitives";
+        public const string Svg = "svg";
+        public const string Image = "image";
+    }
+
+    /// <summary>进程内事件总线频道名称。</summary>
+    public static class EventChannels
+    {
+        public const string CookStarted = "cook:started";
+        public const string CookStage = "cook:stage";
+        public const string CookProgress = "cook:progress";
+        public const string CookApprovalRequired = "cook:approval_required";
+        public const string CookPaused = "cook:paused";
+        public const string CookResumed = "cook:resumed";
+        public const string CookCancelled = "cook:cancelled";
+        public const string CookFailed = "cook:failed";
+        public const string CookCompleted = "cook:completed";
+        public const string IngestProgress = "ingest:progress";
+        public const string IndexProgress = "index:progress";
+
+        public static string CookAgent(string runKey) => $"cook:agent:{runKey}";
+    }
+
+    /// <summary>一期内容块类型。</summary>
+    public static class BlockTypes
+    {
+        public const string Heading = "heading";
+        public const string Text = "text";
+        public const string Formula = "formula";
+        public const string Diagram = "diagram";
+        public const string FunctionPlot = "function_plot";
+        public const string Callout = "callout";
+        public const string Ask = "ask";
+        public const string Film = "film";
+    }
+
+    /// <summary>一期六种练习题型。</summary>
+    public static class ExerciseTypes
+    {
+        public const string SingleChoice = "single_choice";
+        public const string MultiChoice = "multi_choice";
+        public const string TrueFalse = "true_false";
+        public const string ShortAnswer = "short_answer";
+        public const string Numeric = "numeric";
+        public const string Expression = "expression";
+    }
+
+    /// <summary>水彩动画动作词。</summary>
+    public static class FilmActions
+    {
+        public const string Rise = "rise";
+        public const string Fall = "fall";
+        public const string Grow = "grow";
+        public const string Spin = "spin";
+        public const string Glow = "glow";
+        public const string Flow = "flow";
+        public const string Still = "still";
+    }
+}

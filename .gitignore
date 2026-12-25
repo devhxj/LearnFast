@@ -1,0 +1,47 @@
+# .NET build artifacts
+bin/
+obj/
+out/
+publish/
+artifacts/
+TestResults/
+*.binlog
+*.trx
+*.coverage
+*.cobertura.xml
+
+# IDE & editor
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+*.swp
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets, local data & runtime state
+*.enc
+*.key
+*.pem
+*.pfx
+.env
+.env.*
+Courses/
+tts-cache/
+models/
+runs/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+
+# Native publish scratch
+dist/
+*.nupkg
+*.snupkg

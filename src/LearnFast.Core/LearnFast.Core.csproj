@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>LearnFast.Core</RootNamespace>
+    <AssemblyName>LearnFast.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LearnFast.Contracts\LearnFast.Contracts.csproj" />
+  </ItemGroup>
+</Project>

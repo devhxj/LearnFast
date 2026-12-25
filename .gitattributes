@@ -1,0 +1,19 @@
+* text=auto eol=lf
+*.csproj text eol=lf
+*.props text eol=lf
+*.targets text eol=lf
+*.slnx text eol=lf
+*.cs text eol=lf
+*.awaui text eol=lf
+*.css text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.png binary
+*.webp binary
+*.jpg binary
+*.pdf binary
+*.onnx binary
+*.dll binary
+*.exe binary
+*.so binary
+*.dylib binary

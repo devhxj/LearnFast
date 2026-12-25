@@ -1,0 +1,27 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- UI 与渲染（精确锁定 0.3.20 / 0.3.9 事实基线） -->
+    <PackageVersion Include="AwAUI" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Desktop.App" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Headless" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Arc.Core" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark" Version="0.3.9" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark.Mermaid" Version="0.3.9" />
+
+    <!-- MAF 代理与工作流（1.29.0） -->
+    <PackageVersion Include="Microsoft.Agents.AI" Version="1.29.0" />
+    <PackageVersion Include="Microsoft.Agents.AI.Harness" Version="1.29.0" />
+    <PackageVersion Include="Microsoft.Agents.AI.Workflows" Version="1.29.0" />
+    <PackageVersion Include="Microsoft.Extensions.AI" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
+
+    <!-- 测试（xUnit v3 + Microsoft.Testing.Platform v2） -->
+    <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
+    <PackageVersion Include="Microsoft.Testing.Platform" Version="2.5.3" />
+  </ItemGroup>
+</Project>

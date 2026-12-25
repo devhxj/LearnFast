@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LearnFast.Contracts/LearnFast.Contracts.csproj" />
+    <Project Path="src/LearnFast.Core/LearnFast.Core.csproj" />
+    <Project Path="src/LearnFast.Infrastructure/LearnFast.Infrastructure.csproj" />
+    <Project Path="src/LearnFast.Agent/LearnFast.Agent.csproj" />
+    <Project Path="src/LearnFast.App/LearnFast.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LearnFast.Tests/LearnFast.Tests.csproj" />
+    <Project Path="tests/LearnFast.IntegrationTests/LearnFast.IntegrationTests.csproj" />
+  </Folder>
+</Solution>
