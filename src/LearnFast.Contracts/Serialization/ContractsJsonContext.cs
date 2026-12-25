@@ -54,6 +54,8 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(UiThemePayload))]
 [JsonSerializable(typeof(EmbeddingConfigPayload))]
 [JsonSerializable(typeof(RerankConfigPayload))]
+[JsonSerializable(typeof(AsrConfigPayload))]
+[JsonSerializable(typeof(OnboardingStatePayload))]
 [JsonSerializable(typeof(LibraryIndexPayload))]
 [JsonSerializable(typeof(CourseLibraryEntryPayload))]
 [JsonSerializable(typeof(CookStageEventPayload))]
