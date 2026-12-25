@@ -12,6 +12,16 @@ public static class LearnFastDomainConstants
     public const int CurrentConfigSchemaVersion = 1;
     public const int CurrentMemorySchemaVersion = 1;
 
+    /// <summary>界面支持的默认区域语言标识（BCP-47，中日韩英与跟随系统）。</summary>
+    public static class UiLocales
+    {
+        public const string System = "system";
+        public const string ZhHans = "zh-Hans";
+        public const string Ja = "ja";
+        public const string Ko = "ko";
+        public const string En = "en";
+    }
+
     /// <summary>课程包来源标记，用于区分本地生成与外部导入。</summary>
     public static class CourseOrigins
     {

@@ -46,6 +46,7 @@ public sealed class MainPage : Component
     private readonly State<bool> _sampleCourseReady = new(false);
     private readonly State<string> _selectedProtocol = new("chat_completions");
     private readonly State<string> _motionLevel = new("system");
+    private readonly State<string> _language = new("system");
     private readonly State<int> _micVersion = new(0);
     private readonly State<string> _scaleTier = new("compact");
     private readonly State<bool> _topicSeedMode = new(false);
@@ -59,6 +60,7 @@ public sealed class MainPage : Component
     public DesktopAppRuntime? Runtime { get; init; }
     public string InitialTab { get; init; } = TabToday;
     public string InitialThemeMode { get; init; } = "warm_paper";
+    public string? InitialLanguage { get; init; }
     public IngestReviewState? IngestState { get; init; }
     public CookOutlinePayload? InitialOutline { get; init; }
     public CookPanelState? CookState { get; init; }
@@ -160,6 +162,11 @@ public sealed class MainPage : Component
         _sampleCourseReady.Value = Runtime?.Onboarding.SampleCourseCopied ?? false;
         _selectedProtocol.Value = Runtime?.LlmConfig.Protocol ?? "chat_completions";
         _motionLevel.Value = Runtime?.Theme.MotionLevel ?? "system";
+        _language.Value = InitialLanguage ?? Runtime?.Theme.Language ?? LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System;
+        if (!string.IsNullOrWhiteSpace(InitialLanguage))
+        {
+            AppStrings.SetCulture(InitialLanguage);
+        }
     }
 
     protected override void OnMount()
@@ -284,7 +291,7 @@ public sealed class MainPage : Component
         {
             Style = $"padding: 6px 10px; border-radius: 8px; background-color: {(activeTab == TabOnboarding ? p.Paper : p.Card)}; border: 1px solid {p.Border}; cursor: pointer;",
             OnClick = _ => _activeTab.Value = TabOnboarding,
-            Children = { new Text("向导") { Style = $"font-size: 13px; color: {p.MutedInk};" } }
+            Children = { new Text(AppStrings.Get("nav.onboarding")) { Style = $"font-size: 13px; color: {p.MutedInk};" } }
         });
 
         rightGroup.Children.Add(new Div
@@ -314,9 +321,9 @@ public sealed class MainPage : Component
         row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => _activeTab.Value = TabIngestReview));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => _activeTab.Value = TabCookPanel));
         row.Children.Add(BuildActionButton(p, AppStrings.Get("edit.title"), p.Ochre, () => _activeTab.Value = TabCourseEdit));
-        row.Children.Add(BuildActionButton(p, "错题本", p.Cinnabar, () => _activeTab.Value = TabMistakes));
-        row.Children.Add(BuildActionButton(p, "学习统计", p.Indigo, () => _activeTab.Value = TabStats));
-        row.Children.Add(BuildActionButton(p, "增强与分享", p.MutedInk, () => _activeTab.Value = TabShare));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.mistakes"), p.Cinnabar, () => _activeTab.Value = TabMistakes));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.stats"), p.Indigo, () => _activeTab.Value = TabStats));
+        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.share"), p.MutedInk, () => _activeTab.Value = TabShare));
         wrap.Children.Add(row);
         return wrap;
     }
@@ -605,12 +612,32 @@ public sealed class MainPage : Component
             new Text(speechProbeMsg) { Style = $"font-size: 13px; color: {p.MutedInk};" },
             BuildActionButton(p, AppStrings.Get("onboarding.probe_mic"), p.Indigo, ProbeMicrophone)));
 
-        // 3. 外观与动效 + 示例课恢复
+        // 3. 外观、语言与动效 + 示例课恢复
         var appearRow = new Div { Style = "display: flex; flex-direction: row; gap: 8px;" };
         appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.warm"), p.Indigo, () => SetTheme("warm_paper")));
         appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.pine"), p.Indigo, () => SetTheme("pine_ink")));
-        appearRow.Children.Add(BuildActionButton(p, $"动效：{_motionLevel.Value}", p.MutedInk, CycleMotionLevel));
-        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.appearance"), appearRow));
+        appearRow.Children.Add(BuildActionButton(p, $"{AppStrings.Get("settings.motion")}: {_motionLevel.Value}", p.MutedInk, CycleMotionLevel));
+        var langRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
+        var currentLang = _language.Value;
+        langRow.Children.Add(BuildActionButton(
+            p,
+            AppStrings.Get("settings.language.system"),
+            currentLang == LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System ? p.Indigo : p.MutedInk,
+            () => SetLanguage(LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System)));
+        foreach (var opt in AppStrings.SupportedLanguages)
+        {
+            var code = opt.Code;
+            langRow.Children.Add(BuildActionButton(
+                p,
+                opt.NativeLabel,
+                string.Equals(currentLang, code, StringComparison.OrdinalIgnoreCase) ? p.Indigo : p.MutedInk,
+                () => SetLanguage(code)));
+        }
+
+        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.appearance"),
+            appearRow,
+            new Text(AppStrings.Get("settings.section.language")) { Style = $"font-size: 13px; color: {p.MutedInk};" },
+            langRow));
 
         sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.data"),
             new Text($"数据目录：{_runtime?.DataDirectory ?? "默认位置"}") { Style = $"font-size: 12px; color: {p.MutedInk};" },
@@ -670,6 +697,17 @@ public sealed class MainPage : Component
         if (_runtime is not null)
         {
             _ = _runtime.SaveThemeAsync(_runtime.Theme with { Mode = mode });
+        }
+    }
+
+    private void SetLanguage(string languageTag)
+    {
+        _language.Value = languageTag;
+        AppStrings.SetCulture(languageTag);
+        _workflowVersion.Value++;
+        if (_runtime is not null)
+        {
+            _ = _runtime.SaveThemeAsync(_runtime.Theme with { Language = languageTag });
         }
     }
 

@@ -70,6 +70,11 @@ public sealed class DesktopAppRuntime : IDisposable
             ?? new AppSettingsPayload();
         Theme = LoadJsonSync(Path.Combine(ConfigDirectory, "ui-theme.json"), ContractsJsonContext.Default.UiThemePayload)
             ?? new UiThemePayload();
+        if (!string.Equals(Theme.Language, LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System, StringComparison.OrdinalIgnoreCase))
+        {
+            LearnFast.App.UI.Localization.AppStrings.SetCulture(Theme.Language);
+        }
+
         Onboarding = LoadJsonSync(Path.Combine(ConfigDirectory, "onboarding.json"), ContractsJsonContext.Default.OnboardingStatePayload)
             ?? new OnboardingStatePayload();
         AsrConfig = new AsrConfigPayload();

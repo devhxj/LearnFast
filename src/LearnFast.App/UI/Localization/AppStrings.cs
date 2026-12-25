@@ -1,161 +1,130 @@
 using System.Globalization;
 using AwAUI.Localization;
+using LearnFast.Contracts;
 
 namespace LearnFast.App.UI.Localization;
 
+/// <summary>界面语言选项描述符（使用各语言母语自称，避免在非目标语言下无法辨识）。</summary>
+public sealed record UiLanguageOption(string Code, string NativeLabel);
+
 /// <summary>
-/// 简体中文界面文案中心（统一经 <see cref="AwAUI.Localization"/> 管理，服务层保持稳定英文标识）。
+/// 多语言界面文案中心（统一经 <see cref="AwAUI.Localization"/> 管理，默认支持简体中文、日本語、한국어与 English）。
 /// </summary>
 public static class AppStrings
 {
     // AwAUI LocalizationManager 内部持有线程亲和的 State<T>（design/38），按线程创建实例避免跨窗口或并行无头测试越线程读取。
     private static readonly ThreadLocal<LocalizationManager> ThreadManager = new(CreateManager);
+    private static string _activeCultureTag = ResolveSupportedCulture(LearnFastDomainConstants.UiLocales.System);
 
-    public static string Get(string key) => ThreadManager.Value!.T(key);
+    /// <summary>
+    /// 产品在中文界面里的显示名。英文名 LearnFast 只用于标识符（AppId、目录、环境变量、命名空间）。
+    /// </summary>
+    /// <remarks>
+    /// 窗口标题在界面树之外设置（<c>Program.cs</c>），与中文界面文案共用本常量，避免两处显示名各改各的。
+    /// </remarks>
+    public const string ProductDisplayName = "学得快";
+
+    public static IReadOnlyList<UiLanguageOption> SupportedLanguages { get; } =
+    [
+        new(LearnFastDomainConstants.UiLocales.ZhHans, "简体中文"),
+        new(LearnFastDomainConstants.UiLocales.Ja, "日本語"),
+        new(LearnFastDomainConstants.UiLocales.Ko, "한국어"),
+        new(LearnFastDomainConstants.UiLocales.En, "English")
+    ];
+
+    public static string CurrentCulture => Volatile.Read(ref _activeCultureTag);
+
+    /// <summary>
+    /// 将请求或系统区域标签归一化至受支持的中日韩英四语言之一（无法匹配时回退至英文）。
+    /// </summary>
+    public static string ResolveSupportedCulture(string? requestedTag)
+    {
+        var raw = string.IsNullOrWhiteSpace(requestedTag)
+            || string.Equals(requestedTag, LearnFastDomainConstants.UiLocales.System, StringComparison.OrdinalIgnoreCase)
+            ? CultureInfo.CurrentUICulture.Name
+            : requestedTag.Trim();
+
+        if (raw.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+        {
+            return LearnFastDomainConstants.UiLocales.ZhHans;
+        }
+
+        if (raw.StartsWith("ja", StringComparison.OrdinalIgnoreCase))
+        {
+            return LearnFastDomainConstants.UiLocales.Ja;
+        }
+
+        if (raw.StartsWith("ko", StringComparison.OrdinalIgnoreCase))
+        {
+            return LearnFastDomainConstants.UiLocales.Ko;
+        }
+
+        if (raw.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+        {
+            return LearnFastDomainConstants.UiLocales.En;
+        }
+
+        return LearnFastDomainConstants.UiLocales.En;
+    }
+
+    public static void SetCulture(string? requestedTag)
+    {
+        var resolved = ResolveSupportedCulture(requestedTag);
+        Volatile.Write(ref _activeCultureTag, resolved);
+        if (ThreadManager.IsValueCreated)
+        {
+            ThreadManager.Value!.SetCulture(resolved);
+        }
+    }
+
+    public static string Get(string key)
+    {
+        var manager = ThreadManager.Value!;
+        var target = Volatile.Read(ref _activeCultureTag);
+        if (!string.Equals(manager.Culture.Name, target, StringComparison.OrdinalIgnoreCase))
+        {
+            manager.SetCulture(target);
+        }
+
+        return manager.T(key);
+    }
+
+    /// <summary>按指定语言读取文案（供多语言无头渲染与并发测试使用，不修改全局语言状态）。</summary>
+    public static string GetForCulture(string key, string cultureTag)
+    {
+        var resolved = ResolveSupportedCulture(cultureTag);
+        var dict = CreateCatalogDictionary(resolved);
+        return dict.TryGetValue(key, out var value)
+            ? value
+            : StringsZhHans.Create().GetValueOrDefault(key, key);
+    }
+
+    /// <summary>返回指定语言字典快照（供自动化键完备性校验）。</summary>
+    public static IReadOnlyDictionary<string, string> GetCatalogSnapshot(string cultureTag) =>
+        CreateCatalogDictionary(ResolveSupportedCulture(cultureTag));
 
     private static LocalizationManager CreateManager()
     {
-        var dict = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["app.title"] = "LearnFast",
-            ["app.tagline"] = "把原始课件做熟成打开就能学的课程包",
-            ["nav.today"] = "今日",
-            ["nav.courses"] = "课程",
-            ["nav.review"] = "复习",
-            ["nav.exam"] = "模拟考",
-            ["nav.tutor"] = "导师",
-            ["nav.search"] = "搜索 (Ctrl+K)",
-            ["nav.settings"] = "设置",
-            ["nav.theme.warm"] = "暖纸",
-            ["nav.theme.pine"] = "松墨",
-            ["nav.new_course"] = "新建课程",
-            ["today.empty_title"] = "今天还没有待办任务",
-            ["today.empty_desc"] = "打开内置示例课程体验「学 → 刷 → 考」，或导入讲义开始制作第一门课。",
-            ["today.open_sample"] = "打开示例课程",
-            ["courses.empty_title"] = "还没有课程包",
-            ["courses.empty_desc"] = "拖入讲义、PPTX、照片或字幕，确认读取后即可启动做熟。",
-            ["courses.sample_ready"] = "内置示例课已就绪",
-            ["review.empty_title"] = "今日暂无到期闪卡",
-            ["review.empty_desc"] = "学完一课后，闪卡会按 FSRS-6 间隔自动排入复习队列。",
-            ["exam.empty_title"] = "还没有模拟考记录",
-            ["exam.empty_desc"] = "可从课程主页按模板组卷，中途关闭也会保留剩余时间与草稿。",
-            ["tutor.phase2_title"] = "导师对话",
-            ["tutor.phase2_desc"] = "请选择或打开一门课程包，即可基于本课资料发起带引用的导师对话、临时旁问或查看记忆预览。",
-            ["tutor.tab_chat"] = "主对话",
-            ["tutor.tab_side"] = "临时旁问",
-            ["tutor.tab_memory"] = "记忆预览",
-            ["tutor.empty_chat"] = "结合本课资料向导师提问，回答会自动附带经核验的引用编号；写入或出题须经审批卡片确认。",
-            ["tutor.composer_hint"] = "支持按住 F9 口述提问（旁问不写入主历史）。",
-            ["tutor.send_sample"] = "发送提问",
-            ["tutor.hint_context"] = "练习提示模式（不泄露标准答案）",
-            ["tutor.untrusted_banner"] = "本回合接触过外部不可信资料，所有写入、记记忆与改目标操作已强制升级为二次确认。",
-            ["tutor.approve"] = "确认执行",
-            ["tutor.approve_double"] = "二次确认并执行",
-            ["tutor.reject"] = "拒绝",
-            ["tutor.side_notice"] = "临时旁问：不带工具、不带记忆、不写主历史，关闭即丢弃。",
-            ["tutor.side_ask"] = "针对摘录提问",
-            ["tutor.side_save"] = "另存为对话",
-            ["tutor.side_discard"] = "关闭并丢弃",
-            ["tutor.memory_empty"] = "尚无学习记忆。记忆按偏好、课程笔记、短期重点三层保存，敏感项默认不自动注入。",
-            ["tutor.memory_clear"] = "批量清除记忆",
-            ["onboarding.title"] = "欢迎使用 LearnFast",
-            ["onboarding.step1"] = "1. 数据目录",
-            ["onboarding.step2"] = "2. 文本模型",
-            ["onboarding.step3"] = "3. 口述配置",
-            ["onboarding.step4"] = "4. 示例课程",
-            ["onboarding.step5"] = "5. 开始学习",
-            ["onboarding.copy_sample"] = "复制内置示例课《三角函数与单位圆》",
-            ["onboarding.probe_mic"] = "检测麦克风",
-            ["onboarding.next"] = "下一步",
-            ["onboarding.prev"] = "上一步",
-            ["onboarding.finish"] = "完成并进入",
-            ["settings.title"] = "设置",
-            ["settings.section.llm"] = "文本模型（五协议）",
-            ["settings.section.retrieval"] = "向量检索与重排",
-            ["settings.section.ocr"] = "本地 OCR",
-            ["settings.section.speech"] = "口述语音（本地 / 在线）",
-            ["settings.section.appearance"] = "外观与动效",
-            ["settings.section.data"] = "数据与示例课",
-            ["settings.probe_tools"] = "检测工具调用",
-            ["settings.restore_sample"] = "一键恢复内置示例课",
-            ["settings.preview_url"] = "请求地址预览",
-            ["mic.hold_hint"] = "按住 F9 说话",
-            ["mic.undo"] = "撤销纠偏",
-            ["new_course.title"] = "新建课程",
-            ["new_course.mode_files"] = "导入资料",
-            ["new_course.mode_seed"] = "仅凭主题开始",
-            ["new_course.scale_compact"] = "精简（小）",
-            ["new_course.scale_standard"] = "标准（中）",
-            ["new_course.scale_deep"] = "深入（大）",
-            ["new_course.to_review"] = "进入读取检查",
-            ["ingest.title"] = "读取检查",
-            ["ingest.confirm_page"] = "确认本页",
-            ["ingest.confirm_all"] = "全部确认",
-            ["ingest.exclude"] = "排除此页",
-            ["ingest.restore"] = "恢复此页",
-            ["ingest.reocr"] = "重新识别",
-            ["ingest.move_up"] = "上移",
-            ["ingest.move_down"] = "下移",
-            ["ingest.to_outline"] = "进入大纲规划",
-            ["ingest.blocked_hint"] = "至少确认一页资料后才可进入规划阶段。",
-            ["outline.title"] = "确认大纲",
-            ["outline.start_cook"] = "开始做熟",
-            ["outline.cost_unknown"] = "未知（未配置模型单价）",
-            ["cook.title"] = "做熟监控面板",
-            ["cook.stage.plan"] = "规划",
-            ["cook.stage.write"] = "写作",
-            ["cook.stage.review"] = "审题与裁判",
-            ["cook.stage.assemble"] = "装配",
-            ["cook.stage.finalize"] = "定稿",
-            ["cook.lane_lesson"] = "课",
-            ["cook.lane_exercise"] = "练",
-            ["cook.learn_now"] = "可先学",
-            ["cook.pending_title"] = "待确认与人工处理",
-            ["cook.review_disclaimer"] = "独立复核降低错误率但不消除，重要结论仍应对照原资料。",
-            ["cook.pause"] = "暂停",
-            ["cook.resume"] = "继续做熟",
-            ["cook.cancel"] = "取消",
-            ["study.mode_guided"] = "分步引导",
-            ["study.mode_free"] = "自由浏览",
-            ["study.mode_reading"] = "纯阅读",
-            ["study.prev_step"] = "上一步",
-            ["study.next_step"] = "下一步",
-            ["study.ask_gate"] = "请先回答「先猜一猜」后再进入下一步。",
-            ["study.citations_title"] = "本课引用摘录",
-            ["study.film_play"] = "播放",
-            ["study.film_pages"] = "逐页",
-            ["exercise.submit"] = "提交判分",
-            ["exercise.hint"] = "显示提示",
-            ["exercise.solution"] = "查看解析",
-            ["review.flip"] = "翻转（空格）",
-            ["review.again"] = "重来 (1)",
-            ["review.hard"] = "困难 (2)",
-            ["review.good"] = "良好 (3)",
-            ["review.easy"] = "容易 (4)",
-            ["review.undo"] = "撤销 (Z)",
-            ["review.free_mode"] = "自由复习",
-            ["exam.start"] = "开始模拟考",
-            ["exam.resume"] = "继续未交卷考试",
-            ["exam.abandon"] = "放弃并重考",
-            ["exam.submit"] = "交卷并出报告",
-            ["exam.practice_weak"] = "练薄弱点",
-            ["exam.wrong_only"] = "只看错题",
-            ["search.title"] = "全局搜索",
-            ["search.empty"] = "未找到匹配片段，可尝试更换关键词或重建索引。",
-            ["edit.title"] = "增量改课与版本历史",
-            ["edit.create_plan"] = "生成改课计划（先预览差异）",
-            ["edit.history_title"] = "只读版本历史",
-            ["mistakes.title"] = "错题本（1 / 3 / 7 / 16 / 35 天重现）",
-            ["mistakes.empty"] = "当前没有待复习错题，继续保持！",
-            ["mistakes.retry"] = "立即重练",
-            ["stats.title"] = "学习统计与热力图",
-            ["share.title"] = "增强模型、朗读与课程包分享",
-            ["study.read_aloud"] = "朗读"
-        };
+        var source = new DictionaryLocalizationSource()
+            .Add(LearnFastDomainConstants.UiLocales.ZhHans, StringsZhHans.Create())
+            .Add(LearnFastDomainConstants.UiLocales.Ja, StringsJa.Create())
+            .Add(LearnFastDomainConstants.UiLocales.Ko, StringsKo.Create())
+            .Add(LearnFastDomainConstants.UiLocales.En, StringsEn.Create());
 
-        var source = new DictionaryLocalizationSource().Add("zh-Hans", dict);
-        var manager = new LocalizationManager(CultureInfo.GetCultureInfo("zh-Hans"));
+        var initial = Volatile.Read(ref _activeCultureTag);
+        var manager = new LocalizationManager(CultureInfo.GetCultureInfo(initial))
+        {
+            FallbackCulture = CultureInfo.GetCultureInfo(LearnFastDomainConstants.UiLocales.ZhHans)
+        };
         manager.AddSource(source);
         return manager;
     }
+
+    private static Dictionary<string, string> CreateCatalogDictionary(string resolvedTag) => resolvedTag switch
+    {
+        LearnFastDomainConstants.UiLocales.ZhHans => StringsZhHans.Create(),
+        LearnFastDomainConstants.UiLocales.Ja => StringsJa.Create(),
+        LearnFastDomainConstants.UiLocales.Ko => StringsKo.Create(),
+        _ => StringsEn.Create()
+    };
 }

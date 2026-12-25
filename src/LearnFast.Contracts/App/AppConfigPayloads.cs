@@ -32,6 +32,7 @@ public sealed record UiThemePayload
     public string Mode { get; init; } = "warm_paper";
     public string MotionLevel { get; init; } = "system";
     public double LineHeight { get; init; } = 1.65;
+    public string Language { get; init; } = LearnFastDomainConstants.UiLocales.System;
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
