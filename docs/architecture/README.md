@@ -11,12 +11,12 @@ LearnFast 是本地优先的桌面学习应用。把讲义、幻灯片、照片�
 
 | 要做的事 | 先读 |
 |---|---|
-| 了解产品为谁解决什么问题、范围边界和必须守住的规则 | [01 产品目标与七项不变量](01-product-design-and-principles.md) |
-| 查某个功能怎么做，缺少模型时怎样降级 | [02 功能规格](02-feature-specification.md) |
-| 核对页面、操作流程和水彩风课程规范 | [03 使用流程与界面](03-ux-and-watercolor-course.md) |
-| 查工程结构、模块边界、MAF、检索、读取与渲染 | [04 模块边界与运行机制](04-module-architecture-and-boundaries.md) |
-| 修改数据、事件、契约或界面组件 | [05 数据与工程约定](05-data-contracts-and-engineering-standards.md) |
-| 开工前核对验证清单、分期和验收闸门 | [06 验证、路线图与验收闸门](06-verification-roadmap-and-acceptance-gates.md) |
+| 了解产品为谁解决什么问题、范围边界、零资料启动和必须守住的规则 | [01 产品目标与七项不变量](01-product-design-and-principles.md) |
+| 查某个功能怎么做、课程规模配额，缺少模型时怎样降级 | [02 功能规格](02-feature-specification.md) |
+| 核对页面、练习交互、空态降级和水彩风课程规范 | [03 使用流程与界面](03-ux-and-watercolor-course.md) |
+| 查工程目录树、Core 服务接口、MAF、子进程读取、检索与渲染 | [04 模块边界与运行机制](04-module-architecture-and-boundaries.md) |
+| 修改课程包、资料、题型、原语、`index.sqlite`、事件或源生成序列化 | [05 数据与工程约定](05-data-contracts-and-engineering-standards.md) |
+| 开工前核对 M0 批次与退路、一期 M1.1–M1.7 开发计划、测试夹具与验收闸门 | [06 验证、路线图与验收闸门](06-verification-roadmap-and-acceptance-gates.md) |
 | 了解方案是怎样讨论出来的，哪些判断被修正过 | [产品规划研讨记录](../workshop/2026-12-25-product-planning-workshop.md)。它是过程记录，与架构文档不一致时以架构文档为准 |
 | 了解同类产品 aula 的设计、数据模型和工程做法 | [aula 分析](../research/2026-12-25-aula-analysis.md)。它是研究材料，与架构文档不一致时以架构文档为准 |
 
@@ -25,8 +25,8 @@ LearnFast 是本地优先的桌面学习应用。把讲义、幻灯片、照片�
 ## 方案的三条主线
 
 1. **模型能力分级。** 所有功能只靠「文本模型 + 本地能力 + SVG 生成」就必须可用。视觉、生图、语音等模型是逐项开启的增强，缺了不影响功能能否使用。见 [01 · 模型能力分级](01-product-design-and-principles.md#模型能力分级)。
-2. **做熟流水线。** 规划、写作、审题与裁判、装配、定稿五个阶段，由 MAF Harness 的隔离运行实例和 Workflows 编排，带检查点、预算和事件流。见 [04 · 做熟流水线](04-module-architecture-and-boundaries.md#做熟流水线)。
-3. **内容是数据，渲染在本地。** 课程包只存结构化数据，不存脚本和可执行内容。公式、图表、插画和水彩动画都由本地引擎从数据渲染，可选模型只替换素材来源。见 [04 · 渲染](04-module-architecture-and-boundaries.md#渲染)。
+2. **做熟流水线。** 规划、写作（课与练拆分）、审题与裁判、装配、定稿五个阶段，由 MAF Harness 的隔离运行实例和 Workflows 编排，收尾优先占位并支持主题级渐进可用，带检查点、预算和事件流。见 [04 · 做熟流水线](04-module-architecture-and-boundaries.md#做熟流水线)。
+3. **内容是数据，渲染在本地。** 课程包只存结构化数据，不存脚本和可执行内容。公式、图表、插画和水彩动画都由本地引擎从数据渲染；默认优先使用内置对象与封闭绘图原语，库外对象才回退受限 SVG 生成，可选模型只替换素材来源。见 [04 · 渲染](04-module-architecture-and-boundaries.md#渲染)。
 
 ## 事实基线
 
@@ -65,3 +65,6 @@ LearnFast 是本地优先的桌面学习应用。把讲义、幻灯片、照片�
 - 「event harness」的含义（按「事件驱动的 Harness」理解：隔离的 Harness 运行实例加进程内事件总线）
 - x64 安装包是否默认要求 AVX2（默认要求，另出不要求 AVX2 的核心包）
 - 朗读排在哪一期（默认二期，本地语音合成）
+- 课程包结构（默认 `course.json` 清单加 `topics/<topicId>.json` 分文件）
+- 插画与动画路线（默认内置对象加封闭绘图原语为主，库外对象回退受限 SVG，待 V11/V12 对照确定）
+- 读取隔离方式（默认同二进制 `--ingest-worker` 子进程，待 V7 验证）

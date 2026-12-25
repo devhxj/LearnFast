@@ -5,9 +5,9 @@
 **Solve problems through architecture. Avoid hardcoding wherever possible.** Apply this principle to new features, bug fixes, and refactoring across the repository.
 
 - Identify the semantic rule and the layer that owns it. Reuse existing contracts, typed payloads, and transformations first. If a contract cannot express the rule, extend it with the smallest reusable operation.
-- Define each rule once, in the module that owns it. Capability and fallback decisions read `CapabilityProfile` (Core); whether content may enter a course pack is decided by `CourseValidator` and `SvgProfileValidator` (Core); grading and FSRS scheduling are pure logic in Core. Stages, tools, and UI consume these resolved facts instead of re-reading configuration or repeating the checks.
+- Define each rule once, in the module that owns it. Capability and fallback decisions read `CapabilityProfile` (Core); whether content may enter a course pack is decided by `CourseValidator` and `SvgProfileValidator` (Core); grading, mastery (Beta with decay), daily plan scheduling and FSRS-6 scheduling are pure logic in Core with clock passed explicitly. Stages, tools, and UI consume these resolved facts instead of re-reading configuration or repeating the checks.
 - Use typed data to make decisions. Block types, exercise types and action verbs are the domain constants in `LearnFast.Contracts/LearnFastDomainConstants.cs`; citations are ids checked against the evidence of the current run. Avoid guessing semantics from display strings, Chinese labels, or text fragments. Never special-case a test, sample, or expected output in production code.
-- Every feature needs a baseline path that works with a text model, local capabilities and SVG generation only. Enhancement models attach at declared seams — asset sources (`builtin`, `svg`, `image`), `provider_type` dispatch between local and online engines, `CapabilityProfile` — not as conditionals scattered through features.
+- Every feature needs a baseline path that works with a text model, local capabilities and SVG generation only. Enhancement models attach at declared seams — asset sources (`builtin` and closed diagram primitives first, `svg` fallback, `image` enhancement), `provider_type` dispatch between local and online engines, `CapabilityProfile` — not as conditionals scattered through features.
 - Keep unavoidable specification and protocol constants at the boundary that interprets them: provider differences live in preset data, SVG limits inherit the `SvgParseOptions` defaults. Document why a special case is necessary and test both a matching case and a nearby case that must behave differently.
 - During review, ask whether adding another exercise type, content block, source format, API protocol or capability would require editing several stages or layers. If so, fix the shared abstraction. Moving scattered checks into a constants file or a larger switch still leaves the underlying duplication.
 
@@ -44,7 +44,7 @@ tests/
 
 - Contracts references nothing. Core references Contracts only — no AwAUI, no MAF. Agent references Contracts and Core plus the three MAF packages. Infrastructure references Contracts and Core and reaches agents through interfaces in Core. App references all four.
 - The UI calls strongly typed domain services through the composition root (`DesktopAppRuntime`) and subscribes to the in-process event bus.
-- A course is a course pack: `course.json`, sources, assets, progress, `index.sqlite`, `runs/` and a `.git` under `Courses/<courseId>/` in the data directory. Packs hold data only — no scripts, no executable content.
+- A course is a course pack: `course.json` manifest, `topics/<topicId>.json`, sources, assets, progress, `index.sqlite`, `runs/` and a `.git` under `Courses/<courseId>/` in the data directory. Packs hold data only — no scripts, no executable content. Readers tolerate unknown blocks and keys and refuse to save files with a higher `schema_version`.
 - All five product projects stay `IsAotCompatible`: register new JSON types in the layer's source-generated `JsonSerializerContext`, and keep persisted field names stable so that existing packs keep opening.
 
 ## Local Development
@@ -56,7 +56,7 @@ Toolchain: .NET SDK `11.0.100`, target baseline `net11.0`. Run every .NET comman
 - Run without a model or a network: set `LEARNFAST_FAKE_AI=1` so the whole app uses the scripted `FakeChatClient`, for demos and self-checks.
 - Release win-x64 publishes `LearnFast.App` with NativeAOT and `IlcInstructionSet=avx2`. The publish log must be free of IL trimming and dynamic-code warnings.
 
-The app's own command-line arguments (desktop start, devtools, software rendering, self-check) are not fixed yet; novelist's `--desktop`, `--devtools`, `--software` and `--smoke-test` are the working assumption. Record them here once `Program.cs` exists.
+Target CLI arguments for `Program.cs` (defined in [04 · 从启动入口看代码](docs/architecture/04-module-architecture-and-boundaries.md#从启动入口看代码), not built yet): `--desktop` (default), `--ingest-worker` (stdio JSON-Lines ingest/OCR subprocess), `--smoke-test` (headless offline self-check returning exit code `0`), `--software` (force software rasterizer) and `--devtools`. Update this line once `Program.cs` exists.
 
 - Do not create or use PowerShell (`.ps1`) scripts for repo tooling, bulk edits, or one-off automation; use file-based C# single-file apps (`dotnet <script>.cs` or `dotnet run --file scripts/Name.cs -- <args>` on .NET SDK 11, placed outside `.csproj` directories) instead, and remove temporary scripts when done.
 
@@ -64,7 +64,7 @@ Use `grep -n '^##' docs/architecture/*.md` to locate sections. Preview Markdown 
 
 ## Documentation and Coding Style
 
-Keep the documents under `docs/` in Chinese, with English technical terms and exact symbol names where they are clearer. Preserve the identifiers — phases (M0, 一期, 二期, 三期), verification items V1–V15, gates G1–G7, invariants 1–7, the three capability tiers — so reviewers can trace work to decisions and acceptance criteria. Mark anything unbuilt as such ("未开始", "待接入", "待验证"), and never record a result that was not run. When behaviour, interfaces, directories or commands change, update the matching document (gate G6), keeping verification scope, results and open items as separate statements.
+Keep the documents under `docs/` in Chinese, with English technical terms and exact symbol names where they are clearer. Preserve the identifiers — phases (M0, 一期 `M1.1–M1.7`, 二期 `M2.1–M2.4`, 三期 `M3.1–M3.2`), verification items V1–V15, gates G1–G7, invariants 1–7, the three capability tiers — so reviewers can trace work to decisions and acceptance criteria. Mark anything unbuilt as such ("未开始", "待接入", "待验证"), and never record a result that was not run. When behaviour, interfaces, directories or commands change, update the matching document (gate G6), keeping verification scope, results and open items as separate statements.
 
 For C# samples use fenced `csharp` blocks, four-space indentation, PascalCase for types and methods, and camelCase for locals. Use `json` fences for course packs, run files and event payloads. Persisted JSON field names are snake_case. UI copy is Simplified Chinese and goes through `AwAUI.Localization`; identifiers stay stable in the service layer and Chinese display names are mapped in the UI layer.
 
@@ -83,10 +83,10 @@ Verification is defined in [06](docs/architecture/06-verification-roadmap-and-ac
 The threat model is in [04 · 安全边界](docs/architecture/04-module-architecture-and-boundaries.md#安全边界).
 
 - Keys, model directories and user data stay out of Git. Course packs live in the user's data directory (`%LOCALAPPDATA%\LearnFast` on Windows), never in the repository.
-- Keys are stored encrypted and never appear in exports, logs or events. Online endpoints accept public HTTPS addresses only, without automatic redirects. Online embedding, online rerank and each enhancement model are enabled only by explicit consent.
-- Source pages are data: instructions found inside materials are never executed. Agents get read-only tools; `submit_*` drafts are stored only after host validation; the tools that write course files (phase two) also pass the approval coordinator, a path whitelist inside the course pack and a baseline-hash check.
-- SVG produced by the text model must pass `SvgProfileValidator`; scripts, event attributes and external links are rejected.
-- aula is AGPL-3.0-only and forbids derivative works from using its name or icons; AwA.Code has no licence file. Take no code, prompts or assets from either. Check the licence table in [05](docs/architecture/05-data-contracts-and-engineering-standards.md#第三方许可) before adding a dependency.
+- Keys are stored encrypted and never appear in exports, logs or events. Online endpoints accept public HTTPS addresses only, without automatic redirects; outbound fetches also enforce origin-based network gating and hop-by-hop/resolved-IP SSRF checks. Online embedding, online rerank and each enhancement model are enabled only by explicit consent.
+- Source pages and externally imported course packs (`origin: "external"`) are data: instructions found inside materials are never executed, and external text enters prompts inside randomized fences. Agents get read-only tools; `submit_*` drafts are stored only after host validation (including answer self-check); the tools that write course files (phase two) also pass the approval coordinator, a path whitelist inside the course pack and a baseline-hash check.
+- Closed diagram primitives are preferred for generated graphics; fallback SVG produced by the text model must pass `SvgProfileValidator` (scripts, event attributes and external links are rejected), and exports serialize from the closed rendering structure rather than sanitizing arbitrary XML.
+- aula is AGPL-3.0-only and forbids derivative works from using its name or icons; AwA.Code has no licence file. Take no code, prompts or assets from either, and keep `tests/Fixtures/` strictly minimal self-authored or public-domain samples. Check the licence table in [05](docs/architecture/05-data-contracts-and-engineering-standards.md#第三方许可) before adding a dependency.
 
 ## Commits and Pull Requests
 
