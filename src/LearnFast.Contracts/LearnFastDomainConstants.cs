@@ -10,12 +10,68 @@ public static class LearnFastDomainConstants
 {
     public const int CurrentCourseSchemaVersion = 1;
     public const int CurrentConfigSchemaVersion = 1;
+    public const int CurrentMemorySchemaVersion = 1;
 
     /// <summary>课程包来源标记，用于区分本地生成与外部导入。</summary>
     public static class CourseOrigins
     {
         public const string Local = "local";
         public const string External = "external";
+    }
+
+    /// <summary>资料与外部内容的信任级别，用于驱动回合级权限提升。</summary>
+    public static class TrustLevels
+    {
+        public const string TrustedLocal = "trusted_local";
+        public const string ExternalUntrusted = "external_untrusted";
+        public const string Other = "other";
+    }
+
+    /// <summary>轻量学习记忆的三层分类。</summary>
+    public static class MemoryLayers
+    {
+        public const string Preference = "preference";
+        public const string CourseNote = "course_note";
+        public const string ShortTermFocus = "short_term_focus";
+    }
+
+    /// <summary>记忆挑选原因代码（预览与实际对话共用，仅展示稳定原因码）。</summary>
+    public static class MemoryReasonCodes
+    {
+        public const string GlobalPreference = "global_preference";
+        public const string CourseMatch = "course_match";
+        public const string TopicMatch = "topic_match";
+        public const string ActiveFocus = "active_focus";
+        public const string Expired = "expired";
+        public const string SensitivityBlocked = "sensitivity_blocked";
+        public const string OtherCourse = "other_course";
+        public const string BudgetTrimmed = "budget_trimmed";
+        public const string UntrustedTurnDeferred = "untrusted_turn_deferred";
+    }
+
+    /// <summary>导师审批卡片操作类型。</summary>
+    public static class TutorApprovalKinds
+    {
+        public const string SaveExercise = "save_exercise";
+        public const string WriteMemory = "write_memory";
+        public const string UpdateGoal = "update_goal";
+        public const string BulkClearMemory = "bulk_clear_memory";
+    }
+
+    /// <summary>审批状态。</summary>
+    public static class ApprovalStatuses
+    {
+        public const string Pending = "pending";
+        public const string Approved = "approved";
+        public const string Rejected = "rejected";
+        public const string Expired = "expired";
+    }
+
+    /// <summary>导师会话模式。</summary>
+    public static class TutorSessionModes
+    {
+        public const string Main = "main";
+        public const string SideQuestion = "side_question";
     }
 
     /// <summary>主题生命周期状态。</summary>

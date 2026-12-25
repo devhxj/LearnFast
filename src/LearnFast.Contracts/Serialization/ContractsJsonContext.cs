@@ -5,6 +5,7 @@ using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Events;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Learning;
+using LearnFast.Contracts.Tutor;
 
 namespace LearnFast.Contracts.Serialization;
 
@@ -75,6 +76,16 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(CookRoleUsagePayload))]
 [JsonSerializable(typeof(CookUsageSummaryPayload))]
 [JsonSerializable(typeof(CookEventLogEntryPayload))]
+[JsonSerializable(typeof(MemoryEntryPayload))]
+[JsonSerializable(typeof(MemoryStorePayload))]
+[JsonSerializable(typeof(MemorySelectionItemPayload))]
+[JsonSerializable(typeof(MemorySelectionPreviewPayload))]
+[JsonSerializable(typeof(TutorCitationPayload))]
+[JsonSerializable(typeof(TutorApprovalRequestPayload))]
+[JsonSerializable(typeof(TutorMessagePayload))]
+[JsonSerializable(typeof(TutorConversationPayload))]
+[JsonSerializable(typeof(TutorTurnRequestPayload))]
+[JsonSerializable(typeof(TutorTurnResultPayload))]
 public sealed partial class ContractsJsonContext : JsonSerializerContext
 {
 }
