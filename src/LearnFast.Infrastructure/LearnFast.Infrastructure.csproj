@@ -2,6 +2,8 @@
   <PropertyGroup>
     <RootNamespace>LearnFast.Infrastructure</RootNamespace>
     <AssemblyName>LearnFast.Infrastructure</AssemblyName>
+    <!-- LibraryImportGenerator 为 DPAPI CryptProtectData/CryptUnprotectData 生成的托管-原生桩代码需要 /unsafe。 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

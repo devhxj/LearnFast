@@ -1,7 +1,10 @@
 using System.Text.Json.Serialization;
+using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Events;
+using LearnFast.Contracts.Ingest;
+using LearnFast.Contracts.Learning;
 
 namespace LearnFast.Contracts.Serialization;
 
@@ -16,6 +19,41 @@ namespace LearnFast.Contracts.Serialization;
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(CourseManifestPayload))]
 [JsonSerializable(typeof(TopicSummaryPayload))]
+[JsonSerializable(typeof(TopicFilePayload))]
+[JsonSerializable(typeof(LessonPayload))]
+[JsonSerializable(typeof(ContentBlockPayload))]
+[JsonSerializable(typeof(FilmScenePayload))]
+[JsonSerializable(typeof(ExercisePayload))]
+[JsonSerializable(typeof(VariableDomainPayload))]
+[JsonSerializable(typeof(ExerciseReviewPayload))]
+[JsonSerializable(typeof(CardPayload))]
+[JsonSerializable(typeof(ExerciseTemplatePayload))]
+[JsonSerializable(typeof(CitationPayload))]
+[JsonSerializable(typeof(SourceLocatorPayload))]
+[JsonSerializable(typeof(GlossaryEntryPayload))]
+[JsonSerializable(typeof(FormulaSheetEntryPayload))]
+[JsonSerializable(typeof(ExamTemplatePayload))]
+[JsonSerializable(typeof(ExamSectionBlueprintPayload))]
+[JsonSerializable(typeof(SourceManifestPayload))]
+[JsonSerializable(typeof(SourcePagePayload))]
+[JsonSerializable(typeof(OcrLinePayload))]
+[JsonSerializable(typeof(FormulaRegionPayload))]
+[JsonSerializable(typeof(FigureRegionPayload))]
+[JsonSerializable(typeof(ProgressPayload))]
+[JsonSerializable(typeof(ConceptStatePayload))]
+[JsonSerializable(typeof(TopicMasteryPayload))]
+[JsonSerializable(typeof(MistakeEntryPayload))]
+[JsonSerializable(typeof(ReviewsSnapshotPayload))]
+[JsonSerializable(typeof(FsrsCardStatePayload))]
+[JsonSerializable(typeof(ReviewLogEntryPayload))]
+[JsonSerializable(typeof(ExamInstancePayload))]
+[JsonSerializable(typeof(DailyPlanPayload))]
+[JsonSerializable(typeof(DailyPlanItemPayload))]
+[JsonSerializable(typeof(DataDirPointerPayload))]
+[JsonSerializable(typeof(AppSettingsPayload))]
+[JsonSerializable(typeof(UiThemePayload))]
+[JsonSerializable(typeof(LibraryIndexPayload))]
+[JsonSerializable(typeof(CourseLibraryEntryPayload))]
 [JsonSerializable(typeof(CookStageEventPayload))]
 [JsonSerializable(typeof(CookProgressEventPayload))]
 [JsonSerializable(typeof(CookAgentEventPayload))]

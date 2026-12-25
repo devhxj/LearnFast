@@ -1,0 +1,198 @@
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Ingest;
+using LearnFast.Contracts.Learning;
+using LearnFast.Contracts.Serialization;
+using LearnFast.Core.Abstractions;
+using LearnFast.Core.Security;
+
+namespace LearnFast.Infrastructure.Persistence;
+
+/// <summary>
+/// 基于数据目录 <c>Courses/&lt;courseId&gt;/</c> 的课程包仓储实现。
+/// </summary>
+/// <remarks>
+/// 所有路径先经 <see cref="PathSandbox"/> 规范化防越界，所有 JSON 写入走 <see cref="AtomicJsonStore"/>
+/// 并受 <c>schema_version</c> 防降级与基线哈希并发校验保护。
+/// </remarks>
+public sealed class FileSystemCourseRepository : ICourseRepository
+{
+    private readonly string _coursesRoot;
+
+    public FileSystemCourseRepository(string dataDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
+        _coursesRoot = Path.Combine(Path.GetFullPath(dataDirectory), "Courses");
+    }
+
+    public async Task<CourseManifestPayload?> LoadManifestAsync(string courseId, CancellationToken cancellationToken = default)
+    {
+        var path = ResolveCourseFile(courseId, "course.json");
+        var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.CourseManifestPayload, cancellationToken).ConfigureAwait(false);
+        return res.Value;
+    }
+
+    public async Task SaveManifestAsync(CourseManifestPayload manifest, string? expectedBaselineHash = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        var path = ResolveCourseFile(manifest.Id, "course.json");
+        await AtomicJsonStore.WriteAsync(
+            path,
+            manifest,
+            ContractsJsonContext.Default.CourseManifestPayload,
+            LearnFastDomainConstants.CurrentCourseSchemaVersion,
+            manifest.SchemaVersion,
+            expectedBaselineHash,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<TopicFilePayload?> LoadTopicAsync(string courseId, string topicId, CancellationToken cancellationToken = default)
+    {
+        PathSandbox.ValidateSafeIdentifier(topicId, nameof(topicId));
+        var path = ResolveCourseFile(courseId, $"topics/{topicId}.json");
+        var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.TopicFilePayload, cancellationToken).ConfigureAwait(false);
+        return res.Value;
+    }
+
+    public async Task SaveTopicAsync(string courseId, TopicFilePayload topic, string? expectedBaselineHash = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(topic);
+        PathSandbox.ValidateSafeIdentifier(topic.TopicId, nameof(topic.TopicId));
+        var path = ResolveCourseFile(courseId, $"topics/{topic.TopicId}.json");
+        await AtomicJsonStore.WriteAsync(
+            path,
+            topic,
+            ContractsJsonContext.Default.TopicFilePayload,
+            LearnFastDomainConstants.CurrentCourseSchemaVersion,
+            topic.SchemaVersion,
+            expectedBaselineHash,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<SourceManifestPayload?> LoadSourceAsync(string courseId, string sourceId, CancellationToken cancellationToken = default)
+    {
+        PathSandbox.ValidateSafeIdentifier(sourceId, nameof(sourceId));
+        var path = ResolveCourseFile(courseId, $"sources/{sourceId}/source.json");
+        var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.SourceManifestPayload, cancellationToken).ConfigureAwait(false);
+        var source = res.Value;
+        if (source is null)
+        {
+            return null;
+        }
+
+        // 若原文件哈希相对确认时刻已发生变化，自动把已确认页退回待检查（不变量 3）。
+        if (source.ConfirmedRawSha256 is not null
+            && !string.Equals(source.RawSha256, source.ConfirmedRawSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            var invalidatedPages = source.Pages.Select(p =>
+                p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed
+                    ? p with { Status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck }
+                    : p).ToList();
+            return source with { Pages = invalidatedPages, ConfirmedRawSha256 = null };
+        }
+
+        return source;
+    }
+
+    public async Task SaveSourceAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        PathSandbox.ValidateSafeIdentifier(source.SourceId, nameof(source.SourceId));
+        var path = ResolveCourseFile(courseId, $"sources/{source.SourceId}/source.json");
+        await AtomicJsonStore.WriteAsync(
+            path,
+            source,
+            ContractsJsonContext.Default.SourceManifestPayload,
+            LearnFastDomainConstants.CurrentCourseSchemaVersion,
+            source.SchemaVersion,
+            expectedBaselineHash: null,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ProgressPayload> LoadProgressAsync(string courseId, CancellationToken cancellationToken = default)
+    {
+        var path = ResolveCourseFile(courseId, "progress.json");
+        var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ProgressPayload, cancellationToken).ConfigureAwait(false);
+        return res.Value ?? new ProgressPayload();
+    }
+
+    public async Task SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        var path = ResolveCourseFile(courseId, "progress.json");
+        await AtomicJsonStore.WriteAsync(
+            path,
+            progress,
+            ContractsJsonContext.Default.ProgressPayload,
+            LearnFastDomainConstants.CurrentCourseSchemaVersion,
+            progress.SchemaVersion,
+            expectedBaselineHash: null,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ReviewsSnapshotPayload> LoadReviewsAsync(string courseId, CancellationToken cancellationToken = default)
+    {
+        var path = ResolveCourseFile(courseId, "reviews.json");
+        var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ReviewsSnapshotPayload, cancellationToken).ConfigureAwait(false);
+        return res.Value ?? new ReviewsSnapshotPayload();
+    }
+
+    public async Task SaveReviewsAsync(
+        string courseId,
+        ReviewsSnapshotPayload reviews,
+        ReviewLogEntryPayload? appendLog = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reviews);
+        var snapshotPath = ResolveCourseFile(courseId, "reviews.json");
+        await AtomicJsonStore.WriteAsync(
+            snapshotPath,
+            reviews,
+            ContractsJsonContext.Default.ReviewsSnapshotPayload,
+            LearnFastDomainConstants.CurrentCourseSchemaVersion,
+            reviews.SchemaVersion,
+            expectedBaselineHash: null,
+            cancellationToken).ConfigureAwait(false);
+
+        if (appendLog is not null)
+        {
+            var logPath = ResolveCourseFile(courseId, "reviews.jsonl");
+            await AtomicJsonStore.AppendLineAsync(logPath, appendLog, ContractsJsonContext.Default.ReviewLogEntryPayload, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<ExamInstancePayload?> LoadExamAsync(string courseId, string examId, CancellationToken cancellationToken = default)
+    {
+        PathSandbox.ValidateSafeIdentifier(examId, nameof(examId));
+        var path = ResolveCourseFile(courseId, $"exams/{examId}.json");
+        var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ExamInstancePayload, cancellationToken).ConfigureAwait(false);
+        return res.Value;
+    }
+
+    public async Task SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(exam);
+        PathSandbox.ValidateSafeIdentifier(exam.ExamId, nameof(exam.ExamId));
+        var path = ResolveCourseFile(courseId, $"exams/{exam.ExamId}.json");
+        await AtomicJsonStore.WriteAsync(
+            path,
+            exam,
+            ContractsJsonContext.Default.ExamInstancePayload,
+            LearnFastDomainConstants.CurrentCourseSchemaVersion,
+            exam.SchemaVersion,
+            expectedBaselineHash: null,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public string GetCourseDirectory(string courseId)
+    {
+        PathSandbox.ValidateSafeIdentifier(courseId, nameof(courseId));
+        return PathSandbox.ResolveSafePath(_coursesRoot, courseId);
+    }
+
+    private string ResolveCourseFile(string courseId, string relativePath)
+    {
+        var courseDir = GetCourseDirectory(courseId);
+        return PathSandbox.ResolveSafePath(courseDir, relativePath);
+    }
+}
