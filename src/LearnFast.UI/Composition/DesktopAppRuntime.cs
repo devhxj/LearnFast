@@ -11,7 +11,6 @@ using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Cook;
 using LearnFast.Infrastructure.Editing;
 using LearnFast.Infrastructure.Enhancers;
-using LearnFast.Infrastructure.Git;
 using LearnFast.Infrastructure.Grading;
 using LearnFast.Infrastructure.History;
 using LearnFast.Infrastructure.Llm;
@@ -30,6 +29,14 @@ namespace LearnFast.App.Composition;
 /// </summary>
 public sealed class DesktopAppRuntime : IDisposable
 {
+    /// <summary>默认文件选择对话框工厂（桌面头工程经模块初始化器注册 Win32 实现，Android 端注入 SAF 实现）。</summary>
+    public static Func<IPlatformFileDialogService> DefaultFileDialogFactory { get; set; } =
+        static () => new LearnFast.App.Platform.UnsupportedFileDialogService();
+
+    /// <summary>默认课程版本历史工厂（桌面头工程注册 Git 实现，Android/iOS 自动使用纯托管快照历史）。</summary>
+    public static Func<ICourseGitService> DefaultHistoryServiceFactory { get; set; } =
+        static () => new FileSnapshotCourseHistoryService();
+
     private readonly EncryptedConfigStore _encryptedStore;
     private readonly HybridEmbeddingClient _embeddingClient;
     private readonly RerankService _rerankService;
@@ -64,10 +71,7 @@ public sealed class DesktopAppRuntime : IDisposable
 
         EventBus = new InProcessEventBus(uiDispatcher);
         CourseRepository = new FileSystemCourseRepository(DataDirectory);
-        // Android/iOS 等无 LibGit2Sharp 原生库的平台自动使用纯托管快照历史，桌面端继续使用 .git。
-        GitHistory = historyService ?? (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()
-            ? new FileSnapshotCourseHistoryService()
-            : new GitCourseHistoryService());
+        GitHistory = historyService ?? DefaultHistoryServiceFactory();
         HistoryReader = GitHistory as ICourseHistoryReader ?? new FileSnapshotCourseHistoryService();
         Grading = new GradingEngine();
         Validator = new CourseValidator(Grading);
@@ -125,7 +129,7 @@ public sealed class DesktopAppRuntime : IDisposable
         Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
         OpenEndedGrader = new OpenEndedGradingService(CreateTutorChatClient);
         LmsSync = new LmsReadOnlySyncService(CourseRepository);
-        FileDialogs = fileDialogs ?? new LearnFast.App.Platform.WindowsPlatformFileDialogService();
+        FileDialogs = fileDialogs ?? DefaultFileDialogFactory();
         MediaCapture = mediaCapture ?? new LearnFast.App.Platform.UnsupportedMediaCaptureService();
         Lifecycle = new AppLifecycleCoordinator(CourseRepository);
     }

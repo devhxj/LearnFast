@@ -2,8 +2,14 @@
   <PropertyGroup>
     <RootNamespace>LearnFast.Infrastructure</RootNamespace>
     <AssemblyName>LearnFast.Infrastructure</AssemblyName>
-    <!-- LibraryImportGenerator 为 DPAPI CryptProtectData/CryptUnprotectData 生成的托管-原生桩代码需要 /unsafe。 -->
+    <!-- LibraryImportGenerator 为 DPAPI/PDFium 生成的托管-原生桩代码需要 /unsafe。 -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableAndroidBuild)' == 'true'">
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net11.0;net11.0-android</TargetFrameworks>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('-android'))">26.0</SupportedOSPlatformVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,15 +27,19 @@
     <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Small" />
   </ItemGroup>
 
-  <!-- 桌面专属原生包（Android/iOS 构建跳过；移动端自动改用 FileSnapshotCourseHistoryService、IPdfDocumentReader 与纯词法回退）。 -->
+  <!-- 桌面专属原生包（Android/iOS 跳过 LibGit2Sharp 与 sqlite-vec，自动改用 FileSnapshotCourseHistoryService 与词法回退）。 -->
   <ItemGroup Condition="!$(TargetFramework.Contains('-android')) And !$(TargetFramework.Contains('-ios'))">
     <PackageReference Include="sqlite-vec" />
     <PackageReference Include="LibGit2Sharp" />
     <PackageReference Include="bblanchon.PDFium.Win32" />
   </ItemGroup>
 
+  <!-- Android 原生 PDFium（libpdfium.so，与 PdfiumDocumentReader 共享同一 LibraryImport("pdfium")）。 -->
+  <ItemGroup Condition="$(TargetFramework.Contains('-android'))">
+    <PackageReference Include="bblanchon.PDFium.Android" />
+  </ItemGroup>
+
   <ItemGroup Condition="$(TargetFramework.Contains('-android')) Or $(TargetFramework.Contains('-ios'))">
     <Compile Remove="Git\GitCourseHistoryService.cs" />
-    <Compile Remove="Ingest\PdfiumDocumentReader.cs" />
   </ItemGroup>
 </Project>

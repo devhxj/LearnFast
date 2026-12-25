@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Ingest;
+using LearnFast.Core.Abstractions;
 using LearnFast.Core.Chunking;
 using LearnFast.Core.Security;
 
@@ -58,6 +59,9 @@ public sealed partial class IngestIpcJsonContext : JsonSerializerContext
 /// </remarks>
 public static class IngestWorkerHost
 {
+    /// <summary>可替换的跨平台 PDF 读取器（默认通过 PDFium 同时支持 Windows <c>pdfium.dll</c> 与 Android <c>libpdfium.so</c>）。</summary>
+    public static IPdfDocumentReader PdfReader { get; set; } = new PdfiumDocumentReaderAdapter();
+
     public static int Run(TextReader input, TextWriter output)
     {
         using var ocrQueue = new OcrEngineQueue();
@@ -166,7 +170,7 @@ public static class IngestWorkerHost
         OcrEngineQueue ocrQueue)
     {
         var bytes = File.ReadAllBytes(job.SourceFilePath);
-        var rawPages = PdfiumDocumentReader.ReadAllPages(bytes, dpi: job.PdfDpi, renderImages: job.RenderPdfImages || job.EnableOcr);
+        var rawPages = PdfReader.ReadAllPages(bytes, dpi: job.PdfDpi, renderImages: job.RenderPdfImages || job.EnableOcr);
         var reordered = PdfLayoutReorderer.ReorderPages(
             rawPages.Select(p => new RawPdfPageText(p.PageNumber, p.Lines)).ToList());
 
@@ -182,7 +186,7 @@ public static class IngestWorkerHost
             {
                 relImage = $"page-{raw.PageNumber:D4}.png";
                 var imgPath = PathSandbox.ResolveSafePath(stagingRoot, relImage);
-                PdfiumDocumentReader.SaveBgr24AsPng(raw.Bgr24Pixels, raw.WidthPx, raw.HeightPx, raw.Stride, imgPath);
+                BgrImageEncoder.SaveBgr24AsPng(raw.Bgr24Pixels, raw.WidthPx, raw.HeightPx, raw.Stride, imgPath);
             }
 
             var text = string.Join('\n', lines.Select(l => l.Text));

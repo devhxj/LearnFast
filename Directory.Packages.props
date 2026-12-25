@@ -8,6 +8,7 @@
     <!-- UI 与渲染（精确锁定 0.3.20 / 0.3.9 事实基线） -->
     <PackageVersion Include="AwAUI" Version="0.3.20" />
     <PackageVersion Include="AwAUI.Desktop.App" Version="0.3.20" />
+    <PackageVersion Include="AwAUI.Android.App" Version="0.3.20" />
     <PackageVersion Include="AwAUI.Headless" Version="0.3.20" />
     <PackageVersion Include="AwAUI.Svg" Version="0.3.20" />
     <PackageVersion Include="AwAUI.Arc.Core" Version="0.3.9" />
@@ -23,6 +24,7 @@
     <PackageVersion Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
     <PackageVersion Include="LibGit2Sharp" Version="0.32.0" />
     <PackageVersion Include="bblanchon.PDFium.Win32" Version="162.0.8230" />
+    <PackageVersion Include="bblanchon.PDFium.Android" Version="162.0.8230" />
     <PackageVersion Include="Sdcb.SimdCodecs" Version="2.1.0" />
     <PackageVersion Include="Sdcb.SimdPaddleOCR" Version="3.0.0" />
     <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Small" Version="1.0.0" />

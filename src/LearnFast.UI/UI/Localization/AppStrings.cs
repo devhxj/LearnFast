@@ -19,10 +19,12 @@ public static class AppStrings
     private static string _activeCultureTag = ResolveSupportedCulture(LearnFastDomainConstants.UiLocales.System);
 
     /// <summary>
-    /// 产品在中文界面里的显示名。英文名 LearnFast 只用于标识符（AppId、目录、环境变量、命名空间）。
+    /// 产品在简体中文界面里的显示名。其他语言的界面显示英文名 LearnFast，它也是标识符（AppId、目录、环境变量、命名空间）用的名字。
     /// </summary>
     /// <remarks>
-    /// 窗口标题在界面树之外设置（<c>Program.cs</c>），与中文界面文案共用本常量，避免两处显示名各改各的。
+    /// 简体中文目录的 <c>app.title</c> 与 <c>onboarding.title</c> 引用本常量，中文名只在这里定义一次。
+    /// 窗口标题在界面树之外设置（<c>Program.cs</c>），读的是 <c>app.title</c>，所以随启动时选定的界面语言变化：
+    /// 中文界面是「学得快」，其他语言是 LearnFast。
     /// </remarks>
     public const string ProductDisplayName = "学得快";
 

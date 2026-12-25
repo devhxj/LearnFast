@@ -23,9 +23,15 @@ public sealed partial class Phase3AndI18nHardeningTests
     public void UiViewsContainZeroHardcodedCjkStringLiterals()
     {
         var repoRoot = FindRepoRoot();
-        var uiDir = Path.Combine(repoRoot, "src", "LearnFast.App", "UI");
+        var uiDirs = new[]
+        {
+            Path.Combine(repoRoot, "src", "LearnFast.UI", "UI"),
+            Path.Combine(repoRoot, "src", "LearnFast.App", "UI")
+        }.Where(Directory.Exists).ToList();
+        Assert.NotEmpty(uiDirs);
         var hits = new List<string>();
 
+        foreach (var uiDir in uiDirs)
         foreach (var file in Directory.EnumerateFiles(uiDir, "*.cs", SearchOption.AllDirectories))
         {
             if (file.Contains($"{Path.DirectorySeparatorChar}Localization{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))

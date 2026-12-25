@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>LearnFast.App</RootNamespace>
+    <AssemblyName>LearnFast.UI</AssemblyName>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableAndroidBuild)' == 'true'">
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net11.0;net11.0-android</TargetFrameworks>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('-android'))">26.0</SupportedOSPlatformVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LearnFast.Contracts\LearnFast.Contracts.csproj" />
+    <ProjectReference Include="..\LearnFast.Core\LearnFast.Core.csproj" />
+    <ProjectReference Include="..\LearnFast.Infrastructure\LearnFast.Infrastructure.csproj" />
+    <ProjectReference Include="..\LearnFast.Agent\LearnFast.Agent.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI" />
+    <PackageReference Include="AwAUI.Svg" />
+    <PackageReference Include="AwAUI.Arc.Core" />
+    <PackageReference Include="AwAUI.Arc.StreamMark" />
+    <PackageReference Include="AwAUI.Arc.StreamMark.Mermaid" />
+  </ItemGroup>
+</Project>

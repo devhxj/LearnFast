@@ -103,7 +103,7 @@ public sealed class OcrEngineQueue : IDisposable
             encodedImageBytes,
             PixelFormat.Bgr24,
             new DecodeOptions { ApplyOrientation = true });
-        PdfiumDocumentReader.SaveBgr24AsPng(decoded.Pixels.ToArray(), decoded.Width, decoded.Height, decoded.Stride, outputPath);
+        BgrImageEncoder.SaveBgr24AsPng(decoded.Pixels.ToArray(), decoded.Width, decoded.Height, decoded.Stride, outputPath);
     }
 
     private static (byte[] Pixels, int Width, int Height, int Stride, int OffsetX, int OffsetY, int FullW, int FullH) PrepareCrop(

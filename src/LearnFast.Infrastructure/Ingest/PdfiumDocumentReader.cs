@@ -134,18 +134,9 @@ public static partial class PdfiumDocumentReader
         }
     }
 
-    /// <summary>将 BGR24 页面位图编码为 PNG 字节写入暂存目录（纯托管 SIMD 编解码）。</summary>
-    public static void SaveBgr24AsPng(byte[] bgr24, int width, int height, int stride, string outputPath)
-    {
-        var dir = Path.GetDirectoryName(outputPath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
-        ImageCodecs.Encode(bgr24, width, height, PixelFormat.Bgr24, ImageFormat.Png, fs, stride: stride);
-    }
+    /// <summary>将 BGR24 页面位图编码为 PNG 字节写入暂存目录（委托纯托管 <see cref="BgrImageEncoder"/>）。</summary>
+    public static void SaveBgr24AsPng(byte[] bgr24, int width, int height, int stride, string outputPath) =>
+        BgrImageEncoder.SaveBgr24AsPng(bgr24, width, height, stride, outputPath);
 
     private static IReadOnlyList<RawPdfLine> ExtractLines(IntPtr page, double pageW, double pageH)
     {

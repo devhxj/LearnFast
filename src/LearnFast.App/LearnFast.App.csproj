@@ -15,13 +15,11 @@
     <ProjectReference Include="..\LearnFast.Core\LearnFast.Core.csproj" />
     <ProjectReference Include="..\LearnFast.Infrastructure\LearnFast.Infrastructure.csproj" />
     <ProjectReference Include="..\LearnFast.Agent\LearnFast.Agent.csproj" />
+    <ProjectReference Include="..\LearnFast.UI\LearnFast.UI.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="AwAUI.Desktop.App" />
     <PackageReference Include="AwAUI.Headless" />
-    <PackageReference Include="AwAUI.Arc.Core" />
-    <PackageReference Include="AwAUI.Arc.StreamMark" />
-    <PackageReference Include="AwAUI.Arc.StreamMark.Mermaid" />
   </ItemGroup>
 </Project>
