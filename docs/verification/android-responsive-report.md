@@ -18,7 +18,9 @@
   - 覆盖手机竖屏 `390×844`（学习/复习/读取检查/统计，暖纸与松墨双主题）、平板竖屏 `768×1024`、平板横屏 `1280×800` 与桌面 `1024×680` 共 7 组 `AwAUI.Headless` 实渲染断言，及动态 `MainPage.UpdateViewport(...)` 旋屏/展开切壳验证。
   - UI 层硬编码中文零残留测试（`UiViewsContainZeroHardcodedCjkStringLiterals`）继续通过。
 - **G5 调度优化实测**：优化 `BetaMasteryCalculator.LogGamma` 静态系数表、`Beta(1,1)` 闭式分位数与 `DailyPlanScheduler` $O(T)$ 先修集合后，1,000 张闪卡 + 20 主题今日计划编排均值由 `2.053 ms` 降至 **`0.051 ms`**（预算 `< 10 ms`）。
-- **Release `win-x64` NativeAOT 回归**：`artifacts/dist-win-x64-core`（`LearnFast.exe` `65.05 MB`）通过 `verify_publish.cs --dist` 零 `IL/NU/CS/MAAI` 告警断言与 `--smoke-test` 5/5 PASS。
+- **Release `win-x64` NativeAOT 回归**：拆出 `LearnFast.UI` 共享库后全 8 工程 `0` 警告 `0` 错误（225/225 测试 `5s 178ms`），`artifacts/dist-win-x64-core`（`LearnFast.exe` `65.06 MB`）通过 `verify_publish.cs --dist` 零 `IL/NU/CS/MAAI` 告警断言与 `--smoke-test` 5/5 PASS。
+- **NuGet 元数据核实**：已实查 `AwAUI.Android.App 0.3.20`（`AwAUIActivity`、`AndroidAppBuilder`）与 `AwAUI.Android 0.3.20`（`AwAUIAndroidActivity`、`AndroidBackButtonService`、`AndroidStorageProvider`、`AndroidShareService`、`AndroidHapticsService`、`AndroidSystemBarsService`、`AndroidScreens`），以及 `bblanchon.PDFium.Android 162.0.8230`，均已登记至 `Directory.Packages.props`。
+- **本机安装阻塞记录（2026-12-25）**：本机 `%LOCALAPPDATA%\Android\Sdk`（`android-34`/`35`、`build-tools 36.0.0`、`adb.exe`）已就绪；但 `.NET android` 工作负载（44 个包，约 1.5 GB）与 `Microsoft.OpenJDK.21`（约 180 MB）在无代理直连下大文件下载持续限速/重置（`ProxyEnable=0`），已中止后台下载并清理临时缓存。待开启代理或通过 Visual Studio Installer 勾选安装 Android 工作负载与 JDK 21 后，即可立即创建并编译 `LearnFast.Android` `.apk`。
 
 ## 已落地代码
 
