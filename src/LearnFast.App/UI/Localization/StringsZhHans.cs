@@ -314,6 +314,15 @@ internal static class StringsZhHans
         ["diag.requires_rubric_grader"] = "开放题需经评分细则模型评分或由学习者对照参考答案自评。",
         ["diag.invalid_rubric"] = "开放题必须配置至少一项正分值的评分细则。",
         ["diag.out_of_tolerance"] = "数值超出允许容差。",
-        ["diag.not_equivalent"] = "表达式与标准答案不等价。"
+        ["diag.not_equivalent"] = "表达式与标准答案不等价。",
+        ["action.saved"] = "已保存至：{0}",
+        ["action.imported_cards"] = "已导入 {0} 张闪卡：{1}",
+        ["action.imported_pack"] = "已安全导入外部课程包：{0}（origin: external）",
+        ["action.no_course"] = "尚未选择或创建课程包，请先打开示例课程。",
+        ["action.no_exam"] = "当前暂无可导出的模拟考卷。",
+        ["action.tts_ready"] = "朗读合成完成（缓存键已生成，共 {0} 字节）。",
+        ["action.lms_deferred"] = "已记录 {0} 只读同步请求：真实浏览器登录会话联调将在最后阶段接入。",
+        ["action.fsrs_reset"] = "已恢复 FSRS-6 默认 21 权重参数。",
+        ["action.cancelled"] = "已取消操作。"
     };
 }

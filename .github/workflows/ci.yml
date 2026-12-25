@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      LEARNFAST_FAKE_AI: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore (G1)
+        run: dotnet restore LearnFast.slnx
+
+      - name: Build zero warnings (G1)
+        run: dotnet build LearnFast.slnx --no-restore -warnaserror
+
+      - name: Run full test suite (G2 + G3 + G4 + G5 + G7)
+        run: dotnet test --solution LearnFast.slnx --no-build
+
+      - name: Secret scan on tracked source and scripts
+        shell: pwsh
+        run: |
+          $hits = git grep -nE 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}' -- src scripts tests
+          if ($hits) {
+            Write-Error "Potential secret detected:`n$hits"
+            exit 1
+          }
+
+      - name: Generate third-party notices
+        run: dotnet run --file scripts/generate_notices.cs -- artifacts/THIRD_PARTY_NOTICES.txt
+
+      - name: Publish Release win-x64 NativeAOT (AVX2)
+        shell: pwsh
+        run: |
+          dotnet publish src/LearnFast.App/LearnFast.App.csproj -c Release -r win-x64 -o artifacts/win-x64-aot 2>&1 | Tee-Object -FilePath artifacts/win-x64-aot-publish.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify NativeAOT publish artifacts and zero IL/NU/CS/MAAI warnings
+        run: dotnet run --file scripts/verify_publish.cs -- artifacts/win-x64-aot artifacts/win-x64-aot-publish.log
+
+      - name: Run packaged offline smoke test
+        run: artifacts\win-x64-aot\LearnFast.exe --smoke-test
+
+      - name: Package and verify dist bundle (when LICENSE and NOTICE.md exist)
+        shell: pwsh
+        run: |
+          if ((Test-Path LICENSE) -and (Test-Path NOTICE.md)) {
+            dotnet run --file scripts/package_release.cs -- artifacts/win-x64-aot artifacts/dist-win-x64-core artifacts/THIRD_PARTY_NOTICES.txt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet run --file scripts/verify_publish.cs -- artifacts/dist-win-x64-core artifacts/win-x64-aot-publish.log --dist
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            artifacts\dist-win-x64-core\LearnFast.exe --smoke-test
+          } else {
+            Write-Host "LICENSE/NOTICE.md not yet committed; skipping --dist packaging check."
+          }

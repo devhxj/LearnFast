@@ -314,6 +314,15 @@ internal static class StringsKo
         ["diag.requires_rubric_grader"] = "서술형 문항은 루브릭 채점 또는 자기 평가가 필요합니다.",
         ["diag.invalid_rubric"] = "서술형 문항에는 양수 배점 기준이 최소 1개 이상 필요합니다.",
         ["diag.out_of_tolerance"] = "수치가 허용 오차를 벗어났습니다.",
-        ["diag.not_equivalent"] = "수식이 정답과 동치가 아닙니다."
+        ["diag.not_equivalent"] = "수식이 정답과 동치가 아닙니다.",
+        ["action.saved"] = "저장 완료: {0}",
+        ["action.imported_cards"] = "카드 {0}장 가져오기 완료: {1}",
+        ["action.imported_pack"] = "외부 코스 팩을 안전하게 가져왔습니다: {0} (origin: external)",
+        ["action.no_course"] = "선택된 코스 팩이 없습니다. 먼저 샘플 코스를 열어 주세요.",
+        ["action.no_exam"] = "내보낼 모의고사가 없습니다.",
+        ["action.tts_ready"] = "읽어주기 오디오 합성 완료({0}바이트).",
+        ["action.lms_deferred"] = "{0} 읽기 전용 동기화 요청 기록됨: 실제 브라우저 로그인 연동은 마지막 단계에서 진행합니다.",
+        ["action.fsrs_reset"] = "FSRS-6 기본 21개 가중치로 복원했습니다.",
+        ["action.cancelled"] = "작업이 취소되었습니다."
     };
 }

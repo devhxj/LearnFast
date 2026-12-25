@@ -177,4 +177,46 @@ public sealed class Fsrs6OfficialParityTests
         Assert.DoesNotContain("Answer Key", noKey, StringComparison.Ordinal);
         Assert.Contains("Answer Key", withKey, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void MultiStepReviewSequence_FollowsFsrs6StateMachineAndRecurrence()
+    {
+        var w = SpecWeights;
+        var scheduler = new Fsrs6Scheduler(w);
+        var card = new FsrsCardStatePayload { CardId = "seq-1", DueUtc = BaseUtc };
+
+        // 1) New -> Good (learning step 1, +10m)
+        var (s1, _) = scheduler.Review(card, 3, BaseUtc, "m1");
+        Assert.Equal("learning", s1.State);
+        Assert.Equal(w[2], s1.Stability, precision: 10);
+        Assert.Equal(BaseUtc.AddMinutes(10), s1.DueUtc);
+
+        // 2) Learning -> Good (graduate to review)
+        var t2 = BaseUtc.AddMinutes(10);
+        var (s2, _) = scheduler.Review(s1, 3, t2, "m2");
+        Assert.Equal("review", s2.State);
+        Assert.True(s2.Stability >= s1.Stability);
+        Assert.True(s2.DueUtc > t2);
+
+        // 3) Review (due) -> Good (stability strictly increases)
+        var t3 = s2.DueUtc;
+        var (s3, _) = scheduler.Review(s2, 3, t3, "m3");
+        Assert.Equal("review", s3.State);
+        Assert.True(s3.Stability > s2.Stability);
+        Assert.Equal(3, s3.Reps);
+        Assert.Equal(0, s3.Lapses);
+
+        // 4) Review (due) -> Again (relearning, lapses increments, stability drops but stays positive)
+        var t4 = s3.DueUtc;
+        var (s4, _) = scheduler.Review(s3, 1, t4, "m4");
+        Assert.Equal("relearning", s4.State);
+        Assert.Equal(1, s4.Lapses);
+        Assert.InRange(s4.Stability, 0.01, s3.Stability);
+
+        // 5) Relearning -> Easy (graduates back to review)
+        var t5 = t4.AddMinutes(10);
+        var (s5, _) = scheduler.Review(s4, 4, t5, "m5");
+        Assert.Equal("review", s5.State);
+        Assert.Equal(5, s5.Reps);
+    }
 }

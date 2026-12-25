@@ -20,7 +20,7 @@ namespace LearnFast.App.UI.Pages;
 /// M1.5 桌面主壳：顶部五入口导航（今日/课程/复习/模拟考/导师）、暖纸/松墨双主题、
 /// 首次启动五步向导（含示例课复制与麦克风检测）与完整设置视图。
 /// </summary>
-public sealed class MainPage : Component
+public sealed partial class MainPage : Component
 {
     public const string TabToday = "today";
     public const string TabCourses = "courses";
@@ -56,6 +56,7 @@ public sealed class MainPage : Component
 
     private DesktopAppRuntime? _runtime;
     private CookOutlinePayload? _editableOutline;
+    private FsrsFitResultPayload? _liveFsrsFit;
     private bool _initialized;
 
     public bool SoftwareMode { get; init; }
@@ -178,7 +179,7 @@ public sealed class MainPage : Component
     protected override Node Build()
     {
         EnsureInitializedFromProps();
-        using var _ = !string.IsNullOrWhiteSpace(InitialLanguage) ? AppStrings.PushScopedCulture(_language.Value) : null;
+        using var cultureScope = !string.IsNullOrWhiteSpace(InitialLanguage) ? AppStrings.PushScopedCulture(_language.Value) : null;
         var palette = ThemePalette.Resolve(_themeMode.Value);
         var tab = _activeTab.Value;
         var spring = SpringSpec.FromVisual(0.28, 0.15);
@@ -209,14 +210,28 @@ public sealed class MainPage : Component
             {
                 Config = EnhancersConfig ?? _runtime?.EnhancersConfig ?? new EnhancersConfigPayload(),
                 Palette = palette,
-                StatusMessage = _statusBanner.Value
+                StatusMessage = _statusBanner.Value,
+                OnToggleEnhancer = ToggleEnhancer,
+                OnToggleConsent = ToggleEnhancerConsent,
+                OnPreviewTts = () => _ = PreviewTtsAsync(),
+                OnTranscribeAudio = () => _ = TranscribeAudioAsync(),
+                OnExportLfpack = include => _ = ExportLfpackAsync(include),
+                OnImportLfpack = () => _ = ImportLfpackAsync()
             },
             TabPhase3 => new Phase3WorkspaceView
             {
                 Palette = palette,
                 CalendarEvents = CalendarEvents ?? [],
-                FitResult = FsrsFitResult,
-                StatusMessage = _statusBanner.Value
+                FitResult = _liveFsrsFit ?? FsrsFitResult,
+                StatusMessage = _statusBanner.Value,
+                OnSyncLms = SyncLmsNotice,
+                OnExportIcs = () => _ = ExportIcsAsync(),
+                OnExportMarkdown = () => _ = ExportMarkdownAsync(),
+                OnExportExam = () => _ = ExportExamHtmlAsync(),
+                OnExportAnki = () => _ = ExportAnkiCsvAsync(),
+                OnImportCsv = () => _ = ImportCsvAsync(),
+                OnFitFsrs = () => _ = FitFsrsWeightsAsync(),
+                OnResetFsrs = ResetFsrsWeights
             },
             TabCourses => BuildCoursesView(palette),
             TabReview => BuildReview(palette),
@@ -423,6 +438,7 @@ public sealed class MainPage : Component
                     _workflowVersion.Value++;
                 }
             },
+            OnReadAloudStep = () => _ = ReadAloudCurrentStepAsync(),
             OnStateChanged = () => _workflowVersion.Value++
         };
     }

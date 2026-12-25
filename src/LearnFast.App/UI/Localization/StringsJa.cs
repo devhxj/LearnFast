@@ -314,6 +314,15 @@ internal static class StringsJa
         ["diag.requires_rubric_grader"] = "記述式問題はルーブリック採点または自己評価が必要です。",
         ["diag.invalid_rubric"] = "記述式問題には正の配点を持つ評価基準が 1 項目以上必要です。",
         ["diag.out_of_tolerance"] = "数値が許容誤差を超えています。",
-        ["diag.not_equivalent"] = "数式が正解と同値ではありません。"
+        ["diag.not_equivalent"] = "数式が正解と同値ではありません。",
+        ["action.saved"] = "保存しました：{0}",
+        ["action.imported_cards"] = "{0} 枚のカードを取り込みました：{1}",
+        ["action.imported_pack"] = "外部コースパックを安全に取り込みました：{0}（origin: external）",
+        ["action.no_course"] = "コースパックが選択されていません。先にサンプルコースを開いてください。",
+        ["action.no_exam"] = "書き出せる模擬試験がありません。",
+        ["action.tts_ready"] = "読み上げ音声を合成しました（{0} バイト）。",
+        ["action.lms_deferred"] = "{0} の読み取り専用同期を記録しました：実ブラウザログイン連携は最終段階で接続します。",
+        ["action.fsrs_reset"] = "FSRS-6 の既定 21 パラメータに戻しました。",
+        ["action.cancelled"] = "操作をキャンセルしました。"
     };
 }

@@ -40,7 +40,8 @@ public sealed class DesktopAppRuntime : IDisposable
         string? dataDirectory = null,
         IMasterKeyProvider? masterKeyProvider = null,
         IAudioCaptureProbe? audioProbe = null,
-        Action<Action>? uiDispatcher = null)
+        Action<Action>? uiDispatcher = null,
+        IPlatformFileDialogService? fileDialogs = null)
     {
         ConfigDirectory = configDirectory
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LearnFast");
@@ -117,7 +118,10 @@ public sealed class DesktopAppRuntime : IDisposable
         Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
         OpenEndedGrader = new OpenEndedGradingService(CreateTutorChatClient);
         LmsSync = new LmsReadOnlySyncService(CourseRepository);
+        FileDialogs = fileDialogs ?? new LearnFast.App.Platform.WindowsPlatformFileDialogService();
     }
+
+    public IPlatformFileDialogService FileDialogs { get; }
 
     public string ConfigDirectory { get; }
     public string DataDirectory { get; }

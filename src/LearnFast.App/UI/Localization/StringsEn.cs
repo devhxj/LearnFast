@@ -314,6 +314,15 @@ internal static class StringsEn
         ["diag.requires_rubric_grader"] = "Open-ended questions require rubric grading or self-assessment against the reference answer.",
         ["diag.invalid_rubric"] = "Open-ended questions must define at least one rubric criterion with positive points.",
         ["diag.out_of_tolerance"] = "Numeric value is outside the allowed tolerance.",
-        ["diag.not_equivalent"] = "Expression is not equivalent to the reference answer."
+        ["diag.not_equivalent"] = "Expression is not equivalent to the reference answer.",
+        ["action.saved"] = "Saved to: {0}",
+        ["action.imported_cards"] = "Imported {0} flashcard(s): {1}",
+        ["action.imported_pack"] = "Safely imported external course pack: {0} (origin: external)",
+        ["action.no_course"] = "No course pack selected. Open the sample course first.",
+        ["action.no_exam"] = "No mock exam available to export.",
+        ["action.tts_ready"] = "Speech synthesis ready ({0} bytes).",
+        ["action.lms_deferred"] = "Recorded {0} read-only sync request: live browser login integration is deferred to the final step.",
+        ["action.fsrs_reset"] = "Reset to default FSRS-6 21 weights.",
+        ["action.cancelled"] = "Operation cancelled."
     };
 }
