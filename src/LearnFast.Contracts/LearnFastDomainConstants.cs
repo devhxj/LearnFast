@@ -27,6 +27,17 @@ public static class LearnFastDomainConstants
         public const string NeedsReview = "needs_review";
     }
 
+    /// <summary>资料来源种类。</summary>
+    public static class SourceKinds
+    {
+        public const string Pdf = "pdf";
+        public const string Image = "image";
+        public const string Pptx = "pptx";
+        public const string Docx = "docx";
+        public const string Subtitle = "subtitle";
+        public const string TopicSeed = "topic_seed";
+    }
+
     /// <summary>资料读取与确认状态。</summary>
     public static class SourcePageStatuses
     {

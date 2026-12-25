@@ -115,4 +115,5 @@ public interface ICourseRepository
     Task SaveReviewsAsync(string courseId, ReviewsSnapshotPayload reviews, ReviewLogEntryPayload? appendLog = null, CancellationToken cancellationToken = default);
     Task<ExamInstancePayload?> LoadExamAsync(string courseId, string examId, CancellationToken cancellationToken = default);
     Task SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default);
+    string GetCourseDirectory(string courseId);
 }

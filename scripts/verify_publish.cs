@@ -18,7 +18,7 @@ if (!Directory.Exists(publishDir))
     return 1;
 }
 
-var requiredFiles = new[] { "LearnFast.exe", "e_sqlite3.dll", "vec0.dll" };
+var requiredFiles = new[] { "LearnFast.exe", "e_sqlite3.dll", "vec0.dll", "pdfium.dll", "onnxruntime.dll" };
 var forbiddenFiles = new[] { "LearnFast.App.dll", "LearnFast.dll", "coreclr.dll", "hostfxr.dll" };
 
 foreach (var file in requiredFiles)

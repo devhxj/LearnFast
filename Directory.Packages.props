@@ -16,12 +16,16 @@
     <PackageVersion Include="AwAUI.Arc.StreamMark.RaTeX" Version="0.3.9" />
     <PackageVersion Include="RaTeX" Version="1.0.0" />
 
-    <!-- 存储、检索与版本（Batch C 锁定） -->
+    <!-- 存储、读取、OCR、检索与版本 -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageVersion Include="sqlite-vec" Version="0.1.7-alpha.2.1" />
     <PackageVersion Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
     <PackageVersion Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
     <PackageVersion Include="LibGit2Sharp" Version="0.32.0" />
+    <PackageVersion Include="bblanchon.PDFium.Win32" Version="162.0.8230" />
+    <PackageVersion Include="Sdcb.SimdCodecs" Version="2.1.0" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR" Version="3.0.0" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Small" Version="1.0.0" />
 
     <!-- MAF 代理与工作流（1.29.0） -->
     <PackageVersion Include="Microsoft.Agents.AI" Version="1.29.0" />
