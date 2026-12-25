@@ -94,7 +94,8 @@ flowchart LR
 
 二期按 **M2.1 导师对话、旁问与轻量记忆 → M2.2 增量改课与三方合并撤销 → M2.3 错题本、统计、更多题型与练习模板 → M2.4 本地朗读、录音离线转写、增强模型与 `.lfpack` 分享** 四步推进；三期按 **M3.1 Moodle/Canvas 三层只读接入与日历 → M3.2 笔记/试卷导出与 FSRS 参数拟合** 两步推进。
 
-- **M2.1 当前状态（2026-12-25）**：**代码主干与离线 G7 / 安全 / 无头 UI 验收已落地**（151/151 测试与零告警 `win-x64` NativeAOT `61.30 MB` `--smoke-test` 5/5 通过），含 `MemorySelectionPolicy`（预览与回合共用）、`PromptFenceBuilder` / `TurnTrustState`（围栏闭合转义 + 外部不可信回合强制二次确认）、`TutorRoleRunner`（工具/无工具回退/零工具零记忆旁问/引用过滤）、`TutorService`（审批超时/基线冲突/Git 快照）与 `TutorView`；**待补**：真实桌面窗口多行输入/流式刷新与学习页侧栏联动、在线 API Key 联调及远端推送，详见 [m2-1-report.md](../verification/m2-1-report.md)。
+- **M2.1 当前状态（2026-12-25）**：**代码主干与离线 G7 / 安全 / 无头 UI 验收已落地**（151/151 测试与零告警 `win-x64` NativeAOT `61.30 MB` `--smoke-test` 5/5 通过），含 `MemorySelectionPolicy`（预览与回合共用）、`PromptFenceBuilder` / `TurnTrustState`（围栏闭合转义 + 外部不可信回合强制二次确认）、`TutorRoleRunner`（工具/无工具回退/零工具零记忆旁问/引用过滤）、`TutorService`（审批超时/基线冲突/Git 快照）与 `TutorView`；**待补**：真实桌面窗口流式调用联动、在线 API Key 联调及远端推送，详见 [m2-1-report.md](../verification/m2-1-report.md)。
+- **M2.2 与桌面交互打磨当前状态（2026-12-25）**：**已落地并更新纯净分发包 `artifacts/dist-win-x64-core`**（160/160 测试 0 警告、`LearnFast.exe` `61.52 MB` 零告警 `verify_publish.cs --dist` 与 `--smoke-test` 5/5 通过），含 `ThreeWayMergeEngine`、`CourseEditService`（显式操作类型、白名单、差异预览、覆盖/外部二次确认、Git 新提交撤销与 `in_progress` 崩溃恢复）、`GitCourseHistoryService` 只读历史与差异、`CreateIncrementalEditAgent`、全局快捷键、`TextArea`/`Input` 控件、流式缓冲与学习页右侧导师/旁问栏；**待补**：真实桌面手测、LLM 在线改课规划联调与远端推送，详见 [m2-2-report.md](../verification/m2-2-report.md)。
 
 一期编码时必须一次留好以下六处接缝，避免二、三期破坏持久化兼容：
 
