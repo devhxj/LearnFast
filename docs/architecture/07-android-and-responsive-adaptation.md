@@ -24,6 +24,10 @@ LearnFast（学得快）不仅面向 Windows x64 桌面端，同时在架构与 
 
 - **安全区与软键盘避让**：`SafeAreaInsets(Top, Bottom, Left, Right, KeyboardBottom)` 通过 `EffectiveBottom = max(Bottom, KeyboardBottom)` 统一避让 Android 状态栏、刘海/挖孔、全面屏手势条与弹出的 IME 软键盘。
 - **动态旋屏与分屏**：宿主在窗口尺寸变化、屏幕旋转、折叠屏展开或软键盘显隐时调用 `MainPage.UpdateViewport(ViewportMetrics)`，驱动导航壳层与各子视图即时重排。
+- **Android 系统返回栈与优先级**（[NavigationHistoryStack.cs](../../src/LearnFast.Core/Layout/NavigationHistoryStack.cs) + `MainPage.HandleBackNavigation()`）：按「关闭学习页引用抽屉 → 关闭导师侧栏 → 退出临时旁问 → 弹出历史返回栈 → 退回今日根页 → 交还系统退出」优先级响应系统返回键与手势侧滑返回，并在手机顶栏与平板导航轨显示返回按钮。
+- **触控手势与相机拍照导入**（[ReviewGestureController.cs](../../src/LearnFast.Core/Layout/ReviewGestureController.cs)、[IPlatformMediaCaptureService.cs](../../src/LearnFast.Core/Abstractions/IPlatformMediaCaptureService.cs)）：闪卡复习页支持轻触翻转、翻开后四向滑动评分（左重来 / 右良好 / 上容易 / 下困难，拒绝斜滑与未翻面误触）；新建课程页预留「拍照导入白板/讲义」入口。
+- **移动端生命周期与低内存协同**（[IAppLifecycleCoordinator.cs](../../src/LearnFast.Core/Abstractions/IAppLifecycleCoordinator.cs) + [AppLifecycleCoordinator.cs](../../src/LearnFast.App/Composition/AppLifecycleCoordinator.cs)）：在 Android `OnPause`/`OnStop` 切后台时自动落盘未交卷模拟考草稿与剩余时间并暂停活跃做熟任务，在 `OnTrimMemory` 低内存时清理非关键缓存而不丢弃用户草稿。
+- **工程条件依赖守卫**（[LearnFast.Infrastructure.csproj](../../src/LearnFast.Infrastructure/LearnFast.Infrastructure.csproj)）：已对 `sqlite-vec`、`LibGit2Sharp` 与 `bblanchon.PDFium.Win32` 及对应桌面适配器源码加上 `-android`/`-ios` 条件排除，确保未来多目标构建不引入 Win32 原生库。
 
 ## 跨平台依赖与原生边界矩阵（已核实）
 

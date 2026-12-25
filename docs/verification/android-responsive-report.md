@@ -6,13 +6,19 @@
 
 ## 验证结果总览（2026-12-25）
 
-- **G1 构建**：`dotnet build LearnFast.slnx --no-restore` → **0 警告、0 错误**（全 7 工程）。
-- **G2 全量测试**：`dotnet test --solution LearnFast.slnx --no-build` → `Passed: 222, Failed: 0, Skipped: 0`（`LearnFast.Tests`: 119、`LearnFast.IntegrationTests`: 103，耗时 `7s 809ms`）。
+- **G1 构建**：`dotnet build LearnFast.slnx --no-restore` → **0 警告、0 错误**（全 7 工程，含 `LearnFast.Infrastructure.csproj` 平台条件守卫）。
+- **G2 全量测试**：`dotnet test --solution LearnFast.slnx --no-build` → `Passed: 225, Failed: 0, Skipped: 0`（`LearnFast.Tests`: 121、`LearnFast.IntegrationTests`: 104，耗时 `9s 085ms`）。
+- **新增移动交互与生命周期验证**：
+  - `NavigationHistoryStack` 去重、上限 32 裁剪、弹栈与重置；
+  - `MainPage.HandleBackNavigation()` 优先级返回链（关闭引用抽屉 → 退回课程页 → 退回今日根页 → 交还系统返回 `false`）；
+  - `ReviewGestureController` 轻触翻转、未翻面滑动拦截、四向滑动映射 FSRS 1–4 档与斜滑/抖动过滤；
+  - `AppLifecycleCoordinator` 切后台自动落盘未交卷模拟考草稿/剩余时间并暂停做熟、`OnLowMemory()` 清理回调与 `OnResuming()` 记录。
+- **本机 Android 环境探测**：`%LOCALAPPDATA%\Android\Sdk`（含 `adb.exe` 与 `android-24/25/29/34/35` 平台）已存在，但当前 `JAVA_HOME` 为 JDK 8 且 `dotnet workload list` 未安装 `android` 工作负载。
 - **G4 多形态无头渲染**（[AndroidReadinessAndResponsiveUiTests.cs](../../tests/LearnFast.IntegrationTests/AndroidReadinessAndResponsiveUiTests.cs)）：
   - 覆盖手机竖屏 `390×844`（学习/复习/读取检查/统计，暖纸与松墨双主题）、平板竖屏 `768×1024`、平板横屏 `1280×800` 与桌面 `1024×680` 共 7 组 `AwAUI.Headless` 实渲染断言，及动态 `MainPage.UpdateViewport(...)` 旋屏/展开切壳验证。
   - UI 层硬编码中文零残留测试（`UiViewsContainZeroHardcodedCjkStringLiterals`）继续通过。
 - **G5 调度优化实测**：优化 `BetaMasteryCalculator.LogGamma` 静态系数表、`Beta(1,1)` 闭式分位数与 `DailyPlanScheduler` $O(T)$ 先修集合后，1,000 张闪卡 + 20 主题今日计划编排均值由 `2.053 ms` 降至 **`0.051 ms`**（预算 `< 10 ms`）。
-- **Release `win-x64` NativeAOT 回归**：`artifacts/dist-win-x64-core`（`LearnFast.exe` `65.04 MB`）通过 `verify_publish.cs --dist` 零 `IL/NU/CS/MAAI` 告警断言与 `--smoke-test` 5/5 PASS。
+- **Release `win-x64` NativeAOT 回归**：`artifacts/dist-win-x64-core`（`LearnFast.exe` `65.05 MB`）通过 `verify_publish.cs --dist` 零 `IL/NU/CS/MAAI` 告警断言与 `--smoke-test` 5/5 PASS。
 
 ## 已落地代码
 
