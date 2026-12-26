@@ -30,7 +30,26 @@
 设计之初定下了一条原则，**只要有一个普通文本模型，配合本机自带的识别、判分、调度和本地 SVG 绘图，所有功能就都必须能正常使用**。视觉理解、图像生成和在线语音都是可选项，由你按需逐项开启。不开它们，画面会朴素些，或者少一点自动化，但不会有任何功能因此失效。
 
 > [!NOTE]
-> **项目目前仍在早期阶段（2026-12-26）**。M0 技术验证以及一、二、三期的主要代码已经写完，全部工程编译通过，239 项自动化测试也在本机跑通了。不过，真实桌面窗口的交互体验、接上真实的在线模型 API Key、把下载好的本地 ONNX 模型真正接进程序、连接真实的学习平台账号，以及编译 Android 安装包，这几项目前都还没有实测过。具体进展见[当前状态](#当前状态)。
+> **项目目前仍在早期阶段（2026-12-26）**。M0 技术验证以及一、二、三期的主要代码已经写完，全部工程编译通过，253 项自动化测试也在本机跑通了。不过，真实桌面窗口的交互体验、接上真实的在线模型 API Key、把下载好的本地 ONNX 模型真正接进程序、连接真实的学习平台账号，以及编译 Android 安装包，这几项目前都还没有实测过。具体进展见[当前状态](#当前状态)。
+
+## 界面预览
+
+采用**「画中浮墨 · 无框诗卷」**中国现代水印木刻风格，内置「宣纸晴岚（晴空桦林·湖心晨思）」与「松墨月岚（雪夜钟楼·疏枝暖灯）」两幅由 `AwA.Arc` 合成器动效实时驱动的全屏活画卷，控件化为轻透宣纸薄纱与水墨细线自然融于画中（以下图片均为 `AwAUI.Headless` 实机渲染图）：
+
+| 宣纸晴岚 · 今日学习台（暖纸） | 松墨月岚 · 今日学习台（深色） |
+| :---: | :---: |
+| ![宣纸晴岚今日学习台](docs/assets/screenshots/today-warm.png) | ![松墨月岚今日学习台](docs/assets/screenshots/today-pine.png) |
+| **沉浸学习页 · 无框水彩题图与小猫头鹰书童** | **FSRS-6 复习诗笺 · 雪夜钟楼暖灯** |
+| ![水彩学习页](docs/assets/screenshots/study-warm.png) | ![雪夜复习诗笺](docs/assets/screenshots/review-pine.png) |
+
+<details>
+<summary>展开查看平板横屏与手机竖屏自适应实机渲染</summary>
+
+| 平板横屏（1024×768 · 薄纱侧轨） | 手机竖屏（390×844 · 胶囊底栏） |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/tablet-study-warm.png" alt="平板学习页" width="520" /> | <img src="docs/assets/screenshots/phone-today-warm.png" alt="手机今日页" width="210" /> |
+
+</details>
 
 ## 它能做什么
 
@@ -86,7 +105,7 @@ artifacts/win-x64-aot/LearnFast.exe --smoke-test
 
 ## 当前状态
 
-截至 **2026-12-26**，本机已经验证通过全部 8 个工程的零警告、零错误编译，以及 239 项自动化测试（单元测试 127 项，集成测试 112 项），其中包括关闭全部增强模型、仅用模拟文本模型的基线回归 G7。最近一次 Release `win-x64` NativeAOT 发布也通过了校验，没有出现 IL 裁剪或动态代码告警，`--smoke-test` 5/5 全部通过。
+截至 **2026-12-26**，本机已经验证通过全部 8 个工程的零警告、零错误编译，以及 253 项自动化测试（单元测试 127 项，集成测试 126 项），其中包括关闭全部增强模型、仅用模拟文本模型的基线回归 G7。最近一次 Release `win-x64` NativeAOT 发布也通过了校验，没有出现 IL 裁剪或动态代码告警，`--smoke-test` 5/5 全部通过。
 
 每次合入代码和发布前，都会对照 [06 的七道验收闸门](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门)逐项检查（G1–G7，涵盖构建、全量测试、业务与安全、界面、性能、文档和基线回归）。下面这几块目前**还没有在真实环境里测过**，先把边界交代清楚，方便你评估它现在是否适合自己使用。
 
@@ -109,6 +128,7 @@ artifacts/win-x64-aot/LearnFast.exe --smoke-test
 | Android 适配与响应式布局 | 手机、平板、桌面三形态自适应、返回栈、滑动复习、切后台自动保存、快照式课程历史 | 代码完成（未装 Android 工作负载，未编译 APK） | [Android](docs/verification/android-responsive-report.md) |
 | CI 与发布打包 | GitHub Actions CI、AVX2 / 无 AVX2 双分发包、许可清单与原文内嵌、诊断本地化、原生文件对话框 | 完成 | [自动化验证](docs/verification/automated-completion-report.md) · [离线加固](docs/verification/offline-hardening-report.md) |
 | 全面代码评审与优化 | 统一外网地址校验、路径沙箱加固、并发与原子写入修复、关键路径性能优化 | 完成 | [代码评审](docs/verification/code-review-and-optimization-report.md) |
+| 水印木刻艺术界面与动效 | 「画中浮墨·无框诗卷」双主题活画卷、去框宣纸薄纱融合、原创矢量插画与 `AwA.Arc` 物理弹簧/呼吸动效 | 完成（无头实机渲染与隔帧动态验证通过；真实 GPU 窗口手测待做） | [界面设计](docs/verification/ui-alignment-redesign-report.md) |
 | 本地模型 | 六类模型下载到 `models/` 并逐个核验，嵌入用真实权重测试通过 | 模型就绪，应用尚未接入 | [本地模型](docs/verification/local-models-report.md) |
 
 ## 本地模型

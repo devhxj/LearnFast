@@ -30,7 +30,26 @@ That is what led to this local-first desktop app. You bring in your handouts, sl
 From the start, the design followed one clear principle: **every feature must work with nothing more than a standard text model, built-in local capabilities, and local SVG drawing.** Vision models, image generation, and cloud speech are strictly optional upgrades you turn on one by one. Leaving them off may make visuals simpler or reduce automation, yet no feature ever stops working because of it.
 
 > [!NOTE]
-> **Early-stage notice (2026-12-26).** M0 technical verification and the main codebase for Phases 1–3 are written, with a clean build and 239 passing automated tests on one development machine. However, live desktop window behavior, real online API keys, connecting the downloaded local ONNX models inside the app, real LMS accounts, and Android APK builds have not been tested on real hardware yet. See [Current Status](#current-status) for details.
+> **Early-stage notice (2026-12-26).** M0 technical verification and the main codebase for Phases 1–3 are written, with a clean build and 253 passing automated tests on one development machine. However, live desktop window behavior, real online API keys, connecting the downloaded local ONNX models inside the app, real LMS accounts, and Android APK builds have not been tested on real hardware yet. See [Current Status](#current-status) for details.
+
+## Interface Preview
+
+Designed around **modern Chinese watermark woodblock prints and serene open-canvas composition**, LearnFast ships two living `AwA.Arc`-animated full-canvas themes — **Warm Paper** (*Birch Sky & Misty Lake*) and **Pine Ink** (*Snowy Night Clocktower*) — where translucent xuan-paper veils and hairline editorial layouts merge organically with the artwork (all screenshots rendered directly via `AwAUI.Headless`):
+
+| Warm Paper · Today Workspace | Pine Ink · Today Workspace |
+| :---: | :---: |
+| ![Warm Paper Today Workspace](docs/assets/screenshots/today-warm.png) | ![Pine Ink Today Workspace](docs/assets/screenshots/today-pine.png) |
+| **Interactive Watercolor Study · Borderless Diagrams & Owl Tutor** | **FSRS-6 Review Plaque · Snowy Night Lantern Glow** |
+| ![Watercolor Study View](docs/assets/screenshots/study-warm.png) | ![Pine Ink Review View](docs/assets/screenshots/review-pine.png) |
+
+<details>
+<summary>Show adaptive tablet landscape & phone portrait renders</summary>
+
+| Tablet Landscape (1024×768 · Frosted Rail) | Phone Portrait (390×844 · Bottom Bar) |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/tablet-study-warm.png" alt="Tablet Study View" width="520" /> | <img src="docs/assets/screenshots/phone-today-warm.png" alt="Phone Today View" width="210" /> |
+
+</details>
 
 ## What It Does
 
@@ -86,7 +105,7 @@ artifacts/win-x64-aot/LearnFast.exe --smoke-test
 
 ## Current Status
 
-As of **2026-12-26**, local verification on one development machine passes across all 8 projects with zero warnings and zero errors, 239 passing automated tests (127 unit, 112 integration), and baseline regression gate G7 (all enhancement models off, simulated text model only). The latest Release `win-x64` NativeAOT publish also passes verification with zero IL trimming or dynamic-code warnings and 5/5 on `--smoke-test`.
+As of **2026-12-26**, local verification on one development machine passes across all 8 projects with zero warnings and zero errors, 253 passing automated tests (127 unit, 126 integration), and baseline regression gate G7 (all enhancement models off, simulated text model only). The latest Release `win-x64` NativeAOT publish also passes verification with zero IL trimming or dynamic-code warnings and 5/5 on `--smoke-test`.
 
 Every merge and release checks the [seven acceptance gates in 06](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门) (G1–G7 covering build, full tests, domain and security, UI, performance, docs, and baseline regression). Several areas have **not yet been verified in real-world use**, laid out clearly below so you can judge whether it fits your needs today.
 
@@ -109,6 +128,7 @@ Every merge and release checks the [seven acceptance gates in 06](docs/architect
 | Android and responsive layout | Phone, tablet, and desktop adaptive layouts; back stack, swipe review, background autosave; snapshot course history without LibGit2Sharp | Code complete (no Android workload installed, APK unbuilt) | [Android](docs/verification/android-responsive-report.md) |
 | CI and release packaging | GitHub Actions CI, AVX2 and no-AVX2 bundles, license manifest with embedded texts, localized diagnostics, native Windows file dialogs | Complete | [Automated checks](docs/verification/automated-completion-report.md) · [Offline hardening](docs/verification/offline-hardening-report.md) |
 | Full-repo review and hardening | Unified outbound URL validation, path sandboxing, concurrency and atomic-write fixes, performance work on critical paths | Complete | [Code review](docs/verification/code-review-and-optimization-report.md) |
+| Watermark woodblock UI & Arc motion | Dual-theme animated full-canvas art, frameless translucent xuan-paper layouts, original vector illustrations, and `AwA.Arc` spring/ambient motion | Complete (headless renders & live motion verified; live GPU window check pending) | [UI design](docs/verification/ui-alignment-redesign-report.md) |
 | Local models | Six model sets downloaded to `models/` and checksum-verified; embedding tested with real weights | Models ready, not connected inside the app yet | [Local models](docs/verification/local-models-report.md) |
 
 ## Local Models
