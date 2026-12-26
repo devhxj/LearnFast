@@ -9,6 +9,7 @@
 *.json text eol=lf
 *.md text eol=lf
 *.png binary
+*.ico binary
 *.webp binary
 *.jpg binary
 *.pdf binary

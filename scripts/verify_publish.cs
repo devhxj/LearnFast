@@ -47,7 +47,7 @@ else
 
 if (distMode)
 {
-    foreach (var extraReq in new[] { "THIRD_PARTY_NOTICES.txt", "SHA256SUMS.txt" })
+    foreach (var extraReq in new[] { "LICENSE.txt", "NOTICE.txt", "THIRD_PARTY_NOTICES.txt", "SHA256SUMS.txt" })
     {
         if (!File.Exists(Path.Combine(publishDir, extraReq)))
         {
@@ -107,6 +107,6 @@ if (errors.Count > 0)
 }
 
 Console.WriteLine(distMode
-    ? "[verify] PASS: NativeAOT 纯净分发包（白名单原生库、第三方许可全文、SHA256SUMS、无 .pdb/.lib/.enc、零告警）断言全部通过。"
+    ? "[verify] PASS: NativeAOT 纯净分发包（白名单原生库、项目许可证与附加条款、第三方许可全文、SHA256SUMS、无 .pdb/.lib/.enc、零告警）断言全部通过。"
     : "[verify] PASS: NativeAOT 发布产物与零告警断言全部通过。");
 return 0;

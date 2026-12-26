@@ -45,3 +45,6 @@ runs/
 dist/
 *.nupkg
 *.snupkg
+
+# 作者的学习资料不入库：《深入理解 AI Agent》的官方开源 PDF 只在本机使用，来源见 README 的起因
+/docs/AI-Agents-in-Depth-zh-CN.pdf

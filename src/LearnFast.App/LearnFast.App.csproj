@@ -3,6 +3,8 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>LearnFast.App</RootNamespace>
     <AssemblyName>LearnFast</AssemblyName>
+    <!-- 可执行文件与窗口的图标，随 NativeAOT 发布一并保留；修改版必须换成自己的图标，见 NOTICE.md。 -->
+    <ApplicationIcon>..\..\assets\brand\learnfast.ico</ApplicationIcon>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <IlcInstructionSet Condition="'$(Configuration)' == 'Release'">avx2</IlcInstructionSet>
     <OptimizationPreference Condition="'$(Configuration)' == 'Release'">Size</OptimizationPreference>

@@ -1,5 +1,6 @@
 using AwAUI;
 using AwAUI.Desktop;
+using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Pages;
 
 namespace LearnFast.App;
@@ -22,11 +23,13 @@ public static class Program
         }
 
         var softwareMode = HasFlag(args, "--software");
+        // 运行时要先于窗口配置创建：它按保存的设置或系统区域选定界面语言，窗口标题随后才能取到对应语言的 app.title。
+        using var runtime = new LearnFast.App.Composition.DesktopAppRuntime();
         var builder = AwAppBuilder.Create()
             .UseAppId("LearnFast")
             .UseWindow(options =>
             {
-                options.Title = "LearnFast";
+                options.Title = AppStrings.Get("app.title");
                 options.Size = new Size(1024, 680);
             });
 
@@ -35,7 +38,6 @@ public static class Program
             builder.UseSoftwareRenderer();
         }
 
-        using var runtime = new LearnFast.App.Composition.DesktopAppRuntime();
         return builder.Run(args, _ => new MainPage
         {
             SoftwareMode = softwareMode,

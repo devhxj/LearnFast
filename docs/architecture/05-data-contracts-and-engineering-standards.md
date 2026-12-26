@@ -18,6 +18,8 @@
 | `asr/config.enc` | 语音输入配置：语言、快捷键、模型目录，在线模式下的密钥 |
 | `models/bge-reranker-base-int8/` | 按需下载的重排模型 |
 
+开发机上，各类本地模型统一放在仓库根目录的 `models/`（不入库），目录布局、固定版本、校验值与许可核对见[本地模型验证报告](../verification/local-models-report.md)。
+
 | 相对数据目录的路径 | 用途 |
 |---|---|
 | `library.json` | 课程库索引 |
@@ -263,7 +265,7 @@
 
 ## 第三方许可
 
-分发前逐一核对下表，并遵守两条随包要求：一是构建时自动生成**第三方许可全文文件**，列出包内全部依赖的名称、版本、许可和全文并随安装目录分发；二是对任何从宽松许可上游改编的文件，在声明清单与文件头**逐处列明来源**。
+分发前逐一核对下表，并遵守三条随包要求：一是构建时自动生成**第三方许可全文文件**，列出包内全部依赖的名称、版本、许可和全文并随安装目录分发；二是对任何从宽松许可上游改编的文件，在声明清单与文件头**逐处列明来源**；三是 `scripts/package_release.cs` 把仓库根目录的 `LICENSE` 和 `NOTICE.md` 以 `LICENSE.txt`、`NOTICE.txt` 放进分发包，`scripts/verify_publish.cs --dist` 校验它们存在，发布页上二进制与同一标签的源码放在一处（GitHub Release 会自动附上源码包）。
 
 | 组件 | 许可 | 注意 |
 |---|---|---|
@@ -282,9 +284,11 @@
 | Markdig | BSD-2-Clause | — |
 | LibGit2Sharp | MIT | 它带入的 libgit2 是 GPL-2.0 附链接例外，随二进制分发时需遵守该例外的条款 |
 | KokoroSharp | MIT | 它依赖的 NumSharp、NAudio、Silk.NET 各有自己的许可，分发前一并核对 |
-| Kokoro 语音模型与音色 | Apache-2.0 | 随完整包分发或按需下载时带上许可说明 |
+| Kokoro 语音模型与音色 | Apache-2.0 | 模型与音色为 Apache-2.0。sherpa-onnx 的多语言包另带 `espeak-ng-data/`（espeak-ng，GPL-3.0，包内没有许可说明）和 CppJieba 词典（MIT）；随完整包分发或按需下载时带上各自的许可说明，作者的授权不覆盖这些第三方数据 |
 | sherpa-onnx 及其各平台 runtime 包 | Apache-2.0 | 语音识别、静音检测，以及可选的语音合成 |
-| 语音识别模型 | 随模型的许可 | Zipformer、SenseVoice 等模型的许可各不相同，下载和分发时逐个核对 |
-| BGE Small、BGE Reranker | 随模型的许可 | 下载和分发时保留许可文件 |
+| 语音识别模型 | 随模型的许可 | Zipformer 双语流式模型为 Apache-2.0；SenseVoiceSmall 采用 FunASR 模型开源协议 v1.1，允许商用与再分发，要求署名并保留模型名称，另含不得诋毁、违约自动终止、协议可修订等条款；Silero VAD 为 MIT。已核对的来源、版本与校验值见[本地模型验证报告](../verification/local-models-report.md) |
+| BGE Small、BGE Reranker | MIT | 上游 BAAI 的模型卡声明 MIT；Hugging Face 上的 ONNX 转换仓库未声明许可。下载和分发时保留上游的许可说明 |
 
 aula 是 AGPL-3.0-only，AwA.Code 没有许可证文件。LearnFast 不包含这两个项目的任何代码、提示词或素材。
+
+LearnFast 自身的代码以 **AGPL-3.0-only** 授权，全文见仓库根目录 `LICENSE`。`NOTICE.md` 依据 AGPL 第 7 条附加两条：名称与图标（`assets/brand/` 下的美术作品）不随许可证授权，修改版必须改名、换图标并标明自己是修改版。另向需要闭源使用的用户提供商业授权。双授权成立的前提是 `src/` 下每一行代码的版权都属于项目作者：因此不引入来源或许可不明的代码；接收外部贡献前先签署贡献者许可协议，否则这部分代码不能进入商业授权版本。

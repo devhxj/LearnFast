@@ -34,6 +34,13 @@ public sealed class AppShellAndSpeechM15Tests
         Assert.Equal("今日", AppStrings.Get("nav.today"));
         Assert.Equal("设置", AppStrings.Get("settings.title"));
         Assert.Equal("按住 F9 说话", AppStrings.Get("mic.hold_hint"));
+
+        // 产品中文名只定义一次：简体中文文案引用同一常量，其他语言界面显示英文名；窗口标题读 app.title，见 01 · 一句话定位。
+        // 按语言显式取值，不依赖运行测试的机器是什么系统语言。
+        Assert.Equal("学得快", AppStrings.ProductDisplayName);
+        Assert.Equal(AppStrings.ProductDisplayName, AppStrings.GetForCulture("app.title", LearnFast.Contracts.LearnFastDomainConstants.UiLocales.ZhHans));
+        Assert.Equal($"欢迎使用{AppStrings.ProductDisplayName}", AppStrings.GetForCulture("onboarding.title", LearnFast.Contracts.LearnFastDomainConstants.UiLocales.ZhHans));
+        Assert.Equal("LearnFast", AppStrings.GetForCulture("app.title", LearnFast.Contracts.LearnFastDomainConstants.UiLocales.En));
     }
 
     [Theory]
