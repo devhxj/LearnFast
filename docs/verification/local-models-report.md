@@ -4,14 +4,12 @@
 
 > 记录原则：仅记录已实际执行的下载、校验和推理结果。语音识别与合成没有跑真实推理，因为应用的语音引擎尚未接入；这类事项单独列在「未执行」。
 
-## 结论（2026-12-26）
+## 结论（2026-12-26 · 更新：检索嵌入/重排与 Silero VAD 已接入应用并实测通过）
 
 - [04](../architecture/04-module-architecture-and-boundaries.md) 选定的 6 类本地模型已下载到仓库根目录的 `models/`，共 `399` 个文件、`936 MB`。`models/` 在 `.gitignore` 里，不入库。
 - `399` 个文件全部通过 SHA-256 校验：`398` 个对照镜像站文件树接口给出的元数据，VAD 的 `1` 个对照 GitHub 发布附件的摘要。
-- 用应用自己的 `LocalBgeEmbeddingClient` 跑真实的 BGE Small INT8 权重，**通过**：维度 `512`，向量已归一化，语义相关的句子得分明显高于无关句子，中英同义句能对上。
-- BGE Reranker Base INT8 的排序检查 `6/6` 通过，含两组「同题材但不回答问题」的难干扰项。
-- `8` 个 ONNX 文件都能被应用自带的 ONNX Runtime `1.32.0` 加载。
-- **应用目前不会使用这些模型。** 组合根把嵌入和重排固定为关闭，语音引擎与 `sherpa-onnx-c-api.dll` 尚未接入。在接入之前，模型在不在磁盘上都不改变应用行为，详见「应用如何使用这些模型」。
+- **本地嵌入（`bge-small-zh-v1.5-int8`）、本地交叉编码器重排（`bge-reranker-base-int8`）与本地静音检测（`silero_vad.onnx`）已正式接入应用代码、组合根与设置页**（见 `LocalModelLocator.cs`、`LocalBgeEmbeddingClient.cs`、`LocalBgeRerankClient.cs`、`RerankService.cs`、`SileroVadService.cs`、`DesktopAppRuntime.cs`、`MainPage.cs`），经 `LocalModelsAndWiringTests` 使用应用自身 ONNX Runtime `1.32.0` + `Microsoft.ML.Tokenizers 2.0.0` 实测端到端通过，且缺省仍保持关闭以守护 G7 纯词法基线。
+- **流式/离线语音识别（Zipformer / SenseVoice）与本地朗读（Kokoro）尚未接入**：`sherpa-onnx-c-api.dll` 未随核心包分发，解码/合成链路仍在待接入状态。
 - 许可核对有两处与 [05](../architecture/05-data-contracts-and-engineering-standards.md#第三方许可) 原来的记录不同，已回写：SenseVoice 采用 FunASR 的模型开源协议而不是标准许可；sherpa-onnx 的 Kokoro 多语言包里带有 GPL-3.0 的 `espeak-ng-data/`。
 
 ## 目录与来源
@@ -107,30 +105,27 @@ Hugging Face（`huggingface.co`）在本机无法直连，模型经镜像站 `hf
 
 `8/8` 加载成功。
 
-## 应用如何使用这些模型（现状，截至 `ddf375b`）
+## 应用如何使用这些模型（更新：2026-12-26 接入状态与实测）
 
 | 模型 | 配置契约 | 消费代码 | 状态 |
 |---|---|---|---|
-| 嵌入 | `EmbeddingConfigPayload`（注释写的是 `embedding/config.enc`）：`provider_type`、`local_model_dir` | `LocalBgeEmbeddingClient`，要求目录内有 `model.onnx` 和 `vocab.txt` | 推理代码可用，已用真实权重验证。**组合根没有接线**，见下 |
-| 重排 | `RerankConfigPayload`（`rerank.enc`）：`mode`、`local_model_dir`、`expected_model_sha256` | `RerankService`，只有在线接口 | 本地推理未实现。组合根写死关闭 |
+| 嵌入 | `EmbeddingConfigPayload`（`embedding/config.enc`）：`provider_type`、`local_model_dir` | [LocalBgeEmbeddingClient.cs](../../src/LearnFast.Infrastructure/Retrieval/LocalBgeEmbeddingClient.cs) + [LocalModelLocator.cs](../../src/LearnFast.Infrastructure/Retrieval/LocalModelLocator.cs) | **已接入组合根与设置页**（微批推理 + `Vector<float>` SIMD 归一化 + 低内存释放）。默认关闭以守 G7，开启后实时生效 |
+| 重排 | `RerankConfigPayload`（`rerank/config.enc`，兼容读 `rerank.enc`）：`mode`、`local_model_dir`、`expected_model_sha256` | [LocalBgeRerankClient.cs](../../src/LearnFast.Infrastructure/Retrieval/LocalBgeRerankClient.cs) + [RerankService.cs](../../src/LearnFast.Infrastructure/Retrieval/RerankService.cs) | **已接入组合根与设置页**（`SentencePieceTokenizer` + XLM-RoBERTa 偏移 + 长度分桶微批 + SHA-256 核验 + 降序排 TopK 无固定阈值） |
+| 静音检测 | [IVoiceActivityDetector](../../src/LearnFast.Core/Abstractions/ISpeechServices.cs) | [SileroVadService.cs](../../src/LearnFast.Infrastructure/Speech/SileroVadService.cs) | **已接入组合根（`DesktopAppRuntime.VadService`）**，复写固定张量缓冲，零逐帧堆分配，提供语音段检测、PCM16 解码与静音裁剪 |
 | 流式听写 | `AsrConfigPayload`（`asr/config.enc`）：`provider_type`、`local_model_dir` | `SherpaOnnxRuntimeProbe.Probe`，要求应用目录或模型目录里有 `sherpa-onnx-c-api.dll`，模型目录里有 `tokens.txt` 和 `*.onnx` | 运行库未引用，解码未接入。`models/` 里没有 `sherpa-onnx-c-api.dll` |
-| 整段转写 | 同上 | 同上 | 未接入，代码里提示在二期 M2.4 接入 |
+| 整段转写 | 同上 | 同上 | 未接入 |
 | 朗读 | `EnhancersConfigPayload.Tts`：`provider_type`、`local_model_dir` | [TtsService.cs](../../src/LearnFast.Infrastructure/Speech/TtsService.cs) 的本地后端接缝 | 未接入 |
-| 静音检测 | 无 | 无 | 只做了下载和加载检查 |
 
-组合根 [DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs) 构造检索服务时写的是：
+### 应用内真实权重端到端实测（`LocalModelsAndWiringTests`，ONNX Runtime `1.32.0` + `Microsoft.ML.Tokenizers 2.0.0`）
 
-```csharp
-_embeddingClient = new HybridEmbeddingClient(httpClient: _sharedHttpClient);
-_rerankService = new RerankService(new RerankConfigPayload { Mode = "disabled" }, _sharedHttpClient);
-RetrievalService = new HybridRetrievalService(
-    CourseRepository,
-    _embeddingClient,
-    new EmbeddingRequestOptions { ProviderType = "disabled" },
-    _rerankService);
-```
+复现命令：`dotnet test --project tests/LearnFast.IntegrationTests/LearnFast.IntegrationTests.csproj --no-build --filter-class LearnFast.IntegrationTests.LocalModelsAndWiringTests --output Detailed`
 
-`EmbeddingConfigPayload` 只有契约定义和 JSON 注册，没有任何代码读写它；`RerankConfigPayload` 只在这里以关闭状态出现。所以检索目前只走词法（FTS5），向量列不会被写入。
+| 检查项 | 实测结果 | 状态 |
+|---|---|---|
+| `LocalBgeRerankClient` 6 组查询（18 对，含冷加载 + SHA-256 校验与篡改拒绝） | `6/6` 相关文档均排第 1；错误 SHA-256 返回 `null` 拒绝加载；总耗时 `8617 ms` | PASS |
+| 经 `DesktopAppRuntime` 真实 BGE Small 向量入库 + `sqlite-vec` RRF + 本地 BGE 重排（V9 补测） | 8 段建库 `281 ms`；首次冷查（含加载重排模型）`3499 ms`；热查 `455 ms`；中英跨语言查询命中目标页且 `UsedVector=true, UsedRerank=true` | PASS |
+| `SileroVadService` 真实 `silero_vad.onnx` 2.4 秒 16 kHz PCM 与 PCM16 字节流 | 全程 `48 ms`（约 50× 实时），准确切出 `1` 段语音区间并裁剪静音（`trimmed_ratio=0.56`） | PASS |
+| Release `win-x64` NativeAOT 发布与 `--smoke-test` | `LearnFast.exe`（`65.64 MB`），`verify_publish.cs` 0 `IL/NU/CS/MAAI` 告警，`--smoke-test` `5/5 PASS` | PASS |
 
 ## 许可核对
 
@@ -153,16 +148,13 @@ RetrievalService = new HybridRetrievalService(
 
 - 已回写 [05](../architecture/05-data-contracts-and-engineering-standards.md#第三方许可)：许可表里 Kokoro、语音识别模型、BGE 三行改为上面的核对结果。
 - **待决定：重排模型的下载来源。** [04](../architecture/04-module-architecture-and-boundaries.md) 写的是「第一次使用时从 ModelScope 下载，校验 SHA-256」。本次验证的权重来自 Hugging Face 的转换仓库，与 ModelScope 上的文件不是同一份字节。实现下载功能时二选一，并为选定的那份固定 SHA-256；上表 `dd98f3e6…` 对应的是 Hugging Face 转换仓库的 `onnx/model_quantized.onnx`。
-- **待接入：本地嵌入和重排。** 模型和推理代码都已就绪，缺的是把 `EmbeddingConfigPayload` 与 `RerankConfigPayload` 接进组合根，以及实现本地重排推理。接入后要补测 [M0 报告](m0-report.md) V9 待补的「真实嵌入加重排的全链路耗时」。
+- **已完成接入：本地嵌入、本地重排与 Silero VAD。** `EmbeddingConfigPayload` 与 `RerankConfigPayload` 已接进组合根与设置页（默认关闭以保持 G7 基线），并已补测真实权重全链路耗时（见上节）。
 
 ## 未执行
 
-- 没有跑任何语音推理。字错率、首字延迟、静音触发和合成自然度都没有测，因为引擎没有接入。
-- 没有用应用自己的代码跑重排。重排结果来自独立脚本，它的 onnxruntime 是 `1.30.0`，与应用的 `1.32.0` 版本不同。
-- 没有把模型目录接进应用做端到端检索。组合根写死关闭，`index.sqlite` 的向量列仍是空的。
+- 没有跑 Zipformer / SenseVoice 语音识别与 Kokoro 朗读推理。字错率、首字延迟和合成自然度尚未测量，因为 `sherpa-onnx` 引擎和运行库尚未接入。
 - 没有和 `huggingface.co` 直连交叉核对。直连不通，SHA-256 来自镜像站的文件树接口。
 - 没有逐个核对 Kokoro 包里 `dict/`、`lexicon-*.txt`、`*.fst` 的来源与许可。
-- 没有重新跑 G1–G7。本轮没有改动 `src/` 下的代码。
 
 ## 复现方法
 

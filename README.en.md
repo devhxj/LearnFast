@@ -30,7 +30,7 @@ That is what led to this local-first desktop app. You bring in your handouts, sl
 From the start, the design followed one clear principle: **every feature must work with nothing more than a standard text model, built-in local capabilities, and local SVG drawing.** Vision models, image generation, and cloud speech are strictly optional upgrades you turn on one by one. Leaving them off may make visuals simpler or reduce automation, yet no feature ever stops working because of it.
 
 > [!NOTE]
-> **Early-stage notice (2026-12-26).** M0 technical verification and the main codebase for Phases 1–3 are written, with a clean build and 253 passing automated tests on one development machine. However, live desktop window behavior, real online API keys, connecting the downloaded local ONNX models inside the app, real LMS accounts, and Android APK builds have not been tested on real hardware yet. See [Current Status](#current-status) for details.
+> **Early-stage notice (2026-12-26).** M0 technical verification and the main codebase for Phases 1–3 are written, with a clean build and 258 passing automated tests on one development machine (including end-to-end real-weight verification for local BGE embedding, BGE reranking, and Silero VAD). However, live desktop window manual review, real online API keys, `sherpa-onnx` ASR/TTS decoding engines, real LMS accounts, and Android APK builds have not been tested on real hardware yet. See [Current Status](#current-status) for details.
 
 ## Interface Preview
 
@@ -105,14 +105,14 @@ artifacts/win-x64-aot/LearnFast.exe --smoke-test
 
 ## Current Status
 
-As of **2026-12-26**, local verification on one development machine passes across all 8 projects with zero warnings and zero errors, 253 passing automated tests (127 unit, 126 integration), and baseline regression gate G7 (all enhancement models off, simulated text model only). The latest Release `win-x64` NativeAOT publish also passes verification with zero IL trimming or dynamic-code warnings and 5/5 on `--smoke-test`.
+As of **2026-12-26**, local verification on one development machine passes across all 8 projects with zero warnings and zero errors, 258 passing automated tests (128 unit, 130 integration), baseline regression gate G7 (all enhancement models off, simulated text model only), and real-weight end-to-end tests for local BGE embedding, BGE reranking, and Silero VAD. The latest Release `win-x64` NativeAOT publish (`65.64 MB`) also passes verification with zero IL trimming or dynamic-code warnings and 5/5 on `--smoke-test`.
 
 Every merge and release checks the [seven acceptance gates in 06](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门) (G1–G7 covering build, full tests, domain and security, UI, performance, docs, and baseline regression). Several areas have **not yet been verified in real-world use**, laid out clearly below so you can judge whether it fits your needs today.
 
 - **Desktop window and Android builds.** All UI tests so far run on the windowless `AwAUI.Headless` backend, so live desktop rendering, typography, and interaction details still need manual review. The Android workload is not installed on the development machine yet, so the APK has not been built or tested on a device.
 - **Live API keys and real LMS accounts.** All five LLM protocols have only been tested for request encoding, safety checks, and simulated responses, with no live paid API calls or real 200-page course-generation time and cost measurements yet. Read-only Moodle and Canvas sync has likewise been tested only against mocked data.
-- **Local ONNX integration and real-world accuracy.** Six local ONNX model sets have been downloaded and checked file by file, but vector embedding and reranking remain switched off in code, `sherpa-onnx` is not yet bundled with the core package, and local read-aloud and transcription are not connected to real weights yet. Real dictation error rates, speech quality and latency, OCR accuracy on real handouts and whiteboard photos, and item-by-item comparison against official FSRS-6 JSON test vectors remain unmeasured.
-- **License texts and localization details.** The third-party notice file embeds 14 full license texts while remaining packages carried none in the NuGet cache. Service-layer errors and diagnostic messages are still in Chinese, and switching the UI language updates the window title after restarting the app.
+- **Speech engines and real-hardware accuracy.** Local BGE vector embedding, BGE cross-encoder reranking, and Silero VAD are now wired into the composition root and Settings UI and verified end-to-end against real weights (off by default to preserve the G7 lexical baseline). However, `sherpa-onnx` is not yet bundled with the core package, and local read-aloud (Kokoro) and transcription (Zipformer / SenseVoice) are not connected to real decoders yet. Real dictation error rates, speech quality and latency, and OCR accuracy on real handouts and whiteboard photos remain unmeasured.
+- **License texts and localization details.** The third-party notice file embeds 14 full license texts while remaining packages carried none in the NuGet cache. Some internal service-layer exception messages are still in Chinese. Switching the UI language now updates the host window title immediately without restarting.
 
 ### Milestones and Verification Reports
 
@@ -129,12 +129,12 @@ Every merge and release checks the [seven acceptance gates in 06](docs/architect
 | CI and release packaging | GitHub Actions CI, AVX2 and no-AVX2 bundles, license manifest with embedded texts, localized diagnostics, native Windows file dialogs | Complete | [Automated checks](docs/verification/automated-completion-report.md) · [Offline hardening](docs/verification/offline-hardening-report.md) |
 | Full-repo review and hardening | Unified outbound URL validation, path sandboxing, concurrency and atomic-write fixes, performance work on critical paths | Complete | [Code review](docs/verification/code-review-and-optimization-report.md) |
 | Watermark woodblock UI & Arc motion | Dual-theme animated full-canvas art, frameless translucent xuan-paper layouts, original vector illustrations, and `AwA.Arc` spring/ambient motion | Complete (headless renders & live motion verified; live GPU window check pending) | [UI design](docs/verification/ui-alignment-redesign-report.md) |
-| Local models | Six model sets downloaded to `models/` and checksum-verified; embedding tested with real weights | Models ready, not connected inside the app yet | [Local models](docs/verification/local-models-report.md) |
+| Local models | Six model sets downloaded to `models/` and checksum-verified; embedding, reranking, and Silero VAD wired and verified with real weights | Embedding/rerank/VAD wired (off by default for G7); `sherpa-onnx` ASR/TTS pending | [Local models](docs/verification/local-models-report.md) |
 
 ## Local Models
 
-> [!IMPORTANT]
-> **The app does not load these local models yet.** Vector embedding and reranking are currently switched off in code, and the speech engines and `sherpa-onnx` runtime have not been connected yet. Downloading the weights today does not change runtime behavior; in-course search currently relies on FTS5 full-text keyword search alone.
+> [!NOTE]
+> **Local BGE embedding (`bge-small-zh-v1.5-int8`), BGE reranking (`bge-reranker-base-int8`), and Silero VAD are now wired into the app and Settings UI.** Embedding and reranking stay off by default to preserve the G7 lexical FTS5 baseline, and can be switched on live in Settings whenever the local `models/` weights are present. The `sherpa-onnx` runtime and decoders for streaming/offline ASR (Zipformer / SenseVoice) and local read-aloud (Kokoro) are still pending.
 
 Vector embedding, reranking, speech recognition, silence detection, and local read-aloud are designed to run on local ONNX models. These weight files stay out of Git and live under `models/` at the repository root (listed in `.gitignore`), totaling roughly 936 MB. Source repositories, pinned revisions, SHA-256 digests, and standalone test notes are collected in the [local models report](docs/verification/local-models-report.md) (Chinese).
 
