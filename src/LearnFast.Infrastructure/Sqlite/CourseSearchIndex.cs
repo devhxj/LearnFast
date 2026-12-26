@@ -1,5 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Text.Json;
+using System.Text;
 using LearnFast.Core.Chunking;
 using Microsoft.Data.Sqlite;
 
@@ -83,6 +84,13 @@ public sealed class CourseSearchIndex : IDisposable
 
             var hasFts5 = !forceManagedInvertedIndex && (readOnly ? HasExistingTable(conn, "chunks_fts") : ProbeFts5(conn));
             var hasVec = embeddingDim > 0 && TryLoadSqliteVec(conn);
+            if (readOnly && hasVec)
+            {
+                // 只读查询时：仅当既有索引实际包含 chunk_vectors 且维度一致时才启用向量分支，避免先词法建库、后开嵌入触发缺表异常。
+                var storedDim = TryReadMeta(conn, "embedding_dim");
+                hasVec = HasExistingTable(conn, "chunk_vectors")
+                    && string.Equals(storedDim, embeddingDim.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            }
 
             var index = new CourseSearchIndex(conn, hasFts5, hasVec, embeddingDim);
             if (!readOnly)
@@ -182,6 +190,9 @@ public sealed class CourseSearchIndex : IDisposable
                 vBlob = insertVec.Parameters.Add("$emb", SqliteType.Blob);
             }
 
+            var termFreqs = new Dictionary<string, int>(StringComparer.Ordinal);
+            var vecBuffer = _hasSqliteVec && _embeddingDim > 0 ? new byte[_embeddingDim * sizeof(float)] : null;
+
             foreach (var chunk in chunks)
             {
                 var tokens = LexicalTokenizer.Tokenize(chunk.Text);
@@ -204,20 +215,28 @@ public sealed class CourseSearchIndex : IDisposable
                         insertFts.ExecuteNonQuery();
                     }
 
-                    foreach (var grp in tokens.GroupBy(t => t, StringComparer.Ordinal))
+                    termFreqs.Clear();
+                    for (var i = 0; i < tokens.Count; i++)
                     {
-                        tTerm.Value = grp.Key;
+                        ref var tf = ref CollectionsMarshal.GetValueRefOrAddDefault(termFreqs, tokens[i], out _);
+                        tf++;
+                    }
+
+                    foreach (var (term, tf) in termFreqs)
+                    {
+                        tTerm.Value = term;
                         tCid.Value = chunk.ChunkId;
-                        tTf.Value = grp.Count();
+                        tTf.Value = tf;
                         insertPosting.ExecuteNonQuery();
                     }
                 }
 
                 if (_hasSqliteVec && chunk.Embedding is { Length: > 0 } emb && emb.Length == _embeddingDim
-                    && insertVec is not null && vId is not null && vBlob is not null)
+                    && insertVec is not null && vId is not null && vBlob is not null && vecBuffer is not null)
                 {
+                    MemoryMarshal.AsBytes(emb.AsSpan()).CopyTo(vecBuffer);
                     vId.Value = chunk.ChunkId;
-                    vBlob.Value = MemoryMarshal.AsBytes(emb.AsSpan()).ToArray();
+                    vBlob.Value = vecBuffer;
                     insertVec.ExecuteNonQuery();
                 }
             }
@@ -263,25 +282,40 @@ public sealed class CourseSearchIndex : IDisposable
             return [];
         }
 
-        var hits = new List<SearchHit>(fused.Count);
+        // 单次批量 IN 查询取回全部命中片段，消除 N+1 SQLite 往返开销，随后按 RRF 融合序回填。
         using var cmd = _connection.CreateCommand();
-        cmd.CommandText = "SELECT source_id, page_or_segment, locator_json, heading_path, normalized_text FROM chunks WHERE chunk_id = $id;";
-        var pId = cmd.Parameters.Add("$id", SqliteType.Text);
-
-        foreach (var (id, score) in fused)
+        var inClause = new StringBuilder(fused.Count * 6);
+        for (var i = 0; i < fused.Count; i++)
         {
-            pId.Value = id;
-            using var reader = cmd.ExecuteReader();
-            if (reader.Read())
+            if (i > 0) inClause.Append(',');
+            var pName = $"$id{i}";
+            inClause.Append(pName);
+            cmd.Parameters.AddWithValue(pName, fused[i].Id);
+        }
+
+        cmd.CommandText = $"SELECT chunk_id, source_id, page_or_segment, locator_json, heading_path, normalized_text FROM chunks WHERE chunk_id IN ({inClause});";
+
+        var fetched = new Dictionary<string, (string SourceId, string PageOrSegment, string LocatorJson, string HeadingPath, string Text)>(fused.Count, StringComparer.Ordinal);
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
             {
-                hits.Add(new SearchHit(
-                    id,
-                    reader.GetString(0),
+                fetched[reader.GetString(0)] = (
                     reader.GetString(1),
                     reader.GetString(2),
                     reader.GetString(3),
                     reader.GetString(4),
-                    score));
+                    reader.GetString(5));
+            }
+        }
+
+        var hits = new List<SearchHit>(fetched.Count);
+        for (var i = 0; i < fused.Count; i++)
+        {
+            var (id, score) = fused[i];
+            if (fetched.TryGetValue(id, out var row))
+            {
+                hits.Add(new SearchHit(id, row.SourceId, row.PageOrSegment, row.LocatorJson, row.HeadingPath, row.Text, score));
             }
         }
 
@@ -304,11 +338,39 @@ public sealed class CourseSearchIndex : IDisposable
             return [];
         }
 
-        var distinct = queryTokens.Distinct(StringComparer.Ordinal).Take(16).ToList();
+        var seenTerms = new HashSet<string>(16, StringComparer.Ordinal);
+        var distinct = new List<string>(Math.Min(16, queryTokens.Count));
+        for (var i = 0; i < queryTokens.Count && distinct.Count < 16; i++)
+        {
+            var tok = queryTokens[i];
+            if (seenTerms.Add(tok))
+            {
+                distinct.Add(tok);
+            }
+        }
+
         if (_hasFts5)
         {
             // 优先使用 FTS5 BM25；所有词元经双引号转义，避免 LaTeX 反斜杠或用户输入符号触发 FTS5 语法错误。
-            var ftsQuery = string.Join(" OR ", distinct.Select(t => $"\"{t.Replace("\"", "\"\"", StringComparison.Ordinal)}\""));
+            var ftsQueryBuilder = new StringBuilder(distinct.Count * 12);
+            for (var i = 0; i < distinct.Count; i++)
+            {
+                if (i > 0) ftsQueryBuilder.Append(" OR ");
+                ftsQueryBuilder.Append('"');
+                var term = distinct[i];
+                if (term.Contains('"'))
+                {
+                    ftsQueryBuilder.Append(term.Replace("\"", "\"\"", StringComparison.Ordinal));
+                }
+                else
+                {
+                    ftsQueryBuilder.Append(term);
+                }
+
+                ftsQueryBuilder.Append('"');
+            }
+
+            var ftsQuery = ftsQueryBuilder.ToString();
             try
             {
                 using var ftsCmd = _connection.CreateCommand();
@@ -457,6 +519,21 @@ public sealed class CourseSearchIndex : IDisposable
         catch (SqliteException)
         {
             return false;
+        }
+    }
+
+    private static string? TryReadMeta(SqliteConnection conn, string key)
+    {
+        try
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT value FROM index_meta WHERE key = $k LIMIT 1;";
+            cmd.Parameters.AddWithValue("$k", key);
+            return cmd.ExecuteScalar() as string;
+        }
+        catch (SqliteException)
+        {
+            return null;
         }
     }
 

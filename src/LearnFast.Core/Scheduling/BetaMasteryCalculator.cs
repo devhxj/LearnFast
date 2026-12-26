@@ -63,13 +63,22 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
         }
         else
         {
-            contextWeight = contextKind.ToLowerInvariant() switch
+            if (string.Equals(contextKind, "exam", StringComparison.OrdinalIgnoreCase))
             {
-                "exam" => 1.8,
-                "practice" => 1.0,
-                "ask" => 0.25,
-                _ => 0.8
-            };
+                contextWeight = 1.8;
+            }
+            else if (string.Equals(contextKind, "practice", StringComparison.OrdinalIgnoreCase))
+            {
+                contextWeight = 1.0;
+            }
+            else if (string.Equals(contextKind, "ask", StringComparison.OrdinalIgnoreCase))
+            {
+                contextWeight = 0.25;
+            }
+            else
+            {
+                contextWeight = 0.8;
+            }
         }
 
         var weight = contextWeight * diffFactor * hintFactor;
@@ -116,13 +125,15 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
             return new PredictedScoreSummary(0, 0, 0, 0, []);
         }
 
-        var totalWeight = topics.Sum(t => Math.Max(1, t.Weight));
+        var totalWeight = 0;
         double expectedSum = 0, lowerSum = 0, upperSum = 0, attemptedWeight = 0;
-        var weakCandidates = new List<(string Id, double Gap)>();
+        var weakCandidates = new List<(string Id, double Gap)>(topics.Count);
 
-        foreach (var topic in topics)
+        for (var i = 0; i < topics.Count; i++)
         {
+            var topic = topics[i];
             var w = Math.Max(1, topic.Weight);
+            totalWeight += w;
             var state = masteryByTopic.TryGetValue(topic.Id, out var s) ? s : new TopicMasteryPayload();
             var summary = Summarize(state, utcNow);
 
@@ -137,11 +148,13 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
             weakCandidates.Add((topic.Id, w * (1.0 - summary.Mean)));
         }
 
-        var weakest = weakCandidates
-            .OrderByDescending(x => x.Gap)
-            .Take(5)
-            .Select(x => x.Id)
-            .ToList();
+        weakCandidates.Sort(static (a, b) => b.Gap.CompareTo(a.Gap));
+        var weakCount = Math.Min(5, weakCandidates.Count);
+        var weakest = new List<string>(weakCount);
+        for (var i = 0; i < weakCount; i++)
+        {
+            weakest.Add(weakCandidates[i].Id);
+        }
 
         return new PredictedScoreSummary(
             expectedSum / totalWeight,
@@ -173,7 +186,7 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
         };
     }
 
-    /// <summary>纯托管二分求正则化不完全 Beta 函数分位数（误差 &lt; 1e-5）。</summary>
+    /// <summary>纯托管二分求正则化不完全 Beta 函数分位数（误差 &lt; 1e-5，提前提升 LogBeta 消除 40 次重复 Lanczos 计算）。</summary>
     private static double BetaQuantile(double p, double a, double b)
     {
         // Uniform(0,1) = Beta(1,1) 先验具有精确闭式分位数，无需做 40 次连分式二分。
@@ -182,12 +195,14 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
             return p;
         }
 
+        var logBeta = LogGamma(a) + LogGamma(b) - LogGamma(a + b);
+        var split = (a + 1.0) / (a + b + 2.0);
         var lo = 0.0;
         var hi = 1.0;
         for (var i = 0; i < 40; i++)
         {
             var mid = 0.5 * (lo + hi);
-            if (RegularizedIncompleteBeta(mid, a, b) < p)
+            if (RegularizedIncompleteBeta(mid, a, b, logBeta, split) < p)
             {
                 lo = mid;
             }
@@ -200,13 +215,13 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
         return 0.5 * (lo + hi);
     }
 
-    private static double RegularizedIncompleteBeta(double x, double a, double b)
+    private static double RegularizedIncompleteBeta(double x, double a, double b, double logBeta, double split)
     {
         if (x <= 0.0) return 0.0;
         if (x >= 1.0) return 1.0;
 
-        var bt = Math.Exp(LogGamma(a + b) - LogGamma(a) - LogGamma(b) + a * Math.Log(x) + b * Math.Log(1.0 - x));
-        return x < (a + 1.0) / (a + b + 2.0)
+        var bt = Math.Exp(-logBeta + a * Math.Log(x) + b * Math.Log(1.0 - x));
+        return x < split
             ? bt * BetaContinuedFraction(a, b, x) / a
             : 1.0 - bt * BetaContinuedFraction(b, a, 1.0 - x) / b;
     }

@@ -132,12 +132,39 @@ public sealed class Fsrs6OfficialParityTests
         var crossTime = BaseUtc.AddDays(10);
         var r = scheduler.Retrievability(card, crossTime);
         var (crossNext, _) = scheduler.Review(card, rating, crossTime, $"cd-{rating}");
+        var forgetCap = Math.Max(0.01, Math.Min(card.Stability, card.Stability / Math.Exp(w[17] * w[18])));
         var expectedCrossS = rating == 1
-            ? Math.Clamp(w[11] * Math.Pow(expectedD, -w[12]) * (Math.Pow(card.Stability + 1.0, w[13]) - 1.0) * Math.Exp(w[14] * (1.0 - r)), 0.01, card.Stability)
+            ? Math.Clamp(w[11] * Math.Pow(expectedD, -w[12]) * (Math.Pow(card.Stability + 1.0, w[13]) - 1.0) * Math.Exp(w[14] * (1.0 - r)), 0.01, forgetCap)
             : Math.Max(0.01, card.Stability * (1.0 + Math.Exp(w[8]) * (11.0 - expectedD) * Math.Pow(card.Stability, -w[9]) * (Math.Exp(w[10] * (1.0 - r)) - 1.0) * (rating == 2 ? w[15] : 1.0) * (rating == 4 ? w[16] : 1.0)));
 
         Assert.Equal(expectedCrossS, crossNext.Stability, precision: 10);
         Assert.Equal(expectedD, crossNext.Difficulty, precision: 10);
+    }
+
+    [Fact]
+    public void NextForgetStability_EnforcesFsrs6PostLapseCeilingPreventingSameDayInflation()
+    {
+        var w = SpecWeights;
+        var scheduler = new Fsrs6Scheduler(w);
+        // 极低难度 + 刚跨日高保留率场景：原始遗忘公式若不截断至 s / exp(w[17] * w[18])，紧接一次同日 Good 会推高至原稳定度之上。
+        var card = new FsrsCardStatePayload
+        {
+            CardId = "cap-1",
+            State = "review",
+            Stability = 1.0,
+            Difficulty = 1.0,
+            LastReviewUtc = BaseUtc,
+            DueUtc = BaseUtc.AddDays(1)
+        };
+
+        var lapseTime = BaseUtc.AddDays(1.01);
+        var (afterLapse, _) = scheduler.Review(card, rating: 1, lapseTime, "cap-lapse");
+        var maxExpected = card.Stability / Math.Exp(w[17] * w[18]);
+        Assert.True(afterLapse.Stability <= maxExpected + 1e-10, $"遗忘后稳定度 {afterLapse.Stability} 超出 FSRS-6 上限 {maxExpected}");
+
+        // 遗忘后 10 分钟内再评 Good（同日复习），稳定度仍不应超过遗忘前的原始稳定度。
+        var (afterSameDayGood, _) = scheduler.Review(afterLapse, rating: 3, lapseTime.AddMinutes(10), "cap-sd-good");
+        Assert.True(afterSameDayGood.Stability <= card.Stability + 1e-6);
     }
 
     [Fact]

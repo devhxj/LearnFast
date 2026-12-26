@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -82,17 +83,37 @@ public static class DocumentChunker
             }
         }
 
-        var fingerprint = $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fpBuilder.ToString())))}";
+        var fingerprint = $"sha256:{ComputeUtf8Sha256Hex(fpBuilder.ToString())}";
         return (chunks, fingerprint);
     }
 
     public static IReadOnlyList<string> SplitIntoParagraphChunks(string text, int maxChunkChars)
     {
-        var paragraphs = NormalizeLineEndings(text)
-            .Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .SelectMany(p => p.Length <= maxChunkChars ? [p] : SplitLongParagraph(p, maxChunkChars))
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .ToList();
+        var normalized = NormalizeLineEndings(text);
+        var rawParagraphs = normalized.Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (rawParagraphs.Length == 0)
+        {
+            return [];
+        }
+
+        var paragraphs = new List<string>(rawParagraphs.Length);
+        for (var i = 0; i < rawParagraphs.Length; i++)
+        {
+            var p = rawParagraphs[i];
+            if (string.IsNullOrWhiteSpace(p))
+            {
+                continue;
+            }
+
+            if (p.Length <= maxChunkChars)
+            {
+                paragraphs.Add(p);
+            }
+            else
+            {
+                AppendSplitLongParagraph(p, maxChunkChars, paragraphs);
+            }
+        }
 
         if (paragraphs.Count == 0)
         {
@@ -100,9 +121,10 @@ public static class DocumentChunker
         }
 
         var result = new List<string>();
-        var current = new StringBuilder();
-        foreach (var para in paragraphs)
+        var current = new StringBuilder(Math.Min(maxChunkChars, normalized.Length));
+        for (var i = 0; i < paragraphs.Count; i++)
         {
+            var para = paragraphs[i];
             if (current.Length == 0)
             {
                 current.Append(para);
@@ -127,7 +149,7 @@ public static class DocumentChunker
         return result;
     }
 
-    private static IEnumerable<string> SplitLongParagraph(string paragraph, int maxChunkChars)
+    private static void AppendSplitLongParagraph(string paragraph, int maxChunkChars, List<string> destination)
     {
         var start = 0;
         while (start < paragraph.Length)
@@ -145,7 +167,7 @@ public static class DocumentChunker
             var sliceSpan = paragraph.AsSpan(start, len).Trim();
             if (!sliceSpan.IsEmpty)
             {
-                yield return sliceSpan.ToString();
+                destination.Add(sliceSpan.ToString());
             }
 
             start += len;
@@ -226,9 +248,47 @@ public static class DocumentChunker
         return sb.ToString();
     }
 
-    private static string NormalizeLineEndings(string text) =>
-        text.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+    private static string NormalizeLineEndings(string text)
+    {
+        var span = text.AsSpan();
+        var hasBom = span.Length > 0 && span[0] == '\uFEFF';
+        var hasCr = span.Contains('\r');
+        if (!hasBom && !hasCr)
+        {
+            return text;
+        }
 
-    private static string ComputeShortHash(string text) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+        var cleaned = hasBom ? text.TrimStart('\uFEFF') : text;
+        return hasCr ? cleaned.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n') : cleaned;
+    }
+
+    private static string ComputeShortHash(string text) => ComputeUtf8Sha256Hex(text, truncateChars: 16);
+
+    private static string ComputeUtf8Sha256Hex(string text, int truncateChars = 64)
+    {
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
+        Span<byte> hash = stackalloc byte[32];
+        if (maxBytes <= 1024)
+        {
+            Span<byte> utf8 = stackalloc byte[maxBytes];
+            var written = Encoding.UTF8.GetBytes(text.AsSpan(), utf8);
+            SHA256.HashData(utf8[..written], hash);
+        }
+        else
+        {
+            var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+            try
+            {
+                var written = Encoding.UTF8.GetBytes(text.AsSpan(), rented);
+                SHA256.HashData(rented.AsSpan(0, written), hash);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        var hex = Convert.ToHexStringLower(hash);
+        return truncateChars < hex.Length ? hex[..truncateChars] : hex;
+    }
 }

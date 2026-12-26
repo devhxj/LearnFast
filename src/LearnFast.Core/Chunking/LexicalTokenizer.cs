@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -31,6 +32,9 @@ public static partial class LexicalTokenizer
         "the", "and", "for", "that", "this", "with", "from", "are", "was", "were", "is", "of", "in", "to", "a", "an"
     }.ToFrozenSet(StringComparer.Ordinal);
 
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> StopWordsSpanLookup =
+        StopWords.GetAlternateLookup<ReadOnlySpan<char>>();
+
     public static IReadOnlyList<string> Tokenize(string text, bool includeChineseBigrams = true)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -42,24 +46,29 @@ public static partial class LexicalTokenizer
         var normalizedSpan = normalized.AsSpan();
         var tokens = new List<string>(Math.Max(8, normalized.Length / 3));
         var cjkBuffer = new List<char>(16);
+        Span<char> lowerStack = stackalloc char[64];
 
         void FlushCjk()
         {
-            if (cjkBuffer.Count == 0)
+            var count = cjkBuffer.Count;
+            if (count == 0)
             {
                 return;
             }
 
-            foreach (var ch in cjkBuffer)
+            for (var i = 0; i < count; i++)
             {
-                tokens.Add(ch.ToString());
+                tokens.Add(char.ToString(cjkBuffer[i]));
             }
 
-            if (includeChineseBigrams && cjkBuffer.Count >= 2)
+            if (includeChineseBigrams && count >= 2)
             {
-                for (var i = 0; i < cjkBuffer.Count - 1; i++)
+                Span<char> bigram = stackalloc char[2];
+                for (var i = 0; i < count - 1; i++)
                 {
-                    tokens.Add(string.Concat(cjkBuffer[i], cjkBuffer[i + 1]));
+                    bigram[0] = cjkBuffer[i];
+                    bigram[1] = cjkBuffer[i + 1];
+                    tokens.Add(new string(bigram));
                 }
             }
 
@@ -83,17 +92,35 @@ public static partial class LexicalTokenizer
                 continue;
             }
 
-            var lower = raw.ToString().ToLowerInvariant();
-            if (lower.StartsWith('\\') && lower.Length > 1)
+            if (raw.Length <= lowerStack.Length)
             {
-                // 保留完整 LaTeX 指令（如 \theta、\sin）作为整体词元。
-                tokens.Add(lower);
-                continue;
-            }
+                var written = raw.ToLowerInvariant(lowerStack);
+                var lowerSpan = lowerStack[..written];
+                if (lowerSpan.Length > 1 && lowerSpan[0] == '\\')
+                {
+                    // 保留完整 LaTeX 指令（如 \theta、\sin）作为整体词元。
+                    tokens.Add(new string(lowerSpan));
+                    continue;
+                }
 
-            if (!StopWords.Contains(lower))
+                if (!StopWordsSpanLookup.Contains(lowerSpan))
+                {
+                    tokens.Add(new string(lowerSpan));
+                }
+            }
+            else
             {
-                tokens.Add(lower);
+                var lower = raw.ToString().ToLowerInvariant();
+                if (lower.StartsWith('\\') && lower.Length > 1)
+                {
+                    tokens.Add(lower);
+                    continue;
+                }
+
+                if (!StopWords.Contains(lower))
+                {
+                    tokens.Add(lower);
+                }
             }
         }
 
@@ -114,16 +141,34 @@ public static partial class LexicalTokenizer
             {
                 var id = list[i];
                 var add = 1.0 / (k + i + 1);
-                scores[id] = scores.TryGetValue(id, out var existing) ? existing + add : add;
+                ref var existing = ref CollectionsMarshal.GetValueRefOrAddDefault(scores, id, out _);
+                existing += add;
             }
         }
 
-        return scores
-            .OrderByDescending(pair => pair.Value)
-            .ThenBy(pair => pair.Key, StringComparer.Ordinal)
-            .Take(topN)
-            .Select(pair => (pair.Key, pair.Value))
-            .ToList();
+        if (scores.Count == 0 || topN <= 0)
+        {
+            return [];
+        }
+
+        var items = new List<(string Id, double Score)>(scores.Count);
+        foreach (var pair in scores)
+        {
+            items.Add((pair.Key, pair.Value));
+        }
+
+        items.Sort(static (a, b) =>
+        {
+            var cmp = b.Score.CompareTo(a.Score);
+            return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Id, b.Id);
+        });
+
+        if (items.Count > topN)
+        {
+            items.RemoveRange(topN, items.Count - topN);
+        }
+
+        return items;
     }
 
     private static string NormalizeText(string text)

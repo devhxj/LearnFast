@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using AwA.Arc;
@@ -51,6 +52,7 @@ public sealed record UiMetricItem(
 /// </summary>
 public static partial class UiPrimitives
 {
+    private static readonly SearchValues<char> LatexDisplayTriggerChars = SearchValues.Create(@"\^{}");
     /// <summary>渲染统一高度、严格垂直居中且自带 AwA.Arc 弹簧悬停/按压反馈的按钮。</summary>
     public static Node Button(
         ThemePalette p,
@@ -202,7 +204,7 @@ public static partial class UiPrimitives
         string? subtitle = null,
         Node? headerRight = null,
         string? borderColor = null,
-        params Node[] children)
+        params ReadOnlySpan<Node> children)
     {
         var pad = layout.IsCompactPhone ? 15 : 22;
         var resolvedBorder = string.IsNullOrWhiteSpace(borderColor) ? p.BorderSoft : SoftHexBorder(borderColor, 0.28);
@@ -328,7 +330,7 @@ public static partial class UiPrimitives
     }
 
     /// <summary>渲染无圆角毛刺的柔和语义色条容器。</summary>
-    public static Node AccentCallout(string bgColor, string accentColor, string? outerBorderColor, params Node[] contentChildren)
+    public static Node AccentCallout(string bgColor, string accentColor, string? outerBorderColor, params ReadOnlySpan<Node> contentChildren)
     {
         var borderRule = string.IsNullOrWhiteSpace(outerBorderColor)
             ? string.Empty
@@ -462,7 +464,7 @@ public static partial class UiPrimitives
         string desc,
         string primaryCtaLabel,
         Action onPrimaryCta,
-        params Node[] extraActions)
+        params ReadOnlySpan<Node> extraActions)
     {
         var pad = layout.IsCompactPhone ? 18 : 26;
         var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 4px;" };
@@ -564,8 +566,19 @@ public static partial class UiPrimitives
             return string.Empty;
         }
 
-        var s = latex.Trim();
-        s = FracRegex().Replace(s, "$1/$2");
+        var trimmedSpan = latex.AsSpan().Trim();
+        // 快路径：纯文本公式不含 \、^、{、} 时跳过全部替换分配。
+        if (trimmedSpan.IndexOfAny(LatexDisplayTriggerChars) < 0)
+        {
+            return trimmedSpan.Length == latex.Length ? latex : trimmedSpan.ToString();
+        }
+
+        var s = trimmedSpan.ToString();
+        if (s.Contains(@"\frac", StringComparison.Ordinal))
+        {
+            s = FracRegex().Replace(s, "$1/$2");
+        }
+
         s = s.Replace(@"\sin^2", "sin²", StringComparison.Ordinal)
              .Replace(@"\cos^2", "cos²", StringComparison.Ordinal)
              .Replace(@"\tan^2", "tan²", StringComparison.Ordinal)
@@ -599,19 +612,17 @@ public static partial class UiPrimitives
             return AppStrings.Get("status.pending");
         }
 
-        return rawStatus.Trim().ToLowerInvariant() switch
-        {
-            "mastered" => AppStrings.Get("status.mastered"),
-            "practicing" => AppStrings.Get("status.practicing"),
-            "learning" => AppStrings.Get("status.learning"),
-            "ready" => AppStrings.Get("status.ready"),
-            "completed" => AppStrings.Get("status.completed"),
-            "running" => AppStrings.Get("status.running"),
-            "pending" or "queued" => AppStrings.Get("status.pending"),
-            "draft" => AppStrings.Get("status.draft"),
-            "failed" => AppStrings.Get("status.failed"),
-            _ => rawStatus
-        };
+        var span = rawStatus.AsSpan().Trim();
+        if (span.Equals("mastered", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.mastered");
+        if (span.Equals("practicing", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.practicing");
+        if (span.Equals("learning", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.learning");
+        if (span.Equals("ready", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.ready");
+        if (span.Equals("completed", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.completed");
+        if (span.Equals("running", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.running");
+        if (span.Equals("pending", StringComparison.OrdinalIgnoreCase) || span.Equals("queued", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.pending");
+        if (span.Equals("draft", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.draft");
+        if (span.Equals("failed", StringComparison.OrdinalIgnoreCase)) return AppStrings.Get("status.failed");
+        return rawStatus;
     }
 
     public static (string Bg, string Border, string Fg) ResolveToneSurface(ThemePalette p, UiTone tone) => tone switch
@@ -632,22 +643,22 @@ public static partial class UiPrimitives
             return "transparent";
         }
 
-        var trimmed = color.Trim();
-        if (!trimmed.StartsWith('#'))
+        var span = color.AsSpan().Trim();
+        if (span.IsEmpty || span[0] != '#')
         {
-            return trimmed;
+            return span.Length == color.Length ? color : span.ToString();
         }
 
-        var clean = trimmed.TrimStart('#');
+        var clean = span.TrimStart('#');
         if (clean.Length == 6
             && byte.TryParse(clean[..2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var r)
-            && byte.TryParse(clean[2..4], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var g)
-            && byte.TryParse(clean[4..6], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var b))
+            && byte.TryParse(clean.Slice(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var g)
+            && byte.TryParse(clean.Slice(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var b))
         {
             return string.Create(CultureInfo.InvariantCulture, $"rgba({r}, {g}, {b}, {alpha:F2})");
         }
 
-        return trimmed;
+        return span.Length == color.Length ? color : span.ToString();
     }
 
     [GeneratedRegex(@"\*\*([^\*]+)\*\*", RegexOptions.CultureInvariant)]

@@ -228,28 +228,61 @@ public sealed class Fsrs6Scheduler : IFsrsScheduler
             ? snapshot.NewCardsStudiedToday
             : 0;
         var remainingNew = Math.Max(0, dailyNewLimit - alreadyNew);
+        var learningCutoff = utcNow.AddMinutes(20);
 
-        var dueLearning = snapshot.Cards.Values
-            .Where(c => c.State is "learning" or "relearning" && c.DueUtc <= utcNow.AddMinutes(20))
-            .OrderBy(c => c.DueUtc)
-            .ToList();
+        var dueLearning = new List<FsrsCardStatePayload>();
+        var dueReview = new List<(FsrsCardStatePayload Card, double Retrievability)>();
+        var newCards = remainingNew > 0 ? new List<FsrsCardStatePayload>() : null;
 
-        var dueReview = snapshot.Cards.Values
-            .Where(c => c.State == "review" && c.DueUtc <= utcNow)
-            .OrderBy(c => Retrievability(c, utcNow))
-            .ThenBy(c => c.DueUtc)
-            .ToList();
+        // 单遍分区避免对 Cards.Values 的三次完整扫描，并预计算每张到期卡的 Retrievability 避免排序中重复幂运算。
+        foreach (var card in snapshot.Cards.Values)
+        {
+            if (card.State is "learning" or "relearning")
+            {
+                if (card.DueUtc <= learningCutoff)
+                {
+                    dueLearning.Add(card);
+                }
+            }
+            else if (card.State == "review")
+            {
+                if (card.DueUtc <= utcNow)
+                {
+                    dueReview.Add((card, Retrievability(card, utcNow)));
+                }
+            }
+            else if (newCards is not null && card.State == "new")
+            {
+                newCards.Add(card);
+            }
+        }
 
-        var newCards = snapshot.Cards.Values
-            .Where(c => c.State == "new")
-            .OrderBy(c => c.CardId, StringComparer.Ordinal)
-            .Take(remainingNew)
-            .ToList();
+        dueLearning.Sort(static (a, b) => a.DueUtc.CompareTo(b.DueUtc));
+        dueReview.Sort(static (a, b) =>
+        {
+            var cmp = a.Retrievability.CompareTo(b.Retrievability);
+            return cmp != 0 ? cmp : a.Card.DueUtc.CompareTo(b.Card.DueUtc);
+        });
 
-        var result = new List<FsrsCardStatePayload>(dueLearning.Count + dueReview.Count + newCards.Count);
+        var takeNew = 0;
+        if (newCards is { Count: > 0 })
+        {
+            newCards.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.CardId, b.CardId));
+            takeNew = Math.Min(remainingNew, newCards.Count);
+        }
+
+        var result = new List<FsrsCardStatePayload>(dueLearning.Count + dueReview.Count + takeNew);
         result.AddRange(dueLearning);
-        result.AddRange(dueReview);
-        result.AddRange(newCards);
+        for (var i = 0; i < dueReview.Count; i++)
+        {
+            result.Add(dueReview[i].Card);
+        }
+
+        for (var i = 0; i < takeNew; i++)
+        {
+            result.Add(newCards![i]);
+        }
+
         return result;
     }
 
@@ -322,6 +355,9 @@ public sealed class Fsrs6Scheduler : IFsrsScheduler
             * Math.Pow(d, -_w[12])
             * (Math.Pow(s + 1.0, _w[13]) - 1.0)
             * Math.Exp(_w[14] * (1.0 - r));
-        return Math.Clamp(post, 0.01, s);
+        // FSRS-6 遗忘上限约束：s_f 不得超过 s / exp(w[17] * w[18])，避免遗忘后立即同日 Good 反而推高稳定度。
+        var sMinCap = s / Math.Exp(_w[17] * _w[18]);
+        var upperBound = Math.Max(0.01, Math.Min(s, sMinCap));
+        return Math.Clamp(post, 0.01, upperBound);
     }
 }
