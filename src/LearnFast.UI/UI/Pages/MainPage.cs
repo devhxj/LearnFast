@@ -765,30 +765,37 @@ public sealed partial class MainPage : Component
         sampleCard.Children.Add(coverActions);
         wrap.Children.Add(sampleCard);
 
-        // 1. 三步制作流程（等宽 3 列弹簧交互磁贴）
+        // 1. 三步制作流程（去外框卡片，直接轻透浮于画卷之上，告别盒中套盒）
         var flowCols = layout.IsCompactPhone ? 1 : 3;
-        wrap.Children.Add(UiPrimitives.SectionCard(
-            p,
-            layout,
-            title: AppStrings.Get("courses.workflow_heading"),
-            children:
-            [
+        wrap.Children.Add(new Div
+        {
+            Style = "display: flex; flex-direction: column; gap: 10px; width: 100%;",
+            Children =
+            {
+                new Text(AppStrings.Get("courses.workflow_heading"))
+                {
+                    Style = $"font-size: {UiDesignTokens.FontSizeSection}px; font-weight: 700; color: {p.Ink}; padding-left: 4px;"
+                },
                 UiPrimitives.EqualGrid(flowCols, 12,
                 [
                     BuildWorkspaceTile(p, layout, "01", AppStrings.Get("nav.new_course"), UiIconKind.Plus, UiTone.Info, () => NavigateTo(TabNewCourse)),
                     BuildWorkspaceTile(p, layout, "02", AppStrings.Get("ingest.title"), UiIconKind.Camera, UiTone.Warning, () => NavigateTo(TabIngestReview)),
                     BuildWorkspaceTile(p, layout, "03", AppStrings.Get("cook.title"), UiIconKind.WaveChart, UiTone.Success, () => NavigateTo(TabCookPanel))
                 ])
-            ]));
+            }
+        });
 
-        // 2. 学习与管理工具（5 列等宽弹簧交互磁贴）
+        // 2. 学习与管理工具（5 列轻透宣纸磁贴直接呼吸于画卷之上）
         var toolCols = layout.IsCompactPhone ? 2 : 5;
-        wrap.Children.Add(UiPrimitives.SectionCard(
-            p,
-            layout,
-            title: AppStrings.Get("courses.tools_heading"),
-            children:
-            [
+        wrap.Children.Add(new Div
+        {
+            Style = "display: flex; flex-direction: column; gap: 10px; width: 100%;",
+            Children =
+            {
+                new Text(AppStrings.Get("courses.tools_heading"))
+                {
+                    Style = $"font-size: {UiDesignTokens.FontSizeSection}px; font-weight: 700; color: {p.Ink}; padding-left: 4px;"
+                },
                 UiPrimitives.EqualGrid(toolCols, 10,
                 [
                     BuildWorkspaceTile(p, layout, null, AppStrings.Get("edit.title"), UiIconKind.Book, UiTone.Creative, () => NavigateTo(TabCourseEdit)),
@@ -797,7 +804,8 @@ public sealed partial class MainPage : Component
                     BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.share"), UiIconKind.Sparkles, UiTone.Success, () => NavigateTo(TabShare)),
                     BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.phase3"), UiIconKind.Trophy, UiTone.Warning, () => NavigateTo(TabPhase3))
                 ])
-            ]));
+            }
+        });
 
         return wrap;
     }
@@ -809,7 +817,7 @@ public sealed partial class MainPage : Component
         var tile = new Div
         {
             Class = "lf-interactive-card",
-            Style = $"min-height: {minH}px; padding: 12px 14px; border-radius: 14px; background-color: {p.VellumVeil}; border: 1px solid {p.DividerSoft}; cursor: pointer; display: flex; flex-direction: row; align-items: center; gap: 12px; box-sizing: border-box;",
+            Style = $"min-height: {minH}px; padding: 13px 15px; border-radius: 16px; background-color: {p.CardGlass}; backdrop-filter: blur(12px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; cursor: pointer; display: flex; flex-direction: row; align-items: center; gap: 12px; box-sizing: border-box;",
             OnClick = _ => onClick()
         };
 

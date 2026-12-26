@@ -362,9 +362,10 @@ public static partial class UiPrimitives
         var cols = layout.IsCompactPhone ? Math.Min(2, items.Count) : Math.Min(Math.Max(1, layout.MetricCardColumns), items.Count);
         var cellPad = layout.IsCompactPhone ? "13px 14px" : "15px 22px";
 
+        var veilMid = p.IsDark ? "rgba(20, 30, 45, 0.44)" : "rgba(252, 251, 246, 0.46)";
         var ribbon = new Div
         {
-            Style = $"display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr)); width: 100%; border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.VellumVeil}; backdrop-filter: blur(10px); border-top: 1px solid {p.DividerSoft}; border-bottom: 1px solid {p.DividerSoft}; box-sizing: border-box; overflow: hidden;"
+            Style = $"display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr)); width: 100%; background-image: linear-gradient(90deg, transparent 0%, {veilMid} 8%, {veilMid} 92%, transparent 100%); backdrop-filter: blur(8px); border-top: 1px solid {p.DividerSoft}; border-bottom: 1px solid {p.DividerSoft}; box-sizing: border-box;"
         };
 
         for (var i = 0; i < items.Count; i++)

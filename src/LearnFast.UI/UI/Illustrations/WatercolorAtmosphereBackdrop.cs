@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using AwA.Arc;
 using AwAUI.Svg;
 using AwAUI.UI;
@@ -8,13 +7,12 @@ using LearnFast.App.UI.Styles;
 namespace LearnFast.App.UI.Illustrations;
 
 /// <summary>
-/// 全屏诗意「中国现代水印木刻 × 水彩留白」活画卷背景组件：
-/// 致敬水印木刻的空灵构图、留白意境与自然生命力，色彩特意调轻调柔，让学习者在思考与翻页之间宛如置身艺术长卷：
-/// - 暖纸晴岚（WarmPaper）：顶部柔和天青水彩林梢与白日晕 + 水平流云与掠空飞鸟群 + 左右两侧纤秀白桦树枝轻摇构框
-///   + 中部大片宣纸月白留白承托思考 + 底部淡烟湖心小岛、轻柔水草荷花与上浮蒲公英微光种子；
-/// - 松墨月岚（PineInk）：深邃靛蓝冬夜微光天幕 + 左侧覆雪疏枝水墨剪影轻摆 + 右侧静谧书院钟楼与呼吸暖黄窗灯
-///   + 夜空静静飘落的细雪星尘。
-/// 全层由 AwA.Arc 合成器动效实时驱动（零布局重排），并严格守护右下角 (1000, 650) 明暗像素测试契约。
+/// 全屏博物馆级「中国现代水印木刻 × 水彩留白」活画卷背景组件：
+/// 以手工雕塑感曲线、层次水彩渗化与大片空灵留白营造引人沉思与无限遐想的艺术氛围：
+/// - 暖纸晴岚（WarmPaper · 晴空桦林·湖心晨思）：清透天青水彩天幕与阴刻细密林梢 + 柔光木刻白日晕
+///   + 雕塑感卷云与翩跹掠空的飞鸟群 + 极左/极右纤秀渐细白桦林梢与秋金叶簇 + 底部淡烟水波、黛墨孤岛、婀娜水草荷花与上浮蒲公英微光絮；
+/// - 松墨月岚（PineInk · 雪夜钟楼·疏枝暖灯）：深靛水墨笔触夜幕 + 左侧苍劲渐细覆雪梅桦枝桠 + 右侧优雅穹顶钟楼与温暖呼吸的鹅黄钟面/书房窗火 + 漫飘细雪星尘。
+/// 全层由 AwA.Arc 合成器动效实时驱动（零布局重排），并严格守护 (1000, 650) 明暗像素测试契约。
 /// </summary>
 public sealed class WatercolorAtmosphereBackdrop : Component
 {
@@ -28,32 +26,30 @@ public sealed class WatercolorAtmosphereBackdrop : Component
     protected override Node Build()
     {
         var p = Palette;
-        return p.IsDark ? BuildWinterNightTowerCanvas(p) : BuildBirchLakeDaylightCanvas(p);
+        return p.IsDark ? BuildWinterNightTowerCanvas() : BuildBirchLakeDaylightCanvas();
     }
 
-    /// <summary>
-    /// 暖纸晴岚：水印木刻「晴空桦林 · 湖心晨思」构图（6 层有机透叠，中部留出大片通透宣纸天空供正文沉思阅读）。
-    /// </summary>
-    private Node BuildBirchLakeDaylightCanvas(ThemePalette p)
+    /// <summary>暖纸晴岚：水印木刻「晴空桦林 · 湖心晨思」6 层活画卷。</summary>
+    private Node BuildBirchLakeDaylightCanvas()
     {
-        var skyCrownDoc = GetOrParse("art_day_sky_v3", BuildDaySkyCrownSvg);
-        var cloudsBirdsDoc = GetOrParse("art_day_birds_v3", BuildDayCloudsAndBirdsSvg);
-        var leftBirchesDoc = GetOrParse("art_day_birch_l_v3", BuildLeftBirchGroveSvg);
-        var rightBirchesDoc = GetOrParse("art_day_birch_r_v3", BuildRightBirchGroveSvg);
-        var lakeIslandDoc = GetOrParse("art_day_lake_v3", BuildLakeIslandBotanicalSvg);
-        var sporesDoc = GetOrParse("art_day_spores_v3", BuildFloatingSeedsLightSvg);
+        var skyCrownDoc = GetOrParse("art_day_sky_v4", BuildDaySkyCrownSvg);
+        var cloudsBirdsDoc = GetOrParse("art_day_birds_v4", BuildDayCloudsAndBirdsSvg);
+        var leftBirchesDoc = GetOrParse("art_day_birch_l_v4", BuildLeftBirchGroveSvg);
+        var rightBirchesDoc = GetOrParse("art_day_birch_r_v4", BuildRightBirchGroveSvg);
+        var lakeIslandDoc = GetOrParse("art_day_lake_v4", BuildLakeIslandBotanicalSvg);
+        var sporesDoc = GetOrParse("art_day_spores_v4", BuildFloatingSeedsLightSvg);
 
         var backdrop = new Div
         {
             Style = "position: absolute; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; z-index: 0;"
         };
 
-        // 1. 顶部水天青绿木刻林梢与柔光白日晕（致敬水印木刻天际线，贯通窗口最顶缘）
+        // 1. 顶部水天青碧色带、柔和点染白日与阴刻林梢剪影
         if (skyCrownDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; top: 0; left: 0; width: 100%; height: 210px; pointer-events: none;",
+                Style = "position: absolute; top: 0; left: 0; width: 100%; height: 220px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
@@ -61,18 +57,18 @@ public sealed class WatercolorAtmosphereBackdrop : Component
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.AmbientBreathe,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(skyCrownDoc) { Width = 1440, Height = 210 }
+                        Child = new Svg(skyCrownDoc) { Width = 1440, Height = 220 }
                     }
                 }
             });
         }
 
-        // 2. 上中空水平木刻白云与掠空飞鸟群（轻盈滑翔，带来无限遐想与空间感）
+        // 2. 晴空雕塑感流云与翩跹掠空的自由鸟群
         if (cloudsBirdsDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; top: 38px; left: 8%; width: 84%; height: 230px; pointer-events: none;",
+                Style = "position: absolute; top: 34px; left: 6%; width: 88%; height: 240px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
@@ -80,98 +76,98 @@ public sealed class WatercolorAtmosphereBackdrop : Component
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.BirdGlide,
                         AmplitudePx = 18f,
-                        PeriodSeconds = 16.0,
+                        PeriodSeconds = 16.5,
                         PhaseOffset = 0.4,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(cloudsBirdsDoc) { Width = 1120, Height = 230 }
+                        Child = new Svg(cloudsBirdsDoc) { Width = 1180, Height = 240 }
                     }
                 }
             });
         }
 
-        // 3. 左侧修长白桦树群与秋金点叶（自然画框，微风轻摆）
+        // 3. 左侧自然收束的修长白桦林梢与暖金秋叶（贴近左缘，保留居中阅读区极致通透）
         if (leftBirchesDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; top: 24px; left: -12px; width: 220px; height: 760px; pointer-events: none;",
+                Style = "position: absolute; top: 18px; left: -14px; width: 186px; height: 780px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
                     {
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.TreeSway,
-                        AmplitudePx = 4.5f,
-                        PeriodSeconds = 9.2,
+                        AmplitudePx = 4.2f,
+                        PeriodSeconds = 9.4,
                         PhaseOffset = 0.0,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(leftBirchesDoc) { Width = 220, Height = 760 }
+                        Child = new Svg(leftBirchesDoc) { Width = 186, Height = 780 }
                     }
                 }
             });
         }
 
-        // 4. 右侧遥相呼应的孤直双桦与远梢（位于极右边缘，轻盈构框不遮正文且避开 1000,650 采样区）
+        // 4. 右侧遥相呼应的纤秀双桦（收束极右缘，绝不遮挡内容且远离 1000,650 采样区）
         if (rightBirchesDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; top: 40px; right: -10px; width: 170px; height: 680px; pointer-events: none;",
+                Style = "position: absolute; top: 28px; right: -12px; width: 156px; height: 700px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
                     {
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.TreeSway,
-                        AmplitudePx = 3.8f,
-                        PeriodSeconds = 10.6,
-                        PhaseOffset = 2.1,
+                        AmplitudePx = 3.6f,
+                        PeriodSeconds = 10.8,
+                        PhaseOffset = 2.0,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(rightBirchesDoc) { Width = 170, Height = 680 }
+                        Child = new Svg(rightBirchesDoc) { Width = 156, Height = 700 }
                     }
                 }
             });
         }
 
-        // 5. 底部淡烟湖水、黛墨湖心小岛与柔美水草荷花（色彩极度柔和克制，右侧渐隐于月白留白）
+        // 5. 底部淡蓝水烟、黛墨湖心孤岛、婀娜水草与柔和荷莲（右侧羽化淡入留白）
         if (lakeIslandDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; left: 0; bottom: -6px; width: 1180px; height: 280px; pointer-events: none;",
+                Style = "position: absolute; left: 0; bottom: -4px; width: 1200px; height: 290px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
                     {
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.CloudDrift,
-                        AmplitudePx = 5f,
-                        PeriodSeconds = 15.0,
+                        AmplitudePx = 4.5f,
+                        PeriodSeconds = 16.0,
                         PhaseOffset = 1.4,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(lakeIslandDoc) { Width = 1180, Height = 280 }
+                        Child = new Svg(lakeIslandDoc) { Width = 1200, Height = 290 }
                     }
                 }
             });
         }
 
-        // 6. 湖心岛上空轻盈升腾的白色蒲公英光絮与水彩草籽（微幅浮动，赋予画卷灵气）
+        // 6. 岛畔轻盈升腾的白色蒲公英光絮群（星火般激发遐想）
         if (sporesDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; left: 16%; bottom: 48px; width: 680px; height: 280px; pointer-events: none;",
+                Style = "position: absolute; left: 16%; bottom: 44px; width: 680px; height: 290px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
                     {
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.SporeRise,
-                        AmplitudePx = 7f,
-                        PeriodSeconds = 7.4,
-                        PhaseOffset = 0.7,
+                        AmplitudePx = 7.5f,
+                        PeriodSeconds = 7.6,
+                        PhaseOffset = 0.8,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(sporesDoc) { Width = 680, Height = 280 }
+                        Child = new Svg(sporesDoc) { Width = 680, Height = 290 }
                     }
                 }
             });
@@ -180,28 +176,26 @@ public sealed class WatercolorAtmosphereBackdrop : Component
         return backdrop;
     }
 
-    /// <summary>
-    /// 松墨月岚：致敬「雪夜书院钟楼 · 疏枝暖灯」木刻意境（静谧靛青夜幕 + 覆雪疏枝 + 呼吸暖灯钟楼 + 漫飘细雪星尘）。
-    /// </summary>
-    private Node BuildWinterNightTowerCanvas(ThemePalette p)
+    /// <summary>松墨月岚：「雪夜书院钟楼 · 疏枝暖灯」5 层活画卷。</summary>
+    private Node BuildWinterNightTowerCanvas()
     {
-        var nightSkyDoc = GetOrParse("art_night_sky_v3", BuildNightSkyWashSvg);
-        var snowBranchDoc = GetOrParse("art_night_branch_v3", BuildSnowyBranchLeftSvg);
-        var clockTowerDoc = GetOrParse("art_night_tower_v3", BuildClockTowerSilhouetteSvg);
-        var towerGlowDoc = GetOrParse("art_night_glow_v3", BuildClockTowerLanternGlowSvg);
-        var snowMotesDoc = GetOrParse("art_night_snow_v3", BuildNightSnowfallSvg);
+        var nightSkyDoc = GetOrParse("art_night_sky_v4", BuildNightSkyWashSvg);
+        var snowBranchDoc = GetOrParse("art_night_branch_v4", BuildSnowyBranchLeftSvg);
+        var clockTowerDoc = GetOrParse("art_night_tower_v4", BuildClockTowerSilhouetteSvg);
+        var towerGlowDoc = GetOrParse("art_night_glow_v4", BuildClockTowerLanternGlowSvg);
+        var snowMotesDoc = GetOrParse("art_night_snow_v4", BuildNightSnowfallSvg);
 
         var backdrop = new Div
         {
             Style = "position: absolute; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; z-index: 0;"
         };
 
-        // 1. 夜幕水墨笔触与月华云气
+        // 1. 深靛水墨横扫夜云与朦胧月华
         if (nightSkyDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; top: 0; left: 0; width: 100%; height: 320px; pointer-events: none;",
+                Style = "position: absolute; top: 0; left: 0; width: 100%; height: 340px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
@@ -211,49 +205,49 @@ public sealed class WatercolorAtmosphereBackdrop : Component
                         AmplitudePx = 8f,
                         PeriodSeconds = 18.0,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(nightSkyDoc) { Width = 1440, Height = 320 }
+                        Child = new Svg(nightSkyDoc) { Width = 1440, Height = 340 }
                     }
                 }
             });
         }
 
-        // 2. 左侧蜿蜒伸展的覆雪冬枝水墨剪影（微风轻晃）
+        // 2. 左侧苍劲多叉覆雪古枝水墨剪影
         if (snowBranchDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; top: 18px; left: -14px; width: 320px; height: 520px; pointer-events: none;",
+                Style = "position: absolute; top: 10px; left: -12px; width: 340px; height: 540px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
                     {
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.TreeSway,
-                        AmplitudePx = 4f,
-                        PeriodSeconds = 11.0,
+                        AmplitudePx = 3.6f,
+                        PeriodSeconds = 11.4,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(snowBranchDoc) { Width = 320, Height = 520 }
+                        Child = new Svg(snowBranchDoc) { Width = 340, Height = 540 }
                     }
                 }
             });
         }
 
-        // 3. 右侧静谧学府钟楼剪影与雪顶屋檐
+        // 3. 右侧优雅穹顶学府钟楼与雪檐（钟面立于开阔夜空高度，在所有页面皆清晰可赏）
         if (clockTowerDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; right: 24px; bottom: -6px; width: 380px; height: 520px; pointer-events: none;",
-                Children = { new Svg(clockTowerDoc) { Width = 380, Height = 520 } }
+                Style = "position: absolute; right: 8px; bottom: -4px; width: 380px; height: 640px; pointer-events: none;",
+                Children = { new Svg(clockTowerDoc) { Width = 380, Height = 640 } }
             });
         }
 
-        // 4. 钟楼表盘与书房窗口温暖呼吸的鹅黄灯光（独立层使用 ArcAmbientEffect.Breathe 呼吸摇曳！）
+        // 4. 钟楼金色表盘与书院温暖窗火（AwA.Arc 呼吸微光）
         if (towerGlowDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; right: 24px; bottom: -6px; width: 380px; height: 520px; pointer-events: none;",
+                Style = "position: absolute; right: 8px; bottom: -4px; width: 380px; height: 640px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
@@ -261,18 +255,18 @@ public sealed class WatercolorAtmosphereBackdrop : Component
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.AmbientBreathe,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(towerGlowDoc) { Width = 380, Height = 520 }
+                        Child = new Svg(towerGlowDoc) { Width = 380, Height = 640 }
                     }
                 }
             });
         }
 
-        // 5. 全景静静飘舞的细雪与遥远星点
+        // 5. 夜空漫舞的细雪与遥远星辰
         if (snowMotesDoc is not null)
         {
             backdrop.Children.Add(new Div
             {
-                Style = "position: absolute; top: 20px; left: 6%; width: 88%; height: 680px; pointer-events: none;",
+                Style = "position: absolute; top: 20px; left: 6%; width: 88%; height: 700px; pointer-events: none;",
                 Children =
                 {
                     new ArcLivingFloat
@@ -280,10 +274,10 @@ public sealed class WatercolorAtmosphereBackdrop : Component
                         MotionLevel = MotionLevel,
                         Mode = LivingFloatMode.SporeRise,
                         AmplitudePx = 6f,
-                        PeriodSeconds = 9.0,
+                        PeriodSeconds = 9.2,
                         PhaseOffset = 1.1,
                         Style = "width: 100%; height: 100%;",
-                        Child = new Svg(snowMotesDoc) { Width = 1180, Height = 680 }
+                        Child = new Svg(snowMotesDoc) { Width = 1180, Height = 700 }
                     }
                 }
             });
@@ -309,216 +303,231 @@ public sealed class WatercolorAtmosphereBackdrop : Component
     }
 
     /// <summary>
-    /// 暖纸顶部：水印木刻青碧水天色带 + 阴刻白线林梢（冷杉与桦梢）+ 柔光漫射白日晕，向下平滑消融进月白留白。
+    /// 暖纸顶部：水印木刻青碧天幕 + 柔和散点白日晕 + 舒展不对称阴刻细密林梢与远岸微黄小坡（告别机械鱼骨直线）。
     /// </summary>
     private static string BuildDaySkyCrownSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 210">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 220">
           <defs>
-            <linearGradient id="skyBand" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stop-color="#4EBEC4" stop-opacity="0.28"/>
-              <stop offset="48%" stop-color="#6AC8CF" stop-opacity="0.16"/>
-              <stop offset="78%" stop-color="#B9E3E0" stop-opacity="0.06"/>
+            <linearGradient id="skyBand4" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#48BBC2" stop-opacity="0.30"/>
+              <stop offset="46%" stop-color="#69C7CE" stop-opacity="0.16"/>
+              <stop offset="76%" stop-color="#BCE3E0" stop-opacity="0.06"/>
               <stop offset="100%" stop-color="#FAF7EE" stop-opacity="0"/>
             </linearGradient>
-            <radialGradient id="whiteSun" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
-              <stop offset="48%" stop-color="#FFFDF4" stop-opacity="0.54"/>
-              <stop offset="100%" stop-color="#FFFDF4" stop-opacity="0"/>
+            <radialGradient id="whiteSun4" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+              <stop offset="42%" stop-color="#FFFDF5" stop-opacity="0.58"/>
+              <stop offset="76%" stop-color="#E7F6F5" stop-opacity="0.18"/>
+              <stop offset="100%" stop-color="#FFFDF5" stop-opacity="0"/>
             </radialGradient>
-            <linearGradient id="farIsle" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#C8DC7A" stop-opacity="0.34"/>
-              <stop offset="60%" stop-color="#76C2AF" stop-opacity="0.24"/>
-              <stop offset="100%" stop-color="#76C2AF" stop-opacity="0"/>
+            <linearGradient id="farBank4" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#C9DD78" stop-opacity="0.34"/>
+              <stop offset="55%" stop-color="#76C2B0" stop-opacity="0.24"/>
+              <stop offset="100%" stop-color="#76C2B0" stop-opacity="0"/>
             </linearGradient>
           </defs>
-          <rect x="0" y="0" width="1440" height="196" fill="url(#skyBand)"/>
-          <circle cx="290" cy="52" r="46" fill="url(#whiteSun)"/>
-          <circle cx="290" cy="52" r="16" fill="#FFFFFF" opacity="0.62"/>
-          <path d="M40 128 Q98 92 162 118 Q210 100 264 128 Z" fill="url(#farIsle)"/>
-          <g stroke="#FFFFFF" stroke-linecap="round" fill="none" opacity="0.58">
-            <path d="M560 126 L560 18 M560 36 L538 22 M560 38 L582 24 M560 56 L534 42 M560 58 L586 44 M560 78 L530 64 M560 80 L590 66 M560 102 L536 90 M560 102 L584 90" stroke-width="1.5"/>
-            <path d="M645 126 L645 8 M645 26 L618 12 M645 28 L672 14 M645 48 L612 32 M645 50 L678 34 M645 72 L608 56 M645 74 L682 58 M645 96 L614 82 M645 98 L676 84" stroke-width="1.7"/>
-            <path d="M726 126 L726 24 M726 42 L706 30 M726 44 L746 32 M726 64 L702 52 M726 66 L750 54 M726 88 L704 76 M726 90 L748 78" stroke-width="1.4"/>
-            <path d="M1110 124 L1110 16 M1110 38 L1084 20 M1110 42 L1136 22 M1110 66 L1076 48 M1110 68 L1144 50 M1110 92 L1082 78 M1110 94 L1138 80" stroke-width="1.5"/>
-            <path d="M1196 124 L1196 28 M1196 50 L1174 36 M1196 52 L1218 38 M1196 76 L1170 62 M1196 78 L1222 64" stroke-width="1.3"/>
+          <rect x="0" y="0" width="1440" height="205" fill="url(#skyBand4)"/>
+          <circle cx="276" cy="54" r="52" fill="url(#whiteSun4)"/>
+          <circle cx="276" cy="54" r="15" fill="#FFFFFF" opacity="0.68"/>
+          <g fill="#FFFFFF" opacity="0.54">
+            <circle cx="248" cy="40" r="2"/><circle cx="302" cy="36" r="1.8"/><circle cx="308" cy="64" r="2.2"/>
+            <circle cx="254" cy="74" r="1.6"/><circle cx="288" cy="28" r="1.5"/>
           </g>
-          <path d="M0 128 Q260 124 540 127 Q920 130 1440 126" fill="none" stroke="#5FB6BC" stroke-width="1" opacity="0.22"/>
+          <path d="M24 134 Q78 100 138 118 Q182 94 236 124 Q276 116 318 134 Z" fill="url(#farBank4)"/>
+          <path d="M326 134 Q358 112 396 124 Q426 114 456 134 Z" fill="#FFFFFF" opacity="0.26"/>
+          <g stroke="#FFFFFF" stroke-linecap="round" fill="none" opacity="0.46">
+            <path d="M566 132 Q568 78 562 24 M564 42 Q546 36 534 26 M565 48 Q584 40 594 30 M565 66 Q542 60 526 52 M565 72 Q588 64 602 54 M566 94 Q544 90 530 82 M566 98 Q586 92 598 84 M566 116 Q548 112 538 106" stroke-width="1.4"/>
+            <path d="M642 132 Q646 66 638 8 M640 28 Q616 22 602 12 M642 32 Q668 24 684 14 M642 52 Q612 46 596 36 M643 58 Q672 50 688 40 M644 82 Q614 76 598 68 M644 86 Q674 80 688 70 M644 108 Q618 104 606 96 M644 112 Q670 106 682 98" stroke-width="1.6"/>
+            <path d="M718 132 Q714 82 722 28 M720 48 Q702 42 692 34 M720 54 Q738 46 748 36 M718 76 Q698 70 688 62 M718 82 Q738 74 750 66 M718 104 Q702 98 692 92" stroke-width="1.3"/>
+            <path d="M1088 130 Q1094 74 1082 18 M1085 40 Q1060 28 1046 14 M1086 48 Q1112 34 1126 18 M1088 74 Q1058 62 1042 46 M1088 78 Q1118 64 1134 48 M1088 104 Q1064 94 1052 82 M1088 108 Q1114 96 1126 84" stroke-width="1.5"/>
+            <path d="M1176 130 Q1170 84 1182 32 M1178 56 Q1156 44 1144 32 M1178 62 Q1200 48 1212 36 M1176 88 Q1154 76 1142 66 M1176 92 Q1198 80 1210 68" stroke-width="1.3"/>
+          </g>
+          <g fill="#FFFFFF" opacity="0.34">
+            <circle cx="1044" cy="24" r="9"/><circle cx="1056" cy="18" r="6"/><circle cx="1126" cy="28" r="7"/>
+            <circle cx="534" cy="24" r="5"/><circle cx="684" cy="18" r="6"/>
+          </g>
+          <path d="M0 134 Q310 130 680 133 Q1060 136 1440 132" fill="none" stroke="#5FB6BC" stroke-width="1" opacity="0.22"/>
+          <path d="M112 152 Q168 148 228 152 M248 164 Q292 162 340 165 M940 156 Q1016 152 1088 156" fill="none" stroke="#62B4BC" stroke-width="1.8" stroke-linecap="round" opacity="0.16"/>
         </svg>
         """;
 
     /// <summary>
-    /// 暖纸中上空：水平木刻云片与自左向右翩跹飞翔的自由鸟群（极具朝气与遐想空间）。
+    /// 暖纸中上空：手工雕塑感卷云（致敬图二水平层次云带）与 16 只大小错落、舒展掠空的飞鸟群。
     /// </summary>
     private static string BuildDayCloudsAndBirdsSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 230">
-          <g fill="#FFFFFF" opacity="0.62">
-            <rect x="610" y="72" width="108" height="15" rx="7.5"/>
-            <rect x="646" y="61" width="54" height="12" rx="6"/>
-            <rect x="748" y="96" width="136" height="14" rx="7"/>
-            <rect x="790" y="84" width="66" height="13" rx="6.5"/>
-            <rect x="520" y="122" width="128" height="12" rx="6"/>
-            <rect x="860" y="130" width="96" height="11" rx="5.5"/>
-            <rect x="190" y="106" width="92" height="10" rx="5"/>
-            <rect x="330" y="138" width="112" height="11" rx="5.5"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 240">
+          <g fill="#FFFFFF" opacity="0.68">
+            <path d="M642 84 C642 74 654 68 666 71 C672 60 692 58 702 68 C714 66 726 72 726 84 Z"/>
+            <path d="M770 108 C770 98 784 92 798 96 C806 82 830 80 844 92 C858 88 874 96 876 108 Z"/>
+            <path d="M518 134 C518 126 530 121 544 124 C554 114 574 114 584 123 C596 121 610 126 610 134 Z"/>
+            <path d="M896 140 C896 133 908 128 920 131 C928 122 946 122 954 131 C964 129 976 134 976 140 Z"/>
+            <path d="M236 114 C236 107 248 102 260 105 C268 96 286 96 294 105 C304 103 314 108 314 114 Z"/>
+            <path d="M366 150 C366 144 378 140 390 143 C398 135 416 135 424 143 C434 141 444 145 444 150 Z"/>
           </g>
-          <g fill="none" stroke="#245368" stroke-linecap="round" stroke-linejoin="round" opacity="0.34">
-            <path d="M350 96 Q356 89 362 95 Q368 88 375 94" stroke-width="1.7"/>
-            <path d="M388 86 Q394 80 400 85 Q406 79 412 84" stroke-width="1.5"/>
-            <path d="M418 106 Q424 99 430 105 Q436 99 443 104" stroke-width="1.6"/>
-            <path d="M456 94 Q463 86 470 93 Q477 85 485 92" stroke-width="1.8"/>
-            <path d="M498 112 Q504 106 510 111 Q516 105 523 110" stroke-width="1.5"/>
-            <path d="M532 98 Q538 92 544 97 Q550 91 556 96" stroke-width="1.4"/>
-            <path d="M622 68 Q628 62 634 67 Q640 61 646 66" stroke-width="1.5"/>
-            <path d="M712 82 Q718 76 724 81 Q730 75 736 80" stroke-width="1.4"/>
-            <path d="M842 54 Q849 47 856 53 Q863 46 870 52" stroke-width="1.7"/>
-            <path d="M886 72 Q892 66 898 71 Q904 65 910 70" stroke-width="1.5"/>
-            <path d="M936 62 Q941 57 946 61 Q951 56 957 60" stroke-width="1.3"/>
-            <path d="M966 88 Q972 82 978 87 Q984 81 990 86" stroke-width="1.4"/>
+          <g fill="#214E62" opacity="0.34">
+            <path d="M342 96 Q349 87 356 94 Q363 86 371 93 Q363 91 356 97 Q349 92 342 96 Z"/>
+            <path d="M378 86 Q384 78 390 84 Q396 77 403 83 Q396 82 390 87 Q384 82 378 86 Z"/>
+            <path d="M412 106 Q419 98 426 104 Q433 97 441 103 Q433 101 426 107 Q419 102 412 106 Z"/>
+            <path d="M454 92 Q462 82 470 90 Q478 81 487 89 Q478 87 470 94 Q462 88 454 92 Z"/>
+            <path d="M498 112 Q504 104 510 110 Q516 103 523 109 Q516 107 510 113 Q504 108 498 112 Z"/>
+            <path d="M534 96 Q540 89 546 94 Q552 88 559 93 Q552 92 546 97 Q540 92 534 96 Z"/>
+            <path d="M578 82 Q584 75 590 80 Q596 74 603 79 Q596 78 590 83 Q584 78 578 82 Z"/>
+            <path d="M626 68 Q632 61 638 66 Q644 60 651 65 Q644 64 638 69 Q632 64 626 68 Z"/>
+            <path d="M726 78 Q732 71 738 76 Q744 70 751 75 Q744 74 738 79 Q732 74 726 78 Z"/>
+            <path d="M846 56 Q854 46 862 54 Q870 45 879 53 Q870 51 862 58 Q854 52 846 56 Z"/>
+            <path d="M894 74 Q901 66 908 72 Q915 65 923 71 Q915 69 908 75 Q901 70 894 74 Z"/>
+            <path d="M944 60 Q950 53 956 58 Q962 52 969 57 Q962 56 956 61 Q950 56 944 60 Z"/>
+            <path d="M982 88 Q989 80 996 86 Q1003 79 1011 85 Q1003 83 996 89 Q989 84 982 88 Z"/>
           </g>
         </svg>
         """;
 
     /// <summary>
-    /// 暖纸左侧：致敬北大荒套色木刻的高挑修长白桦树群，浅墨勾勒斑驳白树干、柔金树梢点叶与底部朱红灌木微影。
+    /// 暖纸左侧：渐细雕塑感修长白桦树群（真实上细下粗弧度、斑驳木刻树皮刻痕、纤细枝桠、错落柳叶形秋金点叶与底部朱红花丛）。
     /// </summary>
     private static string BuildLeftBirchGroveSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 760">
-          <g opacity="0.28">
-            <path d="M42 756 Q46 540 38 330 Q34 170 46 28" fill="none" stroke="#1E3A46" stroke-width="7" stroke-linecap="round"/>
-            <path d="M42 756 Q46 540 38 330 Q34 170 46 28" fill="none" stroke="#FAF8F0" stroke-width="4.2" stroke-linecap="round"/>
-            <path d="M90 756 Q82 520 96 300 Q104 150 92 14" fill="none" stroke="#1E3A46" stroke-width="6.2" stroke-linecap="round"/>
-            <path d="M90 756 Q82 520 96 300 Q104 150 92 14" fill="none" stroke="#FAF8F0" stroke-width="3.6" stroke-linecap="round"/>
-            <path d="M142 756 Q146 560 134 360 Q128 210 144 64" fill="none" stroke="#244858" stroke-width="4.8" stroke-linecap="round"/>
-            <path d="M142 756 Q146 560 134 360 Q128 210 144 64" fill="none" stroke="#FAF8F0" stroke-width="2.6" stroke-linecap="round"/>
-            <g stroke="#1E3A46" stroke-width="1.4" stroke-linecap="round">
-              <line x1="36" y1="210" x2="42" y2="210"/><line x1="39" y1="274" x2="44" y2="274"/><line x1="38" y1="362" x2="43" y2="362"/>
-              <line x1="41" y1="468" x2="47" y2="468"/><line x1="42" y1="580" x2="47" y2="580"/>
-              <line x1="93" y1="168" x2="99" y2="168"/><line x1="95" y1="262" x2="100" y2="262"/><line x1="88" y1="392" x2="94" y2="392"/>
-              <line x1="84" y1="510" x2="90" y2="510"/><line x1="86" y1="620" x2="92" y2="620"/>
-              <path d="M40 160 Q18 134 10 102 M42 122 Q68 96 76 62 M94 146 Q68 118 60 82 M96 108 Q126 84 134 48 M136 226 Q112 198 106 168 M138 184 Q166 156 174 126" fill="none"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 186 780">
+          <g opacity="0.30">
+            <path d="M30 778 C36 580 34 390 28 210 C26 126 32 66 36 20 L40 20 C38 68 34 128 36 212 C44 390 46 580 42 778 Z" fill="#FAF8F0" stroke="#1E3A46" stroke-width="1.3"/>
+            <path d="M74 778 C70 560 80 350 86 170 C88 106 84 52 82 10 L86 10 C89 54 94 106 92 172 C88 352 82 560 85 778 Z" fill="#FAF8F0" stroke="#1E3A46" stroke-width="1.3"/>
+            <path d="M116 778 C120 600 112 420 118 250 C120 176 124 116 128 64 L131 64 C128 118 125 178 124 252 C120 422 128 600 125 778 Z" fill="#FAF8F0" stroke="#244858" stroke-width="1.1"/>
+            <g stroke="#1E3A46" stroke-linecap="round" fill="none">
+              <path d="M31 180 L38 179 M32 254 L39 253 M35 344 L42 343 M38 456 L45 454 M36 568 L44 567" stroke-width="1.5"/>
+              <path d="M84 138 L91 137 M85 228 L91 227 M81 334 L88 333 M77 460 L84 459 M75 586 L83 585" stroke-width="1.4"/>
+              <path d="M119 294 L124 293 M117 418 L123 417 M120 536 L126 535" stroke-width="1.2"/>
+              <path d="M32 146 Q14 118 8 82 M35 104 Q56 78 66 44 M86 128 Q62 96 54 58 M88 86 Q116 62 126 28 M120 218 Q98 186 92 152 M122 174 Q148 144 158 112 M124 134 Q108 106 106 76" stroke-width="1.2"/>
             </g>
           </g>
-          <g fill="#DDB048" opacity="0.34">
-            <circle cx="24" cy="96" r="6"/><circle cx="38" cy="74" r="5"/><circle cx="52" cy="52" r="7"/>
-            <circle cx="66" cy="78" r="5"/><circle cx="78" cy="48" r="6"/><circle cx="96" cy="36" r="7"/>
-            <circle cx="114" cy="64" r="6"/><circle cx="128" cy="42" r="5"/><circle cx="148" cy="84" r="6"/>
-            <circle cx="164" cy="116" r="5"/><circle cx="124" cy="138" r="4.5"/><circle cx="64" cy="128" r="5"/>
-            <circle cx="28" cy="144" r="4.5"/><circle cx="106" cy="98" r="5.5"/><circle cx="152" cy="150" r="4.5"/>
+          <g fill="#D7A73B" opacity="0.38">
+            <path d="M16 92 Q24 84 28 92 Q22 98 16 92 Z"/><path d="M28 68 Q38 60 42 70 Q34 76 28 68 Z"/>
+            <path d="M44 46 Q56 40 58 50 Q50 56 44 46 Z"/><path d="M62 72 Q72 64 76 74 Q68 80 62 72 Z"/>
+            <path d="M74 36 Q86 28 90 38 Q80 44 74 36 Z"/><path d="M96 54 Q108 46 112 56 Q102 62 96 54 Z"/>
+            <path d="M114 32 Q126 24 130 34 Q120 40 114 32 Z"/><path d="M132 76 Q144 68 148 78 Q138 84 132 76 Z"/>
+            <path d="M148 112 Q160 104 164 114 Q154 120 148 112 Z"/><path d="M104 128 Q116 120 120 130 Q110 136 104 128 Z"/>
+            <path d="M52 116 Q62 108 66 118 Q58 124 52 116 Z"/><path d="M22 132 Q32 124 36 134 Q28 140 22 132 Z"/>
           </g>
-          <g fill="#4E967E" opacity="0.20">
-            <ellipse cx="32" cy="116" rx="14" ry="8"/><ellipse cx="104" cy="76" rx="18" ry="10"/>
-            <ellipse cx="146" cy="124" rx="16" ry="9"/><ellipse cx="64" cy="240" rx="22" ry="12"/>
+          <g fill="#458F79" opacity="0.20">
+            <path d="M12 114 Q28 98 48 112 Q30 124 12 114 Z"/>
+            <path d="M76 76 Q98 60 118 76 Q98 88 76 76 Z"/>
+            <path d="M118 128 Q138 112 158 126 Q138 138 118 128 Z"/>
+            <path d="M44 232 Q66 218 86 232 Q64 244 44 232 Z"/>
           </g>
-          <g fill="#C9583C" opacity="0.22">
-            <circle cx="26" cy="712" r="14"/><circle cx="54" cy="722" r="18"/><circle cx="88" cy="730" r="15"/>
-            <circle cx="118" cy="738" r="12"/><circle cx="148" cy="742" r="10"/>
+          <g fill="#C6553A" opacity="0.22">
+            <path d="M6 742 Q22 708 42 732 Q58 704 80 738 Q98 720 118 748 Q134 736 150 762 L6 778 Z"/>
           </g>
         </svg>
         """;
 
-    /// <summary>
-    /// 暖纸右侧：两株遥相呼应的孤直细白桦与飘叶剪影，为开阔天空收束诗意右缘。
-    /// </summary>
+    /// <summary>暖纸右侧：极右缘两株纤秀渐细孤桦与飘叶剪影。</summary>
     private static string BuildRightBirchGroveSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 170 680">
-          <g opacity="0.24">
-            <path d="M114 676 Q108 460 118 250 Q122 126 112 22" fill="none" stroke="#1E3A46" stroke-width="5.2" stroke-linecap="round"/>
-            <path d="M114 676 Q108 460 118 250 Q122 126 112 22" fill="none" stroke="#FAF8F0" stroke-width="2.8" stroke-linecap="round"/>
-            <path d="M144 676 Q148 490 140 280 Q138 158 148 64" fill="none" stroke="#244858" stroke-width="4.2" stroke-linecap="round"/>
-            <path d="M144 676 Q148 490 140 280 Q138 158 148 64" fill="none" stroke="#FAF8F0" stroke-width="2.2" stroke-linecap="round"/>
-            <path d="M116 186 Q88 156 80 122 M118 134 Q142 108 150 78 M142 228 Q116 202 108 172" fill="none" stroke="#1E3A46" stroke-width="1.3" stroke-linecap="round"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 700">
+          <g opacity="0.26">
+            <path d="M106 698 C102 510 110 320 116 156 C118 98 114 48 112 16 L115 16 C118 50 122 98 120 158 C116 322 112 510 114 698 Z" fill="#FAF8F0" stroke="#1E3A46" stroke-width="1.2"/>
+            <path d="M134 698 C138 520 132 340 136 184 C138 130 142 84 144 48 L146 48 C144 86 142 130 140 186 C138 342 144 520 141 698 Z" fill="#FAF8F0" stroke="#244858" stroke-width="1.1"/>
+            <path d="M114 176 Q88 144 80 108 M116 122 Q138 96 146 66 M136 216 Q112 188 104 156" fill="none" stroke="#1E3A46" stroke-width="1.1" stroke-linecap="round"/>
           </g>
-          <g fill="#DDB048" opacity="0.30">
-            <circle cx="96" cy="96" r="5.5"/><circle cx="112" cy="54" r="6.5"/><circle cx="128" cy="82" r="5"/>
-            <circle cx="144" cy="68" r="6"/><circle cx="84" cy="128" r="4.5"/><circle cx="122" cy="144" r="5"/>
-            <circle cx="152" cy="116" r="4.5"/>
+          <g fill="#D7A73B" opacity="0.34">
+            <path d="M84 96 Q96 88 100 98 Q90 104 84 96 Z"/><path d="M104 52 Q116 44 120 54 Q110 60 104 52 Z"/>
+            <path d="M122 80 Q134 72 138 82 Q128 88 122 80 Z"/><path d="M138 64 Q148 56 152 66 Q144 72 138 64 Z"/>
+            <path d="M98 142 Q110 134 114 144 Q104 150 98 142 Z"/>
           </g>
-          <g fill="#4E967E" opacity="0.16">
-            <ellipse cx="116" cy="108" rx="18" ry="10"/><ellipse cx="142" cy="148" rx="14" ry="8"/>
+          <g fill="#458F79" opacity="0.16">
+            <path d="M96 112 Q116 96 136 110 Q116 122 96 112 Z"/>
+            <path d="M118 152 Q136 138 152 150 Q134 162 118 152 Z"/>
           </g>
         </svg>
         """;
 
     /// <summary>
-    /// 暖纸底部：致敬图一的水印木刻「淡蓝湖烟 · 黛色湖心小岛 · 水草莲影」——极度通透柔和，右侧自然淡出透明。
+    /// 暖纸底部：致敬图一的水印木刻「淡蓝湖雾 · 黛墨湖心孤岛 · 婀娜水草荷莲 · 水纹柔笔」，极富东方画韵与沉思静气。
     /// </summary>
     private static string BuildLakeIslandBotanicalSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 280">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 290">
           <defs>
-            <linearGradient id="lakeWash" x1="0%" y1="0%" x2="92%" y2="20%">
-              <stop offset="0%" stop-color="#3F89B0" stop-opacity="0.20"/>
-              <stop offset="52%" stop-color="#5BA2C2" stop-opacity="0.14"/>
-              <stop offset="86%" stop-color="#8BC4D2" stop-opacity="0.04"/>
+            <linearGradient id="lakeWash4" x1="0%" y1="0%" x2="90%" y2="24%">
+              <stop offset="0%" stop-color="#3E89B2" stop-opacity="0.22"/>
+              <stop offset="48%" stop-color="#58A1C2" stop-opacity="0.15"/>
+              <stop offset="82%" stop-color="#8EC6D2" stop-opacity="0.05"/>
               <stop offset="100%" stop-color="#F5F2E9" stop-opacity="0"/>
             </linearGradient>
-            <linearGradient id="islandInk" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stop-color="#152B34" stop-opacity="0.28"/>
-              <stop offset="72%" stop-color="#1E3B46" stop-opacity="0.20"/>
-              <stop offset="100%" stop-color="#3C7994" stop-opacity="0"/>
+            <linearGradient id="islandInk4" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#142932" stop-opacity="0.34"/>
+              <stop offset="68%" stop-color="#1B3945" stop-opacity="0.24"/>
+              <stop offset="100%" stop-color="#3D7C96" stop-opacity="0"/>
             </linearGradient>
-            <radialGradient id="islandAura" cx="50%" cy="62%" r="52%">
-              <stop offset="0%" stop-color="#48B8B0" stop-opacity="0.22"/>
-              <stop offset="100%" stop-color="#48B8B0" stop-opacity="0"/>
+            <radialGradient id="islandAura4" cx="50%" cy="60%" r="52%">
+              <stop offset="0%" stop-color="#44BCB4" stop-opacity="0.24"/>
+              <stop offset="100%" stop-color="#44BCB4" stop-opacity="0"/>
             </radialGradient>
           </defs>
-          <path d="M0 116 Q240 82 500 108 Q790 132 1080 176 L1080 280 L0 280 Z" fill="url(#lakeWash)"/>
-          <ellipse cx="476" cy="174" rx="185" ry="76" fill="url(#islandAura)"/>
-          <path d="M320 218 Q366 154 416 146 Q442 102 466 108 Q498 124 544 150 Q584 182 624 218 Z" fill="url(#islandInk)"/>
-          <g stroke="#24576B" fill="none" stroke-linecap="round" opacity="0.22">
-            <line x1="364" y1="228" x2="438" y2="228" stroke-width="1.3"/>
-            <line x1="468" y1="236" x2="554" y2="236" stroke-width="1.2"/>
-            <line x1="398" y1="246" x2="496" y2="246" stroke-width="1.1"/>
-            <line x1="160" y1="210" x2="224" y2="210" stroke-width="1.1"/>
-            <line x1="654" y1="222" x2="726" y2="222" stroke-width="1.1"/>
+          <path d="M0 120 Q230 86 500 112 Q800 136 1100 182 L1100 290 L0 290 Z" fill="url(#lakeWash4)"/>
+          <ellipse cx="486" cy="182" rx="200" ry="82" fill="url(#islandAura4)"/>
+          <path d="M312 228 Q350 180 388 164 Q418 152 436 118 Q450 96 468 108 Q488 122 522 138 Q562 156 594 184 Q624 210 644 228 Z" fill="url(#islandInk4)"/>
+          <g stroke="#24576B" fill="none" stroke-linecap="round" opacity="0.24">
+            <path d="M342 236 Q408 232 468 236" stroke-width="1.4"/>
+            <path d="M490 244 Q550 241 612 244" stroke-width="1.2"/>
+            <path d="M388 254 Q456 250 532 254" stroke-width="1.2"/>
+            <path d="M120 202 Q178 198 232 202" stroke-width="1.1"/>
+            <path d="M670 218 Q736 214 796 218" stroke-width="1.1"/>
+            <path d="M236 226 Q282 223 326 226" stroke-width="1"/>
           </g>
-          <g stroke="#205958" fill="none" stroke-linecap="round" opacity="0.28">
-            <path d="M188 274 Q182 214 198 164 M198 164 Q186 152 174 160 M198 164 Q212 152 220 164" stroke-width="1.8"/>
-            <path d="M224 274 Q228 220 218 176 M246 274 Q256 226 266 186" stroke-width="1.5"/>
-            <path d="M684 274 Q692 204 716 152 M716 152 Q736 140 748 158 M716 152 Q698 138 688 152" stroke-width="1.7"/>
-            <path d="M746 274 Q760 220 776 178 M792 274 Q808 232 824 196" stroke-width="1.4"/>
+          <g stroke="#1D5556" fill="none" stroke-linecap="round" opacity="0.30">
+            <path d="M182 286 Q172 228 190 174 Q194 160 176 154 M190 174 Q206 160 218 172" stroke-width="1.7"/>
+            <path d="M206 286 Q216 234 204 188 Q200 172 216 164" stroke-width="1.4"/>
+            <path d="M236 286 Q248 230 264 184 M254 218 Q272 204 282 194" stroke-width="1.4"/>
+            <path d="M674 286 Q682 214 710 158 Q726 142 744 162 M710 158 Q690 144 676 160" stroke-width="1.7"/>
+            <path d="M736 286 Q752 226 774 176 M758 214 Q778 200 792 192" stroke-width="1.4"/>
+            <path d="M788 286 Q806 238 828 200" stroke-width="1.3"/>
           </g>
-          <g opacity="0.28">
-            <ellipse cx="148" cy="214" rx="11" ry="11" fill="#D28E88"/>
-            <circle cx="148" cy="214" r="4" fill="#E6B85C"/>
-            <ellipse cx="176" cy="202" rx="9" ry="9" fill="#D28E88"/>
-            <circle cx="176" cy="202" r="3.5" fill="#E6B85C"/>
-            <path d="M362 256 Q374 234 388 256 Q374 268 362 256 Z" fill="#D9B24C"/>
-            <path d="M388 256 Q400 232 414 256 Q400 268 388 256 Z" fill="#469682"/>
-            <path d="M416 258 Q428 236 442 258 Q428 270 416 258 Z" fill="#D9B24C"/>
-            <ellipse cx="758" cy="222" rx="8" ry="18" fill="#529B86"/>
-            <ellipse cx="786" cy="232" rx="7" ry="16" fill="#D8AA4A"/>
+          <g opacity="0.32">
+            <circle cx="138" cy="216" r="10" fill="#CE8782"/><circle cx="138" cy="216" r="3.6" fill="#E6B85C"/>
+            <circle cx="164" cy="202" r="8.5" fill="#CE8782"/><circle cx="164" cy="202" r="3" fill="#E6B85C"/>
+            <path d="M352 266 Q364 240 378 266 Q364 278 352 266 Z" fill="#D8AE48"/>
+            <path d="M378 266 Q392 236 408 266 Q392 280 378 266 Z" fill="#3D9482"/>
+            <path d="M408 268 Q420 242 436 268 Q420 280 408 268 Z" fill="#D8AE48"/>
+            <path d="M388 258 Q392 246 398 258 Z" fill="#F8E7B2"/>
+            <path d="M746 246 Q754 212 768 232 Q760 254 746 246 Z" fill="#469682"/>
+            <path d="M776 254 Q786 222 798 242 Q788 262 776 254 Z" fill="#D5A644"/>
           </g>
-          <g fill="#FFFFFF" opacity="0.62">
-            <ellipse cx="472" cy="144" rx="2.4" ry="6"/><ellipse cx="484" cy="138" rx="2.2" ry="5.5"/>
-            <ellipse cx="496" cy="148" rx="2.3" ry="5.8"/><ellipse cx="462" cy="156" rx="2.1" ry="5"/>
-            <ellipse cx="508" cy="158" rx="2" ry="5.2"/>
+          <g fill="#FFFFFF" opacity="0.66">
+            <path d="M466 154 Q470 144 474 154 Q470 160 466 154 Z"/>
+            <path d="M480 146 Q484 136 488 146 Q484 152 480 146 Z"/>
+            <path d="M494 156 Q498 146 502 156 Q498 162 494 156 Z"/>
+            <path d="M454 166 Q458 156 462 166 Q458 172 454 166 Z"/>
+            <path d="M506 168 Q510 158 514 168 Q510 174 506 168 Z"/>
+            <path d="M474 170 Q478 160 482 170 Q478 176 474 170 Z"/>
           </g>
         </svg>
         """;
 
-    /// <summary>
-    /// 暖纸飘浮微光草籽与蒲公英絮（致敬图一岛畔跃动的白色花絮点群，缓缓上浮微光）。
-    /// </summary>
+    /// <summary>暖纸湖岛上空飘散的 24 枚微光蒲公英草籽与金色流萤点。</summary>
     private static string BuildFloatingSeedsLightSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 280">
-          <g fill="#FFFFFF" opacity="0.72">
-            <ellipse cx="292" cy="152" rx="2.5" ry="6.2"/><ellipse cx="308" cy="138" rx="2.2" ry="5.4"/>
-            <ellipse cx="322" cy="126" rx="2.4" ry="5.8"/><ellipse cx="338" cy="142" rx="2" ry="5"/>
-            <ellipse cx="348" cy="116" rx="2.3" ry="5.5"/><ellipse cx="364" cy="132" rx="2.1" ry="5.2"/>
-            <ellipse cx="316" cy="102" rx="2" ry="4.8"/><ellipse cx="334" cy="92" rx="2.2" ry="5"/>
-            <ellipse cx="356" cy="84" rx="1.9" ry="4.4"/><ellipse cx="378" cy="106" rx="2.1" ry="4.8"/>
-            <circle cx="242" cy="166" r="3"/><circle cx="212" cy="138" r="2.2"/>
-            <circle cx="424" cy="128" r="2.8"/><circle cx="468" cy="148" r="2.2"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 290">
+          <g fill="#FFFFFF" opacity="0.76">
+            <path d="M286 164 Q290 154 294 164 Q290 170 286 164 Z"/>
+            <path d="M304 148 Q308 138 312 148 Q308 154 304 148 Z"/>
+            <path d="M320 134 Q324 124 328 134 Q324 140 320 134 Z"/>
+            <path d="M336 150 Q340 140 344 150 Q340 156 336 150 Z"/>
+            <path d="M348 122 Q352 112 356 122 Q352 128 348 122 Z"/>
+            <path d="M366 138 Q370 128 374 138 Q370 144 366 138 Z"/>
+            <path d="M312 108 Q316 98 320 108 Q316 114 312 108 Z"/>
+            <path d="M332 94 Q336 84 340 94 Q336 100 332 94 Z"/>
+            <path d="M356 84 Q360 74 364 84 Q360 90 356 84 Z"/>
+            <path d="M380 108 Q384 98 388 108 Q384 114 380 108 Z"/>
+            <path d="M294 124 Q298 115 302 124 Q298 129 294 124 Z"/>
+            <path d="M344 106 Q348 97 352 106 Q348 111 344 106 Z"/>
+            <circle cx="242" cy="176" r="2.8"/><circle cx="212" cy="144" r="2.2"/>
+            <circle cx="424" cy="134" r="2.6"/><circle cx="468" cy="156" r="2.1"/>
           </g>
-          <g fill="#E2B24E" opacity="0.40">
-            <circle cx="272" cy="118" r="2.6"/><circle cx="392" cy="96" r="2.8"/>
-            <circle cx="446" cy="112" r="2.2"/><circle cx="186" cy="164" r="2.4"/>
+          <g fill="#E0AE46" opacity="0.44">
+            <circle cx="272" cy="124" r="2.5"/><circle cx="394" cy="96" r="2.6"/>
+            <circle cx="446" cy="116" r="2.1"/><circle cx="186" cy="168" r="2.3"/>
           </g>
         </svg>
         """;
@@ -526,110 +535,120 @@ public sealed class WatercolorAtmosphereBackdrop : Component
     /// <summary>松墨冬夜顶部：水墨横扫笔触的深靛夜云与朦胧月晕。</summary>
     private static string BuildNightSkyWashSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 320">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 340">
           <defs>
-            <radialGradient id="moonMist" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#8EC4E8" stop-opacity="0.22"/>
-              <stop offset="60%" stop-color="#4A7EA8" stop-opacity="0.08"/>
+            <radialGradient id="moonMist4" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#8BC4EA" stop-opacity="0.22"/>
+              <stop offset="58%" stop-color="#4A7EA8" stop-opacity="0.08"/>
               <stop offset="100%" stop-color="#121A26" stop-opacity="0"/>
             </radialGradient>
-            <linearGradient id="nightCloud" x1="0%" y1="0%" x2="100%" y2="0%">
+            <linearGradient id="nightStreak4" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stop-color="#5E8EB8" stop-opacity="0"/>
-              <stop offset="45%" stop-color="#76A8D4" stop-opacity="0.16"/>
+              <stop offset="48%" stop-color="#7EB0DC" stop-opacity="0.16"/>
               <stop offset="100%" stop-color="#5E8EB8" stop-opacity="0"/>
             </linearGradient>
           </defs>
-          <circle cx="340" cy="92" r="140" fill="url(#moonMist)"/>
-          <ellipse cx="780" cy="112" rx="340" ry="34" fill="url(#nightCloud)"/>
-          <ellipse cx="1060" cy="168" rx="280" ry="26" fill="url(#nightCloud)"/>
-          <ellipse cx="460" cy="186" rx="260" ry="24" fill="url(#nightCloud)"/>
+          <circle cx="330" cy="94" r="146" fill="url(#moonMist4)"/>
+          <ellipse cx="780" cy="108" rx="360" ry="30" fill="url(#nightStreak4)"/>
+          <ellipse cx="1060" cy="168" rx="290" ry="22" fill="url(#nightStreak4)"/>
+          <ellipse cx="470" cy="190" rx="270" ry="20" fill="url(#nightStreak4)"/>
         </svg>
         """;
 
-    /// <summary>松墨冬夜左侧：致敬图三的覆雪水墨枯枝剪影（黑枝顶白雪，舒展清劲）。</summary>
+    /// <summary>松墨冬夜左侧：苍劲渐细多叉覆雪冬枝水墨剪影（粗干生细梢，雪线轻覆枝顶）。</summary>
     private static string BuildSnowyBranchLeftSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 520">
-          <g fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.48">
-            <path d="M-6 410 Q86 382 146 290 Q198 212 246 116" stroke="#08101C" stroke-width="11"/>
-            <path d="M84 360 Q144 334 218 326 Q256 322 292 298" stroke="#08101C" stroke-width="6.5"/>
-            <path d="M124 316 Q116 238 128 164 Q134 114 118 54" stroke="#08101C" stroke-width="5.5"/>
-            <path d="M168 248 Q216 218 272 198" stroke="#08101C" stroke-width="4.5"/>
-            <path d="M56 378 Q42 290 66 202 Q78 156 54 98" stroke="#08101C" stroke-width="6"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 540">
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.52">
+            <path d="M-8 424 Q82 396 144 300 Q196 218 242 122" stroke="#070E19" stroke-width="9.5"/>
+            <path d="M144 300 Q188 264 252 246 Q284 236 312 214" stroke="#070E19" stroke-width="5"/>
+            <path d="M118 330 Q106 248 122 170 Q130 118 112 56" stroke="#070E19" stroke-width="4.8"/>
+            <path d="M122 170 Q152 134 176 92" stroke="#070E19" stroke-width="2.6"/>
+            <path d="M196 218 Q242 184 288 164" stroke="#070E19" stroke-width="3.2"/>
+            <path d="M62 390 Q46 300 72 210 Q84 162 60 98" stroke="#070E19" stroke-width="5.2"/>
+            <path d="M72 210 Q40 176 22 132" stroke="#070E19" stroke-width="2.6"/>
+            <path d="M84 374 Q142 350 210 344 Q248 340 282 318" stroke="#070E19" stroke-width="4.6"/>
           </g>
-          <g fill="none" stroke="#DCEBF7" stroke-linecap="round" stroke-linejoin="round" opacity="0.34">
-            <path d="M-4 405 Q84 378 143 286 Q195 208 244 112" stroke-width="3.2"/>
-            <path d="M86 356 Q144 331 218 323 Q255 319 290 295" stroke-width="2.2"/>
-            <path d="M122 314 Q114 236 126 162 Q132 112 116 52" stroke-width="2"/>
-            <path d="M169 245 Q216 215 270 195" stroke-width="1.8"/>
-            <path d="M54 374 Q40 288 64 200 Q76 154 52 96" stroke-width="2.1"/>
+          <g fill="none" stroke="#DCEBF8" stroke-linecap="round" stroke-linejoin="round" opacity="0.40">
+            <path d="M-6 419 Q80 392 141 296 Q193 214 240 118" stroke-width="2.6"/>
+            <path d="M145 297 Q188 261 251 243 Q283 233 310 211" stroke-width="1.7"/>
+            <path d="M116 328 Q104 246 120 168 Q128 116 110 54" stroke-width="1.7"/>
+            <path d="M123 168 Q152 132 174 90" stroke-width="1.2"/>
+            <path d="M197 215 Q242 181 286 161" stroke-width="1.3"/>
+            <path d="M60 386 Q44 298 70 208 Q82 160 58 96" stroke-width="1.8"/>
+            <path d="M86 371 Q142 347 209 341 Q247 337 280 315" stroke-width="1.6"/>
           </g>
         </svg>
         """;
 
-    /// <summary>松墨冬夜右侧：静谧书院钟楼与覆雪屋檐剪影（低对比融入夜幕，不喧宾夺主）。</summary>
+    /// <summary>松墨冬夜右侧：致敬图三的优雅穹顶钟楼与叠层雪檐（钟顶立于开阔夜空高度）。</summary>
     private static string BuildClockTowerSilhouetteSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 520">
-          <g fill="#0A1320" opacity="0.56">
-            <path d="M188 32 L196 58 L212 72 L222 104 L224 274 L154 274 L156 104 L166 72 L182 58 Z"/>
-            <path d="M62 298 L190 256 L336 298 L336 520 L62 520 Z"/>
-            <path d="M266 266 Q304 246 346 274 L346 520 L256 520 Z"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 640">
+          <g fill="#0A1320" opacity="0.58">
+            <line x1="234" y1="22" x2="234" y2="58" stroke="#0A1320" stroke-width="2.4"/>
+            <path d="M234 52 C216 74 202 88 198 114 L270 114 C266 88 252 74 234 52 Z"/>
+            <rect x="192" y="114" width="84" height="10" rx="3"/>
+            <path d="M198 124 L270 124 L274 334 L194 334 Z"/>
+            <path d="M98 370 L234 316 L368 370 L368 640 L98 640 Z"/>
+            <path d="M126 356 Q162 332 198 356 L198 640 L126 640 Z"/>
+            <path d="M276 348 Q318 324 364 354 L364 640 L276 640 Z"/>
           </g>
-          <g fill="#C6DFF2" opacity="0.22">
-            <path d="M170 72 Q188 58 208 72 Q188 76 170 72 Z"/>
-            <path d="M64 298 L190 258 L334 298 L320 304 L190 268 L78 304 Z"/>
-            <path d="M268 266 Q304 250 342 272 Q304 264 268 266 Z"/>
+          <g fill="#C8E1F4" opacity="0.24">
+            <path d="M204 94 Q234 74 264 94 Q234 86 204 94 Z"/>
+            <path d="M190 116 L278 116 L274 121 L194 121 Z"/>
+            <path d="M98 370 L234 318 L368 370 L352 377 L234 330 L114 377 Z"/>
+            <path d="M278 348 Q318 328 360 352 Q318 342 278 348 Z"/>
           </g>
         </svg>
         """;
 
-    /// <summary>松墨冬夜右侧独立光层：钟楼金色表盘、温暖书房窗灯与门前灯晕（经 AwA.Arc 柔和呼吸闪烁）。</summary>
+    /// <summary>松墨冬夜右侧光层：高悬夜空的温暖金色钟面、书房连排暖窗与门前雪地灯晕（AwA.Arc 呼吸微光）。</summary>
     private static string BuildClockTowerLanternGlowSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 520">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 640">
           <defs>
-            <radialGradient id="clockHalo" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#F8CF6E" stop-opacity="0.52"/>
-              <stop offset="55%" stop-color="#E6A942" stop-opacity="0.16"/>
+            <radialGradient id="clockHalo4" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#F9D476" stop-opacity="0.58"/>
+              <stop offset="52%" stop-color="#E6A942" stop-opacity="0.18"/>
               <stop offset="100%" stop-color="#E6A942" stop-opacity="0"/>
             </radialGradient>
-            <radialGradient id="doorGlow" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#F7CE68" stop-opacity="0.34"/>
-              <stop offset="65%" stop-color="#E8A93E" stop-opacity="0.08"/>
+            <radialGradient id="doorGlow4" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#F8D26E" stop-opacity="0.38"/>
+              <stop offset="65%" stop-color="#E8A93E" stop-opacity="0.09"/>
               <stop offset="100%" stop-color="#E8A93E" stop-opacity="0"/>
             </radialGradient>
           </defs>
-          <circle cx="188" cy="144" r="46" fill="url(#clockHalo)"/>
-          <circle cx="188" cy="144" r="14" fill="#F8D477" opacity="0.72"/>
-          <line x1="188" y1="144" x2="188" y2="135" stroke="#162234" stroke-width="2" stroke-linecap="round"/>
-          <line x1="188" y1="144" x2="195" y2="147" stroke="#162234" stroke-width="1.8" stroke-linecap="round"/>
-          <g fill="#F6CE6E" opacity="0.62">
-            <rect x="116" y="346" width="8" height="16" rx="2"/>
-            <rect x="142" y="346" width="8" height="16" rx="2"/>
-            <rect x="232" y="346" width="8" height="16" rx="2"/>
-            <rect x="262" y="346" width="8" height="16" rx="2"/>
-            <rect x="294" y="346" width="8" height="16" rx="2"/>
-            <rect x="116" y="400" width="8" height="18" rx="2"/>
-            <rect x="232" y="400" width="8" height="18" rx="2"/>
-            <rect x="294" y="400" width="8" height="18" rx="2"/>
+          <circle cx="234" cy="174" r="52" fill="url(#clockHalo4)"/>
+          <circle cx="234" cy="174" r="15" fill="#F9D87E" opacity="0.80"/>
+          <line x1="234" y1="174" x2="234" y2="164" stroke="#142032" stroke-width="2" stroke-linecap="round"/>
+          <line x1="234" y1="174" x2="242" y2="177" stroke="#142032" stroke-width="1.8" stroke-linecap="round"/>
+          <g fill="#F7D172" opacity="0.66">
+            <rect x="148" y="424" width="8" height="17" rx="3"/>
+            <rect x="174" y="424" width="8" height="17" rx="3"/>
+            <rect x="266" y="424" width="8" height="17" rx="3"/>
+            <rect x="294" y="424" width="8" height="17" rx="3"/>
+            <rect x="322" y="424" width="8" height="17" rx="3"/>
+            <rect x="148" y="482" width="8" height="19" rx="3"/>
+            <rect x="266" y="482" width="8" height="19" rx="3"/>
+            <rect x="322" y="482" width="8" height="19" rx="3"/>
           </g>
-          <ellipse cx="188" cy="462" rx="74" ry="34" fill="url(#doorGlow)"/>
+          <ellipse cx="234" cy="564" rx="84" ry="38" fill="url(#doorGlow4)"/>
         </svg>
         """;
 
-    /// <summary>松墨冬夜漫天细雪与星光点点。</summary>
+    /// <summary>松墨冬夜漫天细雪与星芒。</summary>
     private static string BuildNightSnowfallSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 680">
-          <g fill="#E4F1FA" opacity="0.46">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 700">
+          <g fill="#E4F1FA" opacity="0.48">
             <circle cx="140" cy="84" r="2.2"/><circle cx="288" cy="142" r="1.8"/><circle cx="442" cy="68" r="2.4"/>
             <circle cx="614" cy="122" r="1.6"/><circle cx="776" cy="78" r="2.2"/><circle cx="942" cy="134" r="1.9"/>
             <circle cx="1064" cy="86" r="2.1"/><circle cx="192" cy="276" r="1.8"/><circle cx="516" cy="242" r="2"/>
             <circle cx="848" cy="264" r="1.8"/><circle cx="1012" cy="238" r="2.2"/><circle cx="364" cy="412" r="1.7"/>
             <circle cx="696" cy="396" r="2"/><circle cx="144" cy="514" r="2.1"/><circle cx="548" cy="546" r="1.8"/>
           </g>
-          <g fill="#F4CC72" opacity="0.42">
+          <g fill="#F4CC72" opacity="0.46">
             <path d="M512 92 L514.5 98 L520.5 100.5 L514.5 103 L512 109 L509.5 103 L503.5 100.5 L509.5 98 Z"/>
             <path d="M892 106 L894 111 L899 113 L894 115 L892 120 L890 115 L885 113 L890 111 Z"/>
           </g>
