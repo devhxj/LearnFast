@@ -1,9 +1,11 @@
+using AwA.Arc;
 using AwA.Arc.Motion;
 using AwAUI;
 using AwAUI.UI;
 using LearnFast.App.Composition;
 using LearnFast.App.State;
 using LearnFast.App.UI.Components;
+using LearnFast.App.UI.Illustrations;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.App;
@@ -64,6 +66,7 @@ public sealed partial class MainPage : Component
     private bool _initialized;
 
     public bool SoftwareMode { get; init; }
+    public bool SystemPrefersReducedMotion { get; init; }
     public DesktopAppRuntime? Runtime { get; init; }
     public ViewportMetrics Viewport { get; init; } = ViewportMetrics.DesktopDefault;
     public string InitialTab { get; init; } = TabToday;
@@ -252,15 +255,19 @@ public sealed partial class MainPage : Component
     protected override void OnMount()
     {
         base.OnMount();
+        LearnFastStyleSheet.EnsureRegistered();
         EnsureInitializedFromProps();
     }
 
     protected override Node Build()
     {
+        LearnFastStyleSheet.EnsureRegistered();
         EnsureInitializedFromProps();
         using var cultureScope = !string.IsNullOrWhiteSpace(InitialLanguage) ? AppStrings.PushScopedCulture(_language.Value) : null;
         var palette = ThemePalette.Resolve(_themeMode.Value);
         var layout = AdaptiveLayoutProfile.Resolve(_viewport.Value);
+        var motionLevel = ArcMotionPolicy.Resolve(_motionLevel.Value, SystemPrefersReducedMotion);
+        var rootClass = ArcMotionPolicy.RootClassFor(motionLevel, palette.IsDark);
         var tab = _activeTab.Value;
         var spring = SpringSpec.FromVisual(0.28, 0.15);
 
@@ -271,7 +278,7 @@ public sealed partial class MainPage : Component
             TabNewCourse or TabOutline => BuildNewCourseOrOutline(palette, layout, includeOutline: tab == TabOutline),
             TabIngestReview => BuildIngestReview(palette, layout),
             TabCookPanel => BuildCookPanel(palette, layout),
-            TabStudy => BuildStudy(palette, layout),
+            TabStudy => BuildStudy(palette, layout, motionLevel),
             TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette, Layout = layout },
             TabCourseEdit => new CourseHistoryAndEditView
             {
@@ -317,55 +324,98 @@ public sealed partial class MainPage : Component
                 OnFitFsrs = () => RunUiAction(FitFsrsWeightsAsync),
                 OnResetFsrs = ResetFsrsWeights
             },
-            TabCourses => BuildCoursesView(palette, layout),
-            TabReview => BuildReview(palette, layout),
+            TabCourses => BuildCoursesView(palette, layout, motionLevel),
+            TabReview => BuildReview(palette, layout, motionLevel),
             TabExam => BuildExam(palette, layout),
             TabTutor => BuildTutor(palette, layout),
-            _ => BuildTodayView(palette, layout, spring)
+            _ => BuildTodayView(palette, layout, spring, motionLevel)
+        };
+
+        var stagedBody = new ArcSpringStage
+        {
+            TransitionKey = tab,
+            MotionLevel = motionLevel,
+            SpringPreset = ArcSpring.Morph,
+            SlideDistancePx = 10f,
+            Child = body
         };
 
         var safe = layout.SafeArea;
+        var rootBaseStyle = $"position: relative; height: 100%; width: 100%; background-color: {palette.Paper}; background-image: {palette.CanvasGradient}; color: {palette.Ink}; overflow: hidden; box-sizing: border-box;";
+
         if (layout.NavigationChrome == NavigationChromeKind.BottomBar)
         {
-            // 手机紧凑形态：精简顶栏 + 全宽内容区 + 底部 5 入口导航栏（避让手势栏与软键盘）。
+            // 手机紧凑形态：全屏淡淡水彩背景 + 浮层毛玻璃顶栏/底栏 + 居中工作区。
             return new Div
             {
-                Style = $"display: flex; flex-direction: column; min-height: 100%; background-color: {palette.Paper}; color: {palette.Ink};",
+                Class = rootClass,
+                Style = rootBaseStyle,
                 OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
                 Children =
                 {
-                    BuildPhoneTopHeader(palette, layout, tab),
+                    new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = motionLevel },
                     new Div
                     {
-                        Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px; padding: {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Left)}px; flex: 1;",
+                        Style = "position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; width: 100%; overflow: hidden;",
                         Children =
                         {
-                            body,
-                            BuildStatusFooter(palette)
+                            BuildPhoneTopHeader(palette, layout, tab, motionLevel),
+                            new Div
+                            {
+                                Style = $"flex: 1; min-height: 0; overflow-y: auto; width: 100%; box-sizing: border-box; padding: {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Left)}px;",
+                                Children =
+                                {
+                                    new Div
+                                    {
+                                        Style = UiDesignTokens.WorkspaceContainerStyle(layout),
+                                        Children =
+                                        {
+                                            stagedBody,
+                                            BuildStatusFooter(palette)
+                                        }
+                                    }
+                                }
+                            },
+                            BuildPhoneBottomBar(palette, layout, tab)
                         }
-                    },
-                    BuildPhoneBottomBar(palette, layout, tab)
+                    }
                 }
             };
         }
 
         if (layout.NavigationChrome == NavigationChromeKind.NavigationRail)
         {
-            // 平板竖屏/横屏形态：左侧竖排导航轨 + 右侧主工作区（释放垂直学习空间并避让安全区）。
+            // 平板竖屏/横屏形态：全屏淡淡水彩背景 + 左侧毛玻璃导航轨 + 右侧居中工作区。
             return new Div
             {
-                Style = $"display: flex; flex-direction: row; min-height: 100%; background-color: {palette.Paper}; color: {palette.Ink};",
+                Class = rootClass,
+                Style = rootBaseStyle,
                 OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
                 Children =
                 {
-                    BuildTabletNavigationRail(palette, layout, tab),
+                    new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = motionLevel },
                     new Div
                     {
-                        Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px; padding: {(int)(layout.ContentPaddingVerticalPx + safe.Top)}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {(int)(layout.ContentPaddingVerticalPx + safe.EffectiveBottom)}px {layout.ContentPaddingHorizontalPx}px; flex: 1;",
+                        Style = "position: relative; z-index: 1; display: flex; flex-direction: row; height: 100%; width: 100%; overflow: hidden;",
                         Children =
                         {
-                            body,
-                            BuildStatusFooter(palette)
+                            BuildTabletNavigationRail(palette, layout, tab, motionLevel),
+                            new Div
+                            {
+                                Style = $"flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; padding: {(int)(layout.ContentPaddingVerticalPx + safe.Top)}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {(int)(layout.ContentPaddingVerticalPx + safe.EffectiveBottom)}px {layout.ContentPaddingHorizontalPx}px;",
+                                Children =
+                                {
+                                    new Div
+                                    {
+                                        Style = UiDesignTokens.WorkspaceContainerStyle(layout),
+                                        Children =
+                                        {
+                                            stagedBody,
+                                            BuildStatusFooter(palette)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -374,58 +424,70 @@ public sealed partial class MainPage : Component
 
         return new Div
         {
-            Style = $"display: flex; flex-direction: column; min-height: 100%; background-color: {palette.Paper}; color: {palette.Ink};",
+            Class = rootClass,
+            Style = rootBaseStyle,
             OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
             Children =
             {
-                BuildTopBar(palette, tab),
+                new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = motionLevel },
                 new Div
                 {
-                    Style = "display: flex; flex-direction: column; gap: 16px; padding: 24px 32px; flex: 1;",
+                    Style = "position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; width: 100%; overflow: hidden;",
                     Children =
                     {
-                        body,
-                        BuildStatusFooter(palette)
+                        BuildTopBar(palette, layout, tab, motionLevel),
+                        new Div
+                        {
+                            Style = "flex: 1; min-height: 0; overflow-y: auto; width: 100%; box-sizing: border-box; padding: 24px 32px;",
+                            Children =
+                            {
+                                new Div
+                                {
+                                    Style = UiDesignTokens.WorkspaceContainerStyle(layout),
+                                    Children =
+                                    {
+                                        stagedBody,
+                                        BuildStatusFooter(palette)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         };
     }
 
-    private Node BuildPhoneTopHeader(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab)
+    private Node BuildPhoneTopHeader(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab, ArcMotionLevel motionLevel)
     {
         var safe = layout.SafeArea;
         var bar = new Div
         {
-            Style = $"display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: {(int)(8 + safe.Top)}px {(int)(12 + safe.Right)}px 8px {(int)(12 + safe.Left)}px; background-color: {p.Card}; border-bottom: 1px solid {p.Border}; gap: 8px;"
+            Style = $"flex-shrink: 0; min-height: {(int)(UiDesignTokens.PhoneHeaderHeightPx + safe.Top)}px; display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: {(int)(8 + safe.Top)}px {(int)(12 + safe.Right)}px 8px {(int)(12 + safe.Left)}px; background-color: {p.ChromeGlass}; backdrop-filter: blur(14px); border-bottom: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowChrome}; gap: 8px; box-sizing: border-box;"
         };
-        var titleLeft = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px;" };
+        var titleLeft = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0;" };
         if (_navHistory.CanGoBack)
         {
-            titleLeft.Children.Add(new Div
+            titleLeft.Children.Add(UiPrimitives.Button(p, layout, "← " + AppStrings.Get("nav.back"), UiButtonVariant.Secondary, () => HandleBackNavigation(), compact: true));
+        }
+        else
+        {
+            titleLeft.Children.Add(new ArcLivingFloat
             {
-                Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
-                OnClick = _ => HandleBackNavigation(),
-                Children = { new Text("← " + AppStrings.Get("nav.back")) { Style = $"font-size: 12px; color: {p.Indigo};" } }
+                MotionLevel = motionLevel,
+                Mode = LivingFloatMode.GentleBob,
+                AmplitudePx = 1.8f,
+                PeriodSeconds = 4.8,
+                Child = WatercolorIllustrations.OwlMascot(p, sizePx: 30)
             });
         }
 
-        titleLeft.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 16px; font-weight: 700; color: {p.Ink};" });
+        titleLeft.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 16px; font-weight: 700; color: {p.Ink}; white-space: nowrap;" });
         bar.Children.Add(titleLeft);
 
-        var actions = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 6px;" };
-        actions.Children.Add(new Div
-        {
-            Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
-            OnClick = _ => ToggleTheme(),
-            Children = { new Text(p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine")) { Style = $"font-size: 12px; color: {p.Ink};" } }
-        });
-        actions.Children.Add(new Div
-        {
-            Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer;",
-            OnClick = _ => NavigateTo(TabSettings),
-            Children = { new Text(AppStrings.Get("nav.settings")) { Style = $"font-size: 12px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};" } }
-        });
+        var actions = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0;" };
+        actions.Children.Add(BuildCompactHeaderPill(p, p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine"), p.ModeId == "pine_ink" ? UiIconKind.Sun : UiIconKind.Moon, active: false, ToggleTheme));
+        actions.Children.Add(BuildCompactHeaderPill(p, AppStrings.Get("nav.settings"), UiIconKind.Gear, active: activeTab == TabSettings, () => NavigateTo(TabSettings)));
         bar.Children.Add(actions);
         return bar;
     }
@@ -433,32 +495,35 @@ public sealed partial class MainPage : Component
     private Node BuildPhoneBottomBar(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab)
     {
         var safe = layout.SafeArea;
-        (string Id, string Label)[] navItems =
+        (string Id, string Label, UiIconKind Icon, string Accent)[] navItems =
         [
-            (TabToday, AppStrings.Get("nav.today")),
-            (TabCourses, AppStrings.Get("nav.courses")),
-            (TabReview, AppStrings.Get("nav.review")),
-            (TabExam, AppStrings.Get("nav.exam")),
-            (TabTutor, AppStrings.Get("nav.tutor"))
+            (TabToday, AppStrings.Get("nav.today"), UiIconKind.Sun, p.Cinnabar),
+            (TabCourses, AppStrings.Get("nav.courses"), UiIconKind.Book, p.Indigo),
+            (TabReview, AppStrings.Get("nav.review"), UiIconKind.Star, p.Ochre),
+            (TabExam, AppStrings.Get("nav.exam"), UiIconKind.Trophy, p.Moss),
+            (TabTutor, AppStrings.Get("nav.tutor"), UiIconKind.Owl, p.Lavender)
         ];
 
         var bar = new Div
         {
-            Style = $"display: flex; flex-direction: row; align-items: stretch; justify-content: space-around; padding: 4px {(int)(4 + safe.Right)}px {(int)(4 + safe.EffectiveBottom)}px {(int)(4 + safe.Left)}px; background-color: {p.Card}; border-top: 1px solid {p.Border}; gap: 2px;"
+            Style = $"flex-shrink: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 4px {(int)safe.Right}px {(int)(4 + safe.EffectiveBottom)}px {(int)safe.Left}px; background-color: {p.ChromeGlass}; backdrop-filter: blur(14px); border-top: 1px solid {p.BorderSoft}; box-shadow: 0 -4px 18px rgba(100, 78, 42, 0.06); gap: 4px; box-sizing: border-box;"
         };
 
-        foreach (var (id, label) in navItems)
+        foreach (var (id, label, icon, accent) in navItems)
         {
-            var selected = activeTab == id;
+            var selected = IsPrimaryNavActive(id, activeTab);
+            var activeBg = UiPrimitives.SoftHexBorder(accent, p.IsDark ? 0.20 : 0.14);
             bar.Children.Add(new Div
             {
-                Style = $"flex: 1; min-height: {layout.MinTouchTargetPx}px; padding: 6px 4px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {(selected ? p.Paper : p.Card)}; border-top: 2px solid {(selected ? p.Indigo : p.Card)};",
+                Class = "lf-nav-pill",
+                Style = $"height: {layout.MinTouchTargetPx + 6}px; padding: 4px 2px; border-radius: 12px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; background-color: {(selected ? activeBg : "transparent")}; box-sizing: border-box;",
                 OnClick = _ => NavigateTo(id),
                 Children =
                 {
+                    WatercolorIllustrations.Icon(icon, selected ? accent : p.MutedInk, accent, 18),
                     new Text(label)
                     {
-                        Style = $"font-size: 12px; font-weight: {(selected ? "700" : "400")}; color: {(selected ? p.Indigo : p.MutedInk)};"
+                        Style = $"font-size: 11px; font-weight: {(selected ? "700" : "500")}; color: {(selected ? p.Ink : p.MutedInk)}; white-space: nowrap;"
                     }
                 }
             });
@@ -467,157 +532,301 @@ public sealed partial class MainPage : Component
         return bar;
     }
 
-    private Node BuildTabletNavigationRail(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab)
+    private Node BuildTabletNavigationRail(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab, ArcMotionLevel motionLevel)
     {
         var safe = layout.SafeArea;
-        (string Id, string Label)[] navItems =
+        (string Id, string Label, UiIconKind Icon, string Accent)[] navItems =
         [
-            (TabToday, AppStrings.Get("nav.today")),
-            (TabCourses, AppStrings.Get("nav.courses")),
-            (TabReview, AppStrings.Get("nav.review")),
-            (TabExam, AppStrings.Get("nav.exam")),
-            (TabTutor, AppStrings.Get("nav.tutor"))
+            (TabToday, AppStrings.Get("nav.today"), UiIconKind.Sun, p.Cinnabar),
+            (TabCourses, AppStrings.Get("nav.courses"), UiIconKind.Book, p.Indigo),
+            (TabReview, AppStrings.Get("nav.review"), UiIconKind.Star, p.Ochre),
+            (TabExam, AppStrings.Get("nav.exam"), UiIconKind.Trophy, p.Moss),
+            (TabTutor, AppStrings.Get("nav.tutor"), UiIconKind.Owl, p.Lavender)
         ];
 
         var rail = new Div
         {
-            Style = $"width: 88px; padding: {(int)(12 + safe.Top)}px 8px {(int)(12 + safe.EffectiveBottom)}px {(int)(8 + safe.Left)}px; background-color: {p.Card}; border-right: 1px solid {p.Border}; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;"
+            Style = $"flex-shrink: 0; width: {(int)(UiDesignTokens.TabletRailWidthPx + safe.Left)}px; padding: {(int)(14 + safe.Top)}px 8px {(int)(14 + safe.EffectiveBottom)}px {(int)(8 + safe.Left)}px; background-color: {p.ChromeGlass}; backdrop-filter: blur(14px); border-right: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowChrome}; display: flex; flex-direction: column; justify-content: space-between; align-items: stretch; gap: 12px; box-sizing: border-box;"
         };
 
-        var top = new Div { Style = "display: flex; flex-direction: column; gap: 6px;" };
-        top.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 14px; font-weight: 700; color: {p.Ink}; padding: 4px 2px;" });
+        var top = new Div { Style = "display: flex; flex-direction: column; align-items: stretch; gap: 6px;" };
+        top.Children.Add(new Div
+        {
+            Style = "display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 4px 0 10px 0; border-bottom: 1px solid " + p.DividerSoft + ";",
+            Children =
+            {
+                new ArcLivingFloat
+                {
+                    MotionLevel = motionLevel,
+                    Mode = LivingFloatMode.GentleBob,
+                    AmplitudePx = 2.0f,
+                    PeriodSeconds = 4.8,
+                    Child = WatercolorIllustrations.OwlMascot(p, sizePx: 36)
+                },
+                new Text(AppStrings.Get("app.title")) { Style = $"font-size: 13px; font-weight: 700; color: {p.Ink}; text-align: center;" }
+            }
+        });
+
         if (_navHistory.CanGoBack)
         {
-            top.Children.Add(new Div
-            {
-                Style = $"min-height: 44px; padding: 6px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {p.Paper}; border: 1px solid {p.Border};",
-                OnClick = _ => HandleBackNavigation(),
-                Children = { new Text("← " + AppStrings.Get("nav.back")) { Style = $"font-size: 11px; color: {p.Indigo};" } }
-            });
-        }
-        foreach (var (id, label) in navItems)
-        {
-            var selected = activeTab == id;
-            top.Children.Add(new Div
-            {
-                Style = $"min-height: {layout.MinTouchTargetPx}px; padding: 8px 6px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; background-color: {(selected ? p.Paper : p.Card)}; border: 1px solid {(selected ? p.Indigo : p.Border)};",
-                OnClick = _ => NavigateTo(id),
-                Children =
-                {
-                    new Text(label) { Style = $"font-size: 12px; font-weight: {(selected ? "700" : "400")}; color: {(selected ? p.Indigo : p.Ink)};" }
-                }
-            });
+            top.Children.Add(BuildRailItem(p, layout, "← " + AppStrings.Get("nav.back"), null, p.Indigo, selected: false, () => HandleBackNavigation()));
         }
 
-        var bottom = new Div { Style = "display: flex; flex-direction: column; gap: 6px;" };
-        bottom.Children.Add(new Div
+        foreach (var (id, label, icon, accent) in navItems)
         {
-            Style = $"min-height: 44px; padding: 6px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer; display: flex; align-items: center; justify-content: center;",
-            OnClick = _ => ToggleTheme(),
-            Children = { new Text(p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine")) { Style = $"font-size: 11px; color: {p.Ink};" } }
-        });
-        bottom.Children.Add(new Div
-        {
-            Style = $"min-height: 44px; padding: 6px; border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer; display: flex; align-items: center; justify-content: center;",
-            OnClick = _ => NavigateTo(TabSettings),
-            Children = { new Text(AppStrings.Get("nav.settings")) { Style = $"font-size: 11px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};" } }
-        });
+            top.Children.Add(BuildRailItem(p, layout, label, icon, accent, selected: IsPrimaryNavActive(id, activeTab), () => NavigateTo(id)));
+        }
+
+        var bottom = new Div { Style = "display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding-top: 8px; border-top: 1px solid " + p.DividerSoft + ";" };
+        bottom.Children.Add(BuildRailItem(p, layout, p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine"), p.ModeId == "pine_ink" ? UiIconKind.Sun : UiIconKind.Moon, p.Ochre, selected: false, ToggleTheme));
+        bottom.Children.Add(BuildRailItem(p, layout, AppStrings.Get("nav.settings"), UiIconKind.Gear, p.Indigo, selected: activeTab == TabSettings, () => NavigateTo(TabSettings)));
 
         rail.Children.Add(top);
         rail.Children.Add(bottom);
         return rail;
     }
 
-    private Node BuildTopBar(ThemePalette p, string activeTab)
+    private static bool IsPrimaryNavActive(string navId, string activeTab) =>
+        string.Equals(navId, activeTab, StringComparison.Ordinal)
+        || (navId == TabCourses && activeTab is TabStudy or TabNewCourse or TabIngestReview or TabOutline or TabCookPanel or TabCourseEdit or TabMistakes or TabStats or TabShare or TabPhase3);
+
+    private static Node BuildRailItem(ThemePalette p, AdaptiveLayoutProfile layout, string label, UiIconKind? icon, string accent, bool selected, Action onClick)
     {
-        (string Id, string Label, string Hint)[] navItems =
+        var activeBg = UiPrimitives.SoftHexBorder(accent, p.IsDark ? 0.22 : 0.14);
+        var activeBorder = UiPrimitives.SoftHexBorder(accent, 0.36);
+        var item = new Div
+        {
+            Class = "lf-nav-pill",
+            Style = $"width: 100%; min-height: {layout.MinTouchTargetPx + 4}px; padding: 6px 4px; border-radius: 12px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background-color: {(selected ? activeBg : "transparent")}; border: 1px solid {(selected ? activeBorder : "transparent")}; box-sizing: border-box;",
+            OnClick = _ => onClick()
+        };
+        if (icon is { } kind)
+        {
+            item.Children.Add(WatercolorIllustrations.Icon(kind, selected ? accent : p.MutedInk, accent, 18));
+        }
+
+        item.Children.Add(new Text(label) { Style = $"font-size: 11px; font-weight: {(selected ? "700" : "500")}; color: {(selected ? p.Ink : p.MutedInk)}; white-space: nowrap; text-align: center;" });
+        return item;
+    }
+
+    private static Node BuildCompactHeaderPill(ThemePalette p, string label, UiIconKind icon, bool active, Action onClick) => new Div
+    {
+        Class = "lf-btn",
+        Style = $"height: 34px; padding: 0 11px; border-radius: 10px; background-color: {(active ? p.Indigo : p.CardGlass)}; border: 1px solid {(active ? p.Indigo : p.BorderSoft)}; cursor: pointer; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box;",
+        OnClick = _ => onClick(),
+        Children =
+        {
+            WatercolorIllustrations.Icon(icon, active ? p.TextOnAccent : p.Ink, active ? p.TextOnAccent : p.Ochre, 14),
+            new Text(label) { Style = $"font-size: 12px; font-weight: {(active ? "600" : "500")}; color: {(active ? p.TextOnAccent : p.Ink)}; white-space: nowrap;" }
+        }
+    };
+
+    private Node BuildTopBar(ThemePalette p, AdaptiveLayoutProfile layout, string activeTab, ArcMotionLevel motionLevel)
+    {
+        (string Id, string Label, UiIconKind Icon, string Accent)[] navItems =
         [
-            (TabToday, AppStrings.Get("nav.today"), "Ctrl+1"),
-            (TabCourses, AppStrings.Get("nav.courses"), "Ctrl+2"),
-            (TabReview, AppStrings.Get("nav.review"), "Ctrl+3"),
-            (TabExam, AppStrings.Get("nav.exam"), "Ctrl+4"),
-            (TabTutor, AppStrings.Get("nav.tutor"), "Ctrl+5")
+            (TabToday, AppStrings.Get("nav.today"), UiIconKind.Sun, p.Cinnabar),
+            (TabCourses, AppStrings.Get("nav.courses"), UiIconKind.Book, p.Indigo),
+            (TabReview, AppStrings.Get("nav.review"), UiIconKind.Star, p.Ochre),
+            (TabExam, AppStrings.Get("nav.exam"), UiIconKind.Trophy, p.Moss),
+            (TabTutor, AppStrings.Get("nav.tutor"), UiIconKind.Owl, p.Lavender)
         ];
 
         var bar = new Div
         {
-            Style = $"display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: 12px 24px; background-color: {p.Card}; border-bottom: 1px solid {p.Border}; gap: 16px;"
+            Style = $"flex-shrink: 0; height: {UiDesignTokens.TopBarHeightPx + 6}px; width: 100%; background-image: {p.ChromeSkyFade}; padding: 4px 32px 0 32px; display: flex; align-items: center; box-sizing: border-box;"
         };
 
-        var leftGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 12px;" };
-        leftGroup.Children.Add(new Text(AppStrings.Get("app.title")) { Style = $"font-size: 18px; font-weight: 700; color: {p.Ink}; margin-right: 8px;" });
+        // 内层与工作区严格共用 max-width: 1120px，确保品牌左缘与设置右缘和页面主体像素级垂直齐平。
+        var inner = new Div
+        {
+            Style = $"width: 100%; max-width: {UiDesignTokens.WorkspaceMaxWidthPx}px; height: 100%; margin: 0 auto; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px;"
+        };
+
+        var leftGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; height: 100%; gap: 6px;" };
+        var brand = new Div
+        {
+            Style = "display: flex; flex-direction: row; align-items: center; gap: 9px; margin-right: 16px; cursor: pointer;",
+            OnClick = _ => NavigateTo(TabToday),
+            Children =
+            {
+                new ArcLivingFloat
+                {
+                    MotionLevel = motionLevel,
+                    Mode = LivingFloatMode.GentleBob,
+                    AmplitudePx = 2.0f,
+                    PeriodSeconds = 4.6,
+                    Child = WatercolorIllustrations.OwlMascot(p, sizePx: 34)
+                },
+                new Text(AppStrings.Get("app.title")) { Style = $"font-size: 17px; font-weight: 700; color: {p.Ink}; white-space: nowrap;" }
+            }
+        };
+        leftGroup.Children.Add(brand);
 
         foreach (var item in navItems)
         {
-            var isSelected = activeTab == item.Id;
-            leftGroup.Children.Add(new Div
+            var isSelected = IsPrimaryNavActive(item.Id, activeTab);
+            var activeBg = UiPrimitives.SoftHexBorder(item.Accent, p.IsDark ? 0.22 : 0.14);
+            var pill = new Div
             {
-                Style = $"padding: 6px 12px; border-radius: 8px; cursor: pointer; background-color: {(isSelected ? p.Paper : p.Card)}; border: 1px solid {(isSelected ? p.Indigo : p.Border)};",
-                OnClick = _ => _activeTab.Value = item.Id,
+                Class = "lf-nav-pill",
+                Style = $"height: 36px; padding: 0 13px; border-radius: 999px; cursor: pointer; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px; background-color: {(isSelected ? activeBg : "transparent")}; box-sizing: border-box;",
+                OnClick = _ => NavigateTo(item.Id),
                 Children =
                 {
+                    WatercolorIllustrations.Icon(item.Icon, isSelected ? item.Accent : p.MutedInk, item.Accent, 16),
                     new Text(item.Label)
                     {
-                        Style = $"font-size: 14px; font-weight: {(isSelected ? "600" : "400")}; color: {(isSelected ? p.Indigo : p.Ink)};"
+                        Style = $"font-size: 14px; font-weight: {(isSelected ? "700" : "500")}; color: {(isSelected ? p.Ink : p.MutedInk)}; white-space: nowrap;"
                     }
                 }
-            });
+            };
+            if (isSelected)
+            {
+                pill.Children.Add(new Div { Style = $"width: 6px; height: 6px; border-radius: 999px; background-color: {item.Accent};" });
+            }
+
+            leftGroup.Children.Add(pill);
         }
 
-        var rightGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px;" };
-        rightGroup.Children.Add(new Div
-        {
-            Style = $"padding: 6px 10px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer;",
-            OnClick = _ => ToggleTheme(),
-            Children =
-            {
-                new Text(p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine"))
-                {
-                    Style = $"font-size: 13px; color: {p.Ink};"
-                }
-            }
-        });
+        var rightGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0;" };
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.search"), activeTab == TabSearch ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => NavigateTo(TabSearch), compact: true, icon: UiIconKind.Search));
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.new_course"), UiButtonVariant.Primary, () => NavigateTo(TabNewCourse), compact: true, icon: UiIconKind.Plus));
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine"), UiButtonVariant.Secondary, ToggleTheme, compact: true, icon: p.ModeId == "pine_ink" ? UiIconKind.Sun : UiIconKind.Moon));
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.settings"), activeTab == TabSettings ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => NavigateTo(TabSettings), compact: true, icon: UiIconKind.Gear));
 
-        rightGroup.Children.Add(new Div
-        {
-            Style = $"padding: 6px 10px; border-radius: 8px; background-color: {(activeTab == TabOnboarding ? p.Paper : p.Card)}; border: 1px solid {p.Border}; cursor: pointer;",
-            OnClick = _ => _activeTab.Value = TabOnboarding,
-            Children = { new Text(AppStrings.Get("nav.onboarding")) { Style = $"font-size: 13px; color: {p.MutedInk};" } }
-        });
-
-        rightGroup.Children.Add(new Div
-        {
-            Style = $"padding: 6px 12px; border-radius: 8px; background-color: {(activeTab == TabSettings ? p.Indigo : p.Paper)}; border: 1px solid {p.Border}; cursor: pointer;",
-            OnClick = _ => _activeTab.Value = TabSettings,
-            Children =
-            {
-                new Text(AppStrings.Get("nav.settings"))
-                {
-                    Style = $"font-size: 13px; color: {(activeTab == TabSettings ? p.Card : p.Ink)};"
-                }
-            }
-        });
-
-        bar.Children.Add(leftGroup);
-        bar.Children.Add(rightGroup);
+        inner.Children.Add(leftGroup);
+        inner.Children.Add(rightGroup);
+        bar.Children.Add(inner);
         return bar;
     }
 
-    private Node BuildCoursesView(ThemePalette p, AdaptiveLayoutProfile layout)
+    private Node BuildCoursesView(ThemePalette p, AdaptiveLayoutProfile layout, ArcMotionLevel motionLevel)
     {
-        var wrap = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
-        wrap.Children.Add(BuildEmptyCard(p, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample));
-        var row = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.new_course"), p.Indigo, () => NavigateTo(TabNewCourse)));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("ingest.title"), p.MutedInk, () => NavigateTo(TabIngestReview)));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("cook.title"), p.Moss, () => NavigateTo(TabCookPanel)));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("edit.title"), p.Ochre, () => NavigateTo(TabCourseEdit)));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.mistakes"), p.Cinnabar, () => NavigateTo(TabMistakes)));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.stats"), p.Indigo, () => NavigateTo(TabStats)));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.share"), p.MutedInk, () => NavigateTo(TabShare)));
-        row.Children.Add(BuildActionButton(p, AppStrings.Get("nav.phase3"), p.Indigo, () => NavigateTo(TabPhase3)));
-        wrap.Children.Add(row);
+        var wrap = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 4}px;" };
+        wrap.Children.Add(UiPrimitives.PageHeader(
+            p,
+            layout,
+            AppStrings.Get("today.my_courses_title"),
+            subtitle: null,
+            UiPrimitives.Button(p, layout, AppStrings.Get("nav.new_course"), UiButtonVariant.Primary, () => NavigateTo(TabNewCourse), icon: UiIconKind.Plus),
+            leadingIcon: UiIconKind.Book,
+            iconTone: UiTone.Info));
+
+        // 无框晴空绘本课程封面主区（直接舒展于画卷天空留白，取消多余外框）
+        var sampleCard = new Div
+        {
+            Style = $"padding: {(layout.IsCompactPhone ? "12px 4px" : "14px 6px 18px 6px")}; border-bottom: 1px solid {p.DividerSoft}; display: flex; flex-direction: {(layout.IsCompactPhone ? "column" : "row")}; align-items: {(layout.IsCompactPhone ? "flex-start" : "center")}; justify-content: space-between; gap: 18px; width: 100%; box-sizing: border-box;"
+        };
+
+        var coverLeft = new Div
+        {
+            Style = "display: flex; flex-direction: row; align-items: center; gap: 18px; flex: 1; min-width: 220px;",
+            Children =
+            {
+                new ArcLivingFloat
+                {
+                    MotionLevel = motionLevel,
+                    Mode = LivingFloatMode.GentleBob,
+                    AmplitudePx = 2.8f,
+                    PeriodSeconds = 5.4,
+                    Child = WatercolorIllustrations.CourseCoverArt(p, sizePx: layout.IsCompactPhone ? 72 : 88)
+                },
+                new Div
+                {
+                    Style = "display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0;",
+                    Children =
+                    {
+                        new Text(_sampleCourseReady.Value ? AppStrings.Get("courses.sample_ready") : AppStrings.Get("courses.empty_title"))
+                        {
+                            Style = $"font-size: {(layout.IsCompactPhone ? 16 : 19)}px; font-weight: 700; color: {p.Ink};"
+                        },
+                        WatercolorIllustrations.StarRow(p, filledCount: 4, totalCount: 5, starSizePx: 15),
+                        new Text(AppStrings.Get("courses.empty_desc"))
+                        {
+                            Style = $"font-size: 13px; color: {p.MutedInk}; line-height: 1.45;"
+                        }
+                    }
+                }
+            }
+        };
+
+        var coverActions = new Div
+        {
+            Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; flex-shrink: 0;",
+            Children =
+            {
+                UiPrimitives.Button(p, layout, AppStrings.Get("today.open_sample"), UiButtonVariant.Success, TriggerCopySample, icon: UiIconKind.Play),
+                UiPrimitives.Button(p, layout, AppStrings.Get("nav.onboarding"), UiButtonVariant.Secondary, () => NavigateTo(TabOnboarding), icon: UiIconKind.Compass)
+            }
+        };
+
+        sampleCard.Children.Add(coverLeft);
+        sampleCard.Children.Add(coverActions);
+        wrap.Children.Add(sampleCard);
+
+        // 1. 三步制作流程（等宽 3 列弹簧交互磁贴）
+        var flowCols = layout.IsCompactPhone ? 1 : 3;
+        wrap.Children.Add(UiPrimitives.SectionCard(
+            p,
+            layout,
+            title: AppStrings.Get("courses.workflow_heading"),
+            children:
+            [
+                UiPrimitives.EqualGrid(flowCols, 12,
+                [
+                    BuildWorkspaceTile(p, layout, "01", AppStrings.Get("nav.new_course"), UiIconKind.Plus, UiTone.Info, () => NavigateTo(TabNewCourse)),
+                    BuildWorkspaceTile(p, layout, "02", AppStrings.Get("ingest.title"), UiIconKind.Camera, UiTone.Warning, () => NavigateTo(TabIngestReview)),
+                    BuildWorkspaceTile(p, layout, "03", AppStrings.Get("cook.title"), UiIconKind.WaveChart, UiTone.Success, () => NavigateTo(TabCookPanel))
+                ])
+            ]));
+
+        // 2. 学习与管理工具（5 列等宽弹簧交互磁贴）
+        var toolCols = layout.IsCompactPhone ? 2 : 5;
+        wrap.Children.Add(UiPrimitives.SectionCard(
+            p,
+            layout,
+            title: AppStrings.Get("courses.tools_heading"),
+            children:
+            [
+                UiPrimitives.EqualGrid(toolCols, 10,
+                [
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("edit.title"), UiIconKind.Book, UiTone.Creative, () => NavigateTo(TabCourseEdit)),
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.mistakes"), UiIconKind.Puzzle, UiTone.Danger, () => NavigateTo(TabMistakes)),
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.stats"), UiIconKind.BarChart, UiTone.Info, () => NavigateTo(TabStats)),
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.share"), UiIconKind.Sparkles, UiTone.Success, () => NavigateTo(TabShare)),
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.phase3"), UiIconKind.Trophy, UiTone.Warning, () => NavigateTo(TabPhase3))
+                ])
+            ]));
+
         return wrap;
+    }
+
+    private static Node BuildWorkspaceTile(ThemePalette p, AdaptiveLayoutProfile layout, string? stepCode, string title, UiIconKind icon, UiTone tone, Action onClick)
+    {
+        var (tintBg, accentBorder, fgColor) = UiPrimitives.ResolveToneSurface(p, tone);
+        var minH = layout.IsTouchLayout ? 72 : 68;
+        var tile = new Div
+        {
+            Class = "lf-interactive-card",
+            Style = $"min-height: {minH}px; padding: 12px 14px; border-radius: 14px; background-color: {p.VellumVeil}; border: 1px solid {p.DividerSoft}; cursor: pointer; display: flex; flex-direction: row; align-items: center; gap: 12px; box-sizing: border-box;",
+            OnClick = _ => onClick()
+        };
+
+        tile.Children.Add(WatercolorIllustrations.IconBadge(icon, tintBg, fgColor, accentBorder, boxSizePx: 38, iconSizePx: 19, borderHex: accentBorder));
+
+        var right = new Div { Style = "display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;" };
+        if (!string.IsNullOrEmpty(stepCode))
+        {
+            right.Children.Add(UiPrimitives.Badge(p, stepCode, tone));
+        }
+
+        right.Children.Add(new Text(title)
+        {
+            Style = $"font-size: 13px; font-weight: 600; color: {p.Ink}; line-height: 1.3;"
+        });
+        tile.Children.Add(right);
+        return tile;
     }
 
     private Node BuildIngestReview(ThemePalette p, AdaptiveLayoutProfile layout)
@@ -688,7 +897,7 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildStudy(ThemePalette p, AdaptiveLayoutProfile layout)
+    private Node BuildStudy(ThemePalette p, AdaptiveLayoutProfile layout, ArcMotionLevel motionLevel)
     {
         _ = _workflowVersion.Value;
         if (StudyState is null)
@@ -701,6 +910,7 @@ public sealed partial class MainPage : Component
             State = StudyState,
             Palette = p,
             Layout = layout,
+            MotionLevel = motionLevel,
             EmbeddedTutorState = TutorState,
             ShowTutorSidebar = _studyTutorSidebarOpen,
             OnOpenSideQuestion = excerpt =>
@@ -718,7 +928,7 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildReview(ThemePalette p, AdaptiveLayoutProfile layout)
+    private Node BuildReview(ThemePalette p, AdaptiveLayoutProfile layout, ArcMotionLevel motionLevel)
     {
         _ = _workflowVersion.Value;
         if (ReviewState is null)
@@ -731,6 +941,7 @@ public sealed partial class MainPage : Component
             State = ReviewState,
             Palette = p,
             Layout = layout,
+            MotionLevel = motionLevel,
             OnRate = r => { ReviewState.RateCurrent(r, DateTimeOffset.UtcNow); _workflowVersion.Value++; },
             OnUndo = () => { ReviewState.UndoLast(DateTimeOffset.UtcNow); _workflowVersion.Value++; },
             OnFreeReview = () => { ReviewState.StartFreeReview(10); _workflowVersion.Value++; },
@@ -776,35 +987,61 @@ public sealed partial class MainPage : Component
         };
     }
 
-    private Node BuildTodayView(ThemePalette p, AdaptiveLayoutProfile layout, SpringSpec spring)
+    private Node BuildTodayView(ThemePalette p, AdaptiveLayoutProfile layout, SpringSpec spring, ArcMotionLevel motionLevel)
     {
         if (TodayPlan is not null)
         {
-            return new TodayPlanView { Plan = TodayPlan, Palette = p, Layout = layout, OnOpenSampleCourse = TriggerCopySample };
+            return new TodayPlanView
+            {
+                Plan = TodayPlan,
+                Palette = p,
+                Layout = layout,
+                MotionLevel = motionLevel,
+                Stats = StatsSnapshot,
+                SampleCourseReady = _sampleCourseReady.Value,
+                OnOpenSampleCourse = TriggerCopySample,
+                OnNavigate = NavigateTo
+            };
         }
         var modeText = SoftwareMode ? AppStrings.Get("main.render_software") : AppStrings.Get("main.render_gpu");
         var sampleText = _sampleCourseReady.Value ? AppStrings.Get("courses.sample_ready") : AppStrings.Get("today.empty_desc");
 
-        var card = BuildEmptyCard(
+        var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 2}px;" };
+        root.Children.Add(UiPrimitives.PageHeader(
             p,
+            layout,
+            AppStrings.Get("nav.today"),
+            AppStrings.Get("app.tagline"),
+            UiPrimitives.Button(p, layout, "+ " + AppStrings.Get("nav.new_course"), UiButtonVariant.Primary, () => NavigateTo(TabNewCourse))));
+
+        root.Children.Add(UiPrimitives.EmptyPanel(
+            p,
+            layout,
             AppStrings.Get("today.empty_title"),
             sampleText,
             AppStrings.Get("today.open_sample"),
-            TriggerCopySample);
+            TriggerCopySample,
+            UiPrimitives.Button(p, layout, AppStrings.Get("nav.onboarding"), UiButtonVariant.Secondary, () => NavigateTo(TabOnboarding))));
 
-        var info = new Div
-        {
-            Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 6px;",
-            Children =
-            {
-                new Text(AppStrings.Get("app.tagline")) { Style = $"font-size: 14px; color: {p.Ink};" },
-                new Text(AppStrings.Format("main.runtime_info", modeText, $"{spring.Stiffness:F1}", p.ModeId)) { Style = $"font-size: 12px; color: {p.MutedInk};" }
-            }
-        };
+        root.Children.Add(UiPrimitives.SectionCard(
+            p,
+            layout,
+            title: AppStrings.Get("today.shortcuts_title"),
+            children:
+            [
+                UiPrimitives.EqualGrid(layout.IsCompactPhone ? 2 : 4, 10,
+                [
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("ingest.title"), UiIconKind.Camera, UiTone.Warning, () => NavigateTo(TabIngestReview)),
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("cook.title"), UiIconKind.WaveChart, UiTone.Success, () => NavigateTo(TabCookPanel)),
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.mistakes"), UiIconKind.Puzzle, UiTone.Danger, () => NavigateTo(TabMistakes)),
+                    BuildWorkspaceTile(p, layout, null, AppStrings.Get("nav.stats"), UiIconKind.BarChart, UiTone.Info, () => NavigateTo(TabStats))
+                ]),
+                new Text(AppStrings.Format("main.runtime_info", modeText, $"{spring.Stiffness:F1}", p.ModeId))
+                {
+                    Style = $"font-size: 12px; color: {p.MutedInk};"
+                }
+            ]));
 
-        var root = new Div { Style = "display: flex; flex-direction: column; gap: 16px;" };
-        root.Children.Add(card);
-        root.Children.Add(info);
         if (_runtime is not null)
         {
             _ = _micVersion.Value;
@@ -840,157 +1077,133 @@ public sealed partial class MainPage : Component
             _ => AppStrings.Get("main.onboarding_detail_5")
         };
 
-        var panel = new Div
+        var focus = new Div
         {
-            Style = $"padding: {layout.CardPaddingPx}px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;",
-            Children =
-            {
-                new Text(AppStrings.Get("onboarding.title")) { Style = $"font-size: {layout.HeadingFontSizePx}px; font-weight: 700; color: {p.Ink};" },
-                new Text(AppStrings.Format("main.onboarding_step_progress", stepTitle, step)) { Style = $"font-size: 16px; font-weight: 600; color: {p.Indigo};" },
-                new Text(stepDetail) { Style = $"font-size: 14px; color: {p.MutedInk};" }
-            }
+            Style = UiDesignTokens.WorkspaceContainerStyle(layout, UiDesignTokens.FocusMaxWidthPx)
+        };
+        focus.Children.Add(UiPrimitives.PageHeader(
+            p,
+            layout,
+            AppStrings.Get("onboarding.title"),
+            AppStrings.Format("main.onboarding_step_progress", stepTitle, step)));
+        focus.Children.Add(UiPrimitives.ProgressBar(p, step / 5.0, p.Indigo, heightPx: 6));
+
+        var contentNodes = new List<Node>
+        {
+            new Text(stepDetail) { Style = $"font-size: 14px; color: {p.Ink}; line-height: 1.65;" }
         };
 
         if (step == 3)
         {
-            panel.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.probe_mic"), p.Indigo, ProbeMicrophone));
+            contentNodes.Add(UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.probe_mic"), UiButtonVariant.TintInfo, ProbeMicrophone));
         }
         else if (step == 4)
         {
-            panel.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.copy_sample"), p.Moss, TriggerCopySample));
+            contentNodes.Add(UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.copy_sample"), UiButtonVariant.Success, TriggerCopySample));
         }
 
-        var controls = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px; margin-top: 8px;" };
-        if (step > 1)
-        {
-            controls.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.prev"), p.MutedInk, () => _onboardingStep.Value = step - 1));
-        }
+        focus.Children.Add(UiPrimitives.SectionCard(p, layout, title: stepTitle, children: contentNodes.ToArray()));
 
-        if (step < 5)
+        var footer = new Div
         {
-            controls.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.next"), p.Indigo, () => _onboardingStep.Value = step + 1));
-        }
-        else
-        {
-            controls.Children.Add(BuildActionButton(p, AppStrings.Get("onboarding.finish"), p.Moss, () => _activeTab.Value = TabToday));
-        }
+            Style = "display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 12px; width: 100%;"
+        };
+        footer.Children.Add(step > 1
+            ? UiPrimitives.Button(p, layout, "← " + AppStrings.Get("onboarding.prev"), UiButtonVariant.Secondary, () => _onboardingStep.Value = step - 1)
+            : new Div());
 
-        panel.Children.Add(controls);
-        return panel;
+        footer.Children.Add(step < 5
+            ? UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.next") + " →", UiButtonVariant.Primary, () => _onboardingStep.Value = step + 1)
+            : UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.finish"), UiButtonVariant.Success, () => NavigateTo(TabToday)));
+
+        focus.Children.Add(footer);
+        return focus;
     }
 
     private Node BuildSettingsView(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         var urlPreview = _runtime?.PreviewLlmRequestUri() ?? "https://api.deepseek.com/v1/chat/completions";
-        var sections = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx}px;" };
-        sections.Children.Add(new Text(AppStrings.Get("settings.title")) { Style = $"font-size: {layout.HeadingFontSizePx}px; font-weight: 700; color: {p.Ink};" });
-
-        // 1. 文本模型（五协议）
-        var protoRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        foreach (var proto in new[] { "chat_completions", "responses", "anthropic_messages", "google_interactions", "google_generate_content" })
-        {
-            var isCur = _selectedProtocol.Value == proto;
-            protoRow.Children.Add(new Div
-            {
-                Style = $"padding: 4px 10px; border-radius: 6px; cursor: pointer; background-color: {(isCur ? p.Indigo : p.Paper)}; border: 1px solid {p.Border};",
-                OnClick = _ => _selectedProtocol.Value = proto,
-                Children = { new Text(proto) { Style = $"font-size: 12px; color: {(isCur ? p.Card : p.Ink)};" } }
-            });
-        }
-
-        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.llm"),
-            new Text($"{AppStrings.Get("settings.preview_url")}：{urlPreview}") { Style = $"font-size: 12px; color: {p.MutedInk};" },
-            protoRow,
-            BuildActionButton(p, AppStrings.Get("settings.probe_tools"), p.Indigo, () => _statusBanner.Value = AppStrings.Get("main.probe_tools_offline"))));
-
-        // 2. 检索与重排 / OCR / 口述
-        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.retrieval"),
-            new Text(AppStrings.Get("main.retrieval_baseline_note")) { Style = $"font-size: 13px; color: {p.MutedInk};" }));
-
-        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.ocr"),
-            new Text(AppStrings.Get("main.ocr_baseline_note")) { Style = $"font-size: 13px; color: {p.MutedInk};" }));
-
-        var speechProbeMsg = _runtime?.Dictation.StatusMessage ?? AppStrings.Get("mic.hold_hint");
-        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.speech"),
-            new Text(speechProbeMsg) { Style = $"font-size: 13px; color: {p.MutedInk};" },
-            BuildActionButton(p, AppStrings.Get("onboarding.probe_mic"), p.Indigo, ProbeMicrophone)));
-
-        // 3. 外观、语言与动效 + 示例课恢复
-        var appearRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.warm"), p.Indigo, () => SetTheme("warm_paper")));
-        appearRow.Children.Add(BuildActionButton(p, AppStrings.Get("nav.theme.pine"), p.Indigo, () => SetTheme("pine_ink")));
-        appearRow.Children.Add(BuildActionButton(p, $"{AppStrings.Get("settings.motion")}: {_motionLevel.Value}", p.MutedInk, CycleMotionLevel));
-        var langRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        var currentLang = _language.Value;
-        langRow.Children.Add(BuildActionButton(
+        var sections = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 4}px;" };
+        sections.Children.Add(UiPrimitives.PageHeader(
             p,
-            AppStrings.Get("settings.language.system"),
-            currentLang == LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System ? p.Indigo : p.MutedInk,
-            () => SetLanguage(LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System)));
+            layout,
+            AppStrings.Get("settings.title"),
+            trailing: UiPrimitives.Button(p, layout, AppStrings.Get("nav.onboarding"), UiButtonVariant.Secondary, () => NavigateTo(TabOnboarding), compact: true)));
+
+        // 1. 文本模型（五协议）—— 统一分段控制器 + 对齐操作行
+        string[] protocols = ["chat_completions", "responses", "anthropic_messages", "google_interactions", "google_generate_content"];
+        var protoSegments = protocols
+            .Select(proto => new UiSegmentItem(proto, _selectedProtocol.Value == proto, () => _selectedProtocol.Value = proto))
+            .ToList();
+
+        sections.Children.Add(UiPrimitives.SectionCard(
+            p,
+            layout,
+            title: AppStrings.Get("settings.section.llm"),
+            subtitle: $"{AppStrings.Get("settings.preview_url")}：{urlPreview}",
+            headerRight: UiPrimitives.Button(p, layout, AppStrings.Get("settings.probe_tools"), UiButtonVariant.Primary, () => _statusBanner.Value = AppStrings.Get("main.probe_tools_offline"), compact: true),
+            children:
+            [
+                UiPrimitives.SegmentedControl(p, layout, protoSegments)
+            ]));
+
+        // 2. 外观、语言与动效 —— 清晰的单选分段轨道，彻底消除双蓝并存歧义
+        var currentLang = _language.Value;
+        var themeSegments = new List<UiSegmentItem>
+        {
+            new(AppStrings.Get("nav.theme.warm"), p.ModeId == "warm_paper", () => SetTheme("warm_paper")),
+            new(AppStrings.Get("nav.theme.pine"), p.ModeId == "pine_ink", () => SetTheme("pine_ink"))
+        };
+
+        var langSegments = new List<UiSegmentItem>
+        {
+            new(AppStrings.Get("settings.language.system"), currentLang == LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System, () => SetLanguage(LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System))
+        };
         foreach (var opt in AppStrings.SupportedLanguages)
         {
             var code = opt.Code;
-            langRow.Children.Add(BuildActionButton(
-                p,
-                opt.NativeLabel,
-                string.Equals(currentLang, code, StringComparison.OrdinalIgnoreCase) ? p.Indigo : p.MutedInk,
-                () => SetLanguage(code)));
+            langSegments.Add(new UiSegmentItem(opt.NativeLabel, string.Equals(currentLang, code, StringComparison.OrdinalIgnoreCase), () => SetLanguage(code)));
         }
 
-        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.appearance"),
-            appearRow,
-            new Text(AppStrings.Get("settings.section.language")) { Style = $"font-size: 13px; color: {p.MutedInk};" },
-            langRow));
+        sections.Children.Add(UiPrimitives.SectionListCard(
+            p,
+            layout,
+            title: AppStrings.Get("settings.section.appearance"),
+            subtitle: null,
+            headerRight: null,
+            rows:
+            [
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("nav.theme.warm") + " / " + AppStrings.Get("nav.theme.pine"), null, UiPrimitives.SegmentedControl(p, layout, themeSegments)),
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.language"), null, UiPrimitives.SegmentedControl(p, layout, langSegments)),
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.motion"), null, UiPrimitives.Button(p, layout, $"{AppStrings.Get("settings.motion")}: {_motionLevel.Value}", UiButtonVariant.Secondary, CycleMotionLevel, compact: true))
+            ]));
 
-        sections.Children.Add(BuildSettingsCard(p, AppStrings.Get("settings.section.data"),
-            new Text(AppStrings.Format("main.data_dir_label", _runtime?.DataDirectory ?? AppStrings.Get("common.default_location"))) { Style = $"font-size: 12px; color: {p.MutedInk};" },
-            BuildActionButton(p, AppStrings.Get("settings.restore_sample"), p.Moss, TriggerCopySample)));
+        // 3. 本地能力与数据（单层细线列表，彻底消除双重嵌套边框）
+        var speechProbeMsg = _runtime?.Dictation.StatusMessage ?? AppStrings.Get("mic.hold_hint");
+        sections.Children.Add(UiPrimitives.SectionListCard(
+            p,
+            layout,
+            title: AppStrings.Get("settings.section.data"),
+            subtitle: null,
+            headerRight: null,
+            rows:
+            [
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.retrieval"), AppStrings.Get("main.retrieval_baseline_note"), UiPrimitives.Badge(p, "FTS5", UiTone.Success)),
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.ocr"), AppStrings.Get("main.ocr_baseline_note"), UiPrimitives.Badge(p, "AVX2", UiTone.Info)),
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.speech"), speechProbeMsg, UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.probe_mic"), UiButtonVariant.Secondary, ProbeMicrophone, compact: true)),
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.data"), AppStrings.Format("main.data_dir_label", _runtime?.DataDirectory ?? AppStrings.Get("common.default_location")), UiPrimitives.Button(p, layout, AppStrings.Get("settings.restore_sample"), UiButtonVariant.TintSuccess, TriggerCopySample, compact: true))
+            ]));
 
         return sections;
     }
 
-    private static Node BuildSettingsCard(ThemePalette p, string title, params Node[] contents)
-    {
-        var card = new Div
-        {
-            Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;",
-            Children = { new Text(title) { Style = $"font-size: 15px; font-weight: 600; color: {p.Ink};" } }
-        };
-
-        foreach (var node in contents)
-        {
-            card.Children.Add(node);
-        }
-
-        return card;
-    }
-
-    private static Node BuildEmptyCard(ThemePalette p, string title, string desc, string ctaLabel, Action onCta) => new Div
-    {
-        Style = $"padding: 28px; border-radius: 12px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 12px;",
-        Children =
-        {
-            new Text(title) { Style = $"font-size: 20px; font-weight: 600; color: {p.Ink};" },
-            new Text(desc) { Style = $"font-size: 14px; color: {p.MutedInk};" },
-            BuildActionButton(p, ctaLabel, p.Indigo, onCta)
-        }
-    };
-
-    private static Node BuildActionButton(ThemePalette p, string label, string bgHex, Action onClick) => new Div
-    {
-        Style = $"padding: 8px 16px; border-radius: 8px; background-color: {bgHex}; color: {p.Card}; cursor: pointer; align-self: flex-start;",
-        OnClick = _ => onClick(),
-        Children = { new Text(label) { Style = $"font-size: 13px; color: {p.Card};" } }
-    };
+    private Node BuildEmptyCard(ThemePalette p, string title, string desc, string ctaLabel, Action onCta) =>
+        UiPrimitives.EmptyPanel(p, CurrentLayout, title, desc, ctaLabel, onCta);
 
     private Node BuildStatusFooter(ThemePalette p) =>
         string.IsNullOrWhiteSpace(_statusBanner.Value)
             ? new Div()
-            : new Div
-            {
-                Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Indigo};",
-                Children = { new Text(_statusBanner.Value) { Style = $"font-size: 13px; color: {p.Ink};" } }
-            };
+            : UiPrimitives.AlertBanner(p, _statusBanner.Value, UiTone.Info);
 
     private void ToggleTheme() => SetTheme(_themeMode.Value == "pine_ink" ? "warm_paper" : "pine_ink");
 

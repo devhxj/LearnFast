@@ -1,4 +1,5 @@
 using AwAUI.UI;
+using LearnFast.App.UI.Components;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Phase3;
@@ -7,7 +8,7 @@ using LearnFast.Core.Layout;
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>
-/// 三期 M3.1 / M3.2 综合工作区视图：Moodle/Canvas 只读同步、跨课程学习日历、Markdown/Anki 导出与个人 FSRS-6 参数拟合。
+/// 三期 M3.1 / M3.2 综合工作区视图：统一等高动作组、细线日历清单与参数拟合卡片。
 /// </summary>
 public sealed class Phase3WorkspaceView : Component
 {
@@ -28,87 +29,81 @@ public sealed class Phase3WorkspaceView : Component
     protected override Node Build()
     {
         var p = Palette;
-        var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
-        root.Children.Add(new Text(AppStrings.Get("phase3.title")) { Style = $"font-size: 20px; font-weight: 700; color: {p.Ink};" });
+        var layout = Layout;
+        var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 2}px; width: 100%;" };
+        root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("phase3.title")));
 
         // 1. LMS Read-Only Sync
-        var lmsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        lmsRow.Children.Add(Btn(p, "Moodle · " + AppStrings.Get("phase3.lms_sync"), p.Indigo, () => OnSyncLms?.Invoke("moodle")));
-        lmsRow.Children.Add(Btn(p, "Canvas · " + AppStrings.Get("phase3.lms_sync"), p.Moss, () => OnSyncLms?.Invoke("canvas")));
-        root.Children.Add(Card(p, AppStrings.Get("phase3.lms_heading"), lmsRow));
+        var lmsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
+        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Primary, () => OnSyncLms?.Invoke("moodle")));
+        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Secondary, () => OnSyncLms?.Invoke("canvas")));
+        root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.lms_heading"), children: [lmsRow]));
 
         // 2. Study Calendar
-        var calChildren = new List<Node>();
         if (CalendarEvents.Count == 0)
         {
-            calChildren.Add(new Text(AppStrings.Get("phase3.calendar_empty")) { Style = $"font-size: 12px; color: {p.MutedInk};" });
+            root.Children.Add(UiPrimitives.SectionCard(
+                p,
+                layout,
+                title: AppStrings.Format("phase3.calendar_heading", 0),
+                headerRight: UiPrimitives.Button(p, layout, AppStrings.Get("phase3.calendar_export_ics"), UiButtonVariant.Secondary, () => OnExportIcs?.Invoke(), compact: true),
+                children: [new Text(AppStrings.Get("phase3.calendar_empty")) { Style = $"font-size: 13px; color: {p.MutedInk};" }]));
         }
         else
         {
-            foreach (var ev in CalendarEvents.Take(10))
-            {
-                calChildren.Add(new Text($"{ev.LocalDate} · [{ev.Kind}] {ev.Title} ({ev.Count})") { Style = $"font-size: 12px; color: {p.Ink};" });
-            }
+            var calRows = CalendarEvents.Take(10).Select<CalendarEventPayload, Node>(ev =>
+                UiPrimitives.AlignedRow(
+                    p,
+                    layout,
+                    ev.Title,
+                    ev.LocalDate,
+                    new Div
+                    {
+                        Style = "display: flex; flex-direction: row; align-items: center; gap: 6px;",
+                        Children =
+                        {
+                            UiPrimitives.Badge(p, ev.Kind, UiTone.Info),
+                            UiPrimitives.Badge(p, ev.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), UiTone.Neutral)
+                        }
+                    })).ToList();
+            root.Children.Add(UiPrimitives.SectionListCard(
+                p,
+                layout,
+                title: AppStrings.Format("phase3.calendar_heading", CalendarEvents.Count),
+                subtitle: null,
+                headerRight: UiPrimitives.Button(p, layout, AppStrings.Get("phase3.calendar_export_ics"), UiButtonVariant.Secondary, () => OnExportIcs?.Invoke(), compact: true),
+                rows: calRows));
         }
 
-        calChildren.Add(Btn(p, AppStrings.Get("phase3.calendar_export_ics"), p.Indigo, () => OnExportIcs?.Invoke()));
-        root.Children.Add(Card(p, AppStrings.Format("phase3.calendar_heading", CalendarEvents.Count), calChildren.ToArray()));
-
         // 3. Export & Anki
-        var expRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        expRow.Children.Add(Btn(p, AppStrings.Get("phase3.export_md"), p.Indigo, () => OnExportMarkdown?.Invoke()));
-        expRow.Children.Add(Btn(p, AppStrings.Get("phase3.export_exam"), p.Ochre, () => OnExportExam?.Invoke()));
-        expRow.Children.Add(Btn(p, AppStrings.Get("phase3.export_anki"), p.Moss, () => OnExportAnki?.Invoke()));
-        expRow.Children.Add(Btn(p, AppStrings.Get("phase3.import_csv"), p.MutedInk, () => OnImportCsv?.Invoke()));
-        root.Children.Add(Card(p, AppStrings.Get("phase3.export_heading"), expRow));
+        var expRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
+        expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_md"), UiButtonVariant.Primary, () => OnExportMarkdown?.Invoke()));
+        expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_exam"), UiButtonVariant.Secondary, () => OnExportExam?.Invoke()));
+        expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_anki"), UiButtonVariant.Secondary, () => OnExportAnki?.Invoke()));
+        expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.import_csv"), UiButtonVariant.Secondary, () => OnImportCsv?.Invoke()));
+        root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.export_heading"), children: [expRow]));
 
         // 4. FSRS-6 Personal Parameter Fitting
         var fsrsChildren = new List<Node>();
         if (FitResult is not null)
         {
-            fsrsChildren.Add(new Text(AppStrings.Format("phase3.fsrs_summary", FitResult.SampleCount, FitResult.MinRequiredSamples, $"{FitResult.LossBefore:F4}", $"{FitResult.LossAfter:F4}"))
-            {
-                Style = $"font-size: 12px; color: {p.Indigo};"
-            });
+            fsrsChildren.Add(UiPrimitives.AlertBanner(
+                p,
+                AppStrings.Format("phase3.fsrs_summary", FitResult.SampleCount, FitResult.MinRequiredSamples, $"{FitResult.LossBefore:F4}", $"{FitResult.LossAfter:F4}"),
+                UiTone.Info));
         }
 
-        var fsrsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        fsrsRow.Children.Add(Btn(p, AppStrings.Get("phase3.fsrs_fit"), p.Indigo, () => OnFitFsrs?.Invoke()));
-        fsrsRow.Children.Add(Btn(p, AppStrings.Get("phase3.fsrs_reset"), p.MutedInk, () => OnResetFsrs?.Invoke()));
+        var fsrsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
+        fsrsRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.fsrs_fit"), UiButtonVariant.Primary, () => OnFitFsrs?.Invoke()));
+        fsrsRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.fsrs_reset"), UiButtonVariant.Secondary, () => OnResetFsrs?.Invoke()));
         fsrsChildren.Add(fsrsRow);
-        root.Children.Add(Card(p, AppStrings.Get("phase3.fsrs_heading"), fsrsChildren.ToArray()));
+        root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.fsrs_heading"), children: fsrsChildren.ToArray()));
 
         if (!string.IsNullOrWhiteSpace(StatusMessage))
         {
-            root.Children.Add(new Div
-            {
-                Style = $"padding: 10px 14px; border-radius: 8px; background-color: {p.Card}; border: 1px solid {p.Indigo};",
-                Children = { new Text(StatusMessage) { Style = $"font-size: 12px; color: {p.Ink};" } }
-            });
+            root.Children.Add(UiPrimitives.AlertBanner(p, StatusMessage, UiTone.Info));
         }
 
         return root;
     }
-
-    private static Node Card(ThemePalette p, string title, params Node[] items)
-    {
-        var box = new Div
-        {
-            Style = $"padding: 14px 16px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 8px;",
-            Children = { new Text(title) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" } }
-        };
-        foreach (var item in items)
-        {
-            box.Children.Add(item);
-        }
-
-        return box;
-    }
-
-    private static Node Btn(ThemePalette p, string text, string bg, Action onClick) => new Div
-    {
-        Style = $"padding: 6px 12px; border-radius: 6px; background-color: {bg}; cursor: pointer;",
-        OnClick = _ => onClick(),
-        Children = { new Text(text) { Style = $"font-size: 12px; color: {p.Card};" } }
-    };
 }

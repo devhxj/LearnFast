@@ -1,5 +1,6 @@
 using AwAUI.UI;
 using LearnFast.App.State;
+using LearnFast.App.UI.Components;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Cook;
@@ -8,7 +9,7 @@ using LearnFast.Core.Layout;
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>
-/// 新建课程与大纲确认视图（M1.6）：支持资料/零资料主题模式、三档课程规模、费用预估（未知单价显示「未知」）及主题增删调权。
+/// 新建课程与大纲确认视图（M1.6）：分段切换来源/规模档位、细线大纲清单、等宽权重步进与费用预估横幅。
 /// </summary>
 public sealed class NewCourseAndOutlineView : Component
 {
@@ -29,97 +30,90 @@ public sealed class NewCourseAndOutlineView : Component
     protected override Node Build()
     {
         var p = Palette;
+        var layout = Layout;
         var est = OutlineEstimateCalculator.Estimate(Outline, ScaleTier, InputPricePerMillion, OutputPricePerMillion);
         var costText = est.PriceKnown
             ? AppStrings.Format("outline.cost_estimate", $"{est.EstimatedCost:F4}", est.EstimatedTokens.ToString("N0"))
             : AppStrings.Get("outline.cost_unknown");
 
-        var root = new Div { Style = "display: flex; flex-direction: column; gap: 14px;" };
-        root.Children.Add(new Text(Outline is null ? AppStrings.Get("new_course.title") : AppStrings.Get("outline.title"))
-        {
-            Style = $"font-size: 22px; font-weight: 700; color: {p.Ink};"
-        });
+        var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 2}px; width: 100%;" };
+        root.Children.Add(UiPrimitives.PageHeader(
+            p,
+            layout,
+            Outline is null ? AppStrings.Get("new_course.title") : AppStrings.Get("outline.title"),
+            AppStrings.Format("outline.scale_estimate", est.EstimatedExercises, est.EstimatedCards, est.EstimatedMinutes, costText)));
 
-        // 来源模式 + 课程规模档位
-        var configCard = new Div
-        {
-            Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;"
-        };
-
-        var modeRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        modeRow.Children.Add(Pill(p, AppStrings.Get("new_course.mode_files"), !TopicSeedMode, () => OnToggleSeedMode?.Invoke(false)));
-        modeRow.Children.Add(Pill(p, AppStrings.Get("new_course.mode_seed"), TopicSeedMode, () => OnToggleSeedMode?.Invoke(true)));
-        configCard.Children.Add(modeRow);
-
-        var scaleRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px;" };
-        scaleRow.Children.Add(Pill(p, AppStrings.Get("new_course.scale_compact"), ScaleTier == "compact", () => OnSelectScale?.Invoke("compact")));
-        scaleRow.Children.Add(Pill(p, AppStrings.Get("new_course.scale_standard"), ScaleTier == "standard", () => OnSelectScale?.Invoke("standard")));
-        scaleRow.Children.Add(Pill(p, AppStrings.Get("new_course.scale_deep"), ScaleTier == "deep", () => OnSelectScale?.Invoke("deep")));
-        configCard.Children.Add(scaleRow);
-
-        configCard.Children.Add(new Text(AppStrings.Format("outline.scale_estimate", est.EstimatedExercises, est.EstimatedCards, est.EstimatedMinutes, costText))
-        {
-            Style = $"font-size: 13px; color: {p.MutedInk};"
-        });
-        root.Children.Add(configCard);
+        // 来源模式 + 课程规模档位（单层细线容器，无双重嵌套边框）
+        root.Children.Add(UiPrimitives.HairlineList(p,
+        [
+            UiPrimitives.AlignedRow(
+                p,
+                layout,
+                AppStrings.Get("new_course.mode_files") + " / " + AppStrings.Get("new_course.mode_seed"),
+                null,
+                UiPrimitives.SegmentedControl(p, layout,
+                [
+                    new(AppStrings.Get("new_course.mode_files"), !TopicSeedMode, () => OnToggleSeedMode?.Invoke(false)),
+                    new(AppStrings.Get("new_course.mode_seed"), TopicSeedMode, () => OnToggleSeedMode?.Invoke(true))
+                ])),
+            UiPrimitives.AlignedRow(
+                p,
+                layout,
+                AppStrings.Get("new_course.scale_standard"),
+                null,
+                UiPrimitives.SegmentedControl(p, layout,
+                [
+                    new(AppStrings.Get("new_course.scale_compact"), ScaleTier == "compact", () => OnSelectScale?.Invoke("compact")),
+                    new(AppStrings.Get("new_course.scale_standard"), ScaleTier == "standard", () => OnSelectScale?.Invoke("standard")),
+                    new(AppStrings.Get("new_course.scale_deep"), ScaleTier == "deep", () => OnSelectScale?.Invoke("deep"))
+                ]))
+        ]));
 
         if (Outline is null)
         {
-            var nextActions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;" };
-            if (!TopicSeedMode && (Layout.IsTouchLayout || OnCapturePhoto is not null))
+            var nextActions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
+            if (!TopicSeedMode && (layout.IsTouchLayout || OnCapturePhoto is not null))
             {
-                nextActions.Children.Add(ActionBtn(p, AppStrings.Get("new_course.capture_photo"), p.Moss, () => OnCapturePhoto?.Invoke()));
+                nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.capture_photo"), UiButtonVariant.Secondary, () => OnCapturePhoto?.Invoke()));
             }
 
-            nextActions.Children.Add(ActionBtn(p, AppStrings.Get("new_course.to_review"), p.Indigo, () => OnProceedToReview?.Invoke()));
+            nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.to_review") + " →", UiButtonVariant.Primary, () => OnProceedToReview?.Invoke()));
             root.Children.Add(nextActions);
             return root;
         }
 
-        // 大纲主题清单（调权与确认启动）
-        var outlineCard = new Div
+        // 大纲主题清单（细线分隔 + 等宽方角步进按钮）
+        var btnH = UiDesignTokens.ButtonHeight(layout, compact: true);
+        var topicRows = Outline.Topics.Select<CookOutlineTopicPayload, Node>(topic =>
         {
-            Style = $"padding: 16px 20px; border-radius: 10px; background-color: {p.Card}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 10px;"
-        };
-        outlineCard.Children.Add(new Text(AppStrings.Format("outline.course_title", Outline.CourseTitle, Outline.Topics.Count))
-        {
-            Style = $"font-size: 15px; font-weight: 600; color: {p.Ink};"
-        });
+            var stepper = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0;" };
+            stepper.Children.Add(StepSquare(p, btnH, "-", () => OnAdjustTopicWeight?.Invoke(topic.Id, -1)));
+            stepper.Children.Add(UiPrimitives.Badge(p, topic.Weight.ToString(System.Globalization.CultureInfo.InvariantCulture), UiTone.Info));
+            stepper.Children.Add(StepSquare(p, btnH, "+", () => OnAdjustTopicWeight?.Invoke(topic.Id, +1)));
 
-        foreach (var topic in Outline.Topics)
-        {
-            var row = new Div
-            {
-                Style = $"padding: 10px 12px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; display: flex; flex-direction: row; justify-content: space-between; align-items: center;"
-            };
-            row.Children.Add(new Text(AppStrings.Format("outline.topic_row", topic.Title, topic.Weight, topic.EstimatedMinutes))
-            {
-                Style = $"font-size: 13px; color: {p.Ink};"
-            });
+            return UiPrimitives.AlignedRow(
+                p,
+                layout,
+                topic.Title,
+                AppStrings.Format("outline.topic_row", topic.Title, topic.Weight, topic.EstimatedMinutes),
+                stepper);
+        }).ToList();
 
-            var weightBtns = new Div { Style = "display: flex; flex-direction: row; gap: 6px;" };
-            weightBtns.Children.Add(Pill(p, "-", false, () => OnAdjustTopicWeight?.Invoke(topic.Id, -1)));
-            weightBtns.Children.Add(Pill(p, "+", false, () => OnAdjustTopicWeight?.Invoke(topic.Id, +1)));
-            row.Children.Add(weightBtns);
-            outlineCard.Children.Add(row);
-        }
+        root.Children.Add(UiPrimitives.SectionListCard(
+            p,
+            layout,
+            title: AppStrings.Format("outline.course_title", Outline.CourseTitle, Outline.Topics.Count),
+            subtitle: null,
+            headerRight: UiPrimitives.Button(p, layout, AppStrings.Get("outline.start_cook") + " →", UiButtonVariant.Success, () => OnApproveOutlineAndCook?.Invoke()),
+            rows: topicRows));
 
-        outlineCard.Children.Add(ActionBtn(p, AppStrings.Get("outline.start_cook"), p.Moss, () => OnApproveOutlineAndCook?.Invoke()));
-        root.Children.Add(outlineCard);
         return root;
     }
 
-    private static Node Pill(ThemePalette p, string text, bool active, Action onClick) => new Div
+    private static Node StepSquare(ThemePalette p, int sizePx, string glyph, Action onClick) => new Div
     {
-        Style = $"padding: 6px 12px; border-radius: 6px; cursor: pointer; background-color: {(active ? p.Indigo : p.Paper)}; border: 1px solid {(active ? p.Indigo : p.Border)};",
+        Style = $"width: {sizePx}px; height: {sizePx}px; border-radius: 6px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer; display: flex; align-items: center; justify-content: center; box-sizing: border-box;",
         OnClick = _ => onClick(),
-        Children = { new Text(text) { Style = $"font-size: 12px; color: {(active ? p.Card : p.Ink)};" } }
-    };
-
-    private static Node ActionBtn(ThemePalette p, string text, string bg, Action onClick) => new Div
-    {
-        Style = $"padding: 8px 16px; border-radius: 8px; background-color: {bg}; cursor: pointer; align-self: flex-start;",
-        OnClick = _ => onClick(),
-        Children = { new Text(text) { Style = $"font-size: 13px; color: {p.Card};" } }
+        Children = { new Text(glyph) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" } }
     };
 }

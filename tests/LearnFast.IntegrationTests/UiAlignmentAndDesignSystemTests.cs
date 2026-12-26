@@ -1,0 +1,237 @@
+using AwA.Arc;
+using AwA.Arc.Motion;
+using AwAUI;
+using AwAUI.Headless;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Text.Testing;
+using AwAUI.UI;
+using LearnFast.App.State;
+using LearnFast.App.UI.Components;
+using LearnFast.App.UI.Illustrations;
+using LearnFast.App.UI.Pages;
+using LearnFast.App.UI.Styles;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Learning;
+using LearnFast.Core.Layout;
+using LearnFast.Core.Scheduling;
+using LearnFast.Infrastructure.Cook;
+using Xunit;
+
+namespace LearnFast.IntegrationTests;
+
+/// <summary>
+/// G4 界面设计系统与高对齐布局回归测试：验证暖纸/松墨双主题全部语义文字对比度、统一控件等高尺度、Markdown 清理与多端无头渲染。
+/// </summary>
+public sealed class UiAlignmentAndDesignSystemTests
+{
+    [Fact]
+    public void ThemePalettes_MeetWcagContrastAcrossAllSemanticSurfacesAndAccentButtons()
+    {
+        foreach (var p in new[] { ThemePalette.WarmPaper, ThemePalette.PineInk })
+        {
+            Assert.True(ThemePalette.ContrastRatio(p.Ink, p.Paper) >= 4.5, $"{p.ModeId}: Ink on Paper contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.Ink, p.Card) >= 4.5, $"{p.ModeId}: Ink on Card contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.MutedInk, p.Card) >= 4.5, $"{p.ModeId}: MutedInk on Card contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.TextOnAccent, p.Indigo) >= 4.5, $"{p.ModeId}: TextOnAccent on Indigo contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.TextOnAccent, p.SuccessButtonBg) >= 4.5, $"{p.ModeId}: TextOnAccent on SuccessButtonBg contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.TextOnAccent, p.Cinnabar) >= 4.5, $"{p.ModeId}: TextOnAccent on Cinnabar contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.Indigo, p.IndigoTint) >= 4.5, $"{p.ModeId}: Indigo on IndigoTint contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.MossText, p.MossTint) >= 4.5, $"{p.ModeId}: MossText on MossTint contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.OchreText, p.OchreTint) >= 4.5, $"{p.ModeId}: OchreText on OchreTint contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.CinnabarText, p.CinnabarTint) >= 4.5, $"{p.ModeId}: CinnabarText on CinnabarTint contrast < 4.5");
+            Assert.True(ThemePalette.ContrastRatio(p.LavenderText, p.LavenderTint) >= 4.5, $"{p.ModeId}: LavenderText on LavenderTint contrast < 4.5");
+        }
+    }
+
+    [Fact]
+    public void WatercolorIllustrations_AllIconsAndWoodcutArtworksRenderCleanSvgNodesInBothThemes()
+    {
+        foreach (var p in new[] { ThemePalette.WarmPaper, ThemePalette.PineInk })
+        {
+            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.MorningSunBookArt(p));
+            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.OwlMascot(p));
+            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.CourseCoverArt(p));
+            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.UnitCircleArt(p, 45));
+            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.FilmFrameArt(p, 1, 8));
+
+            foreach (var kind in Enum.GetValues<UiIconKind>())
+            {
+                Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.Icon(kind, p.Indigo, p.Ochre, 18));
+            }
+        }
+    }
+
+    [Fact]
+    public void UiPrimitives_FormatMathDisplayAndLocalizeStatus_EliminateRawJargon()
+    {
+        Assert.Equal("θᵣ = 180° - θ", UiPrimitives.FormatMathDisplay(@"\theta_r = 180^\circ - \theta"));
+        Assert.Equal("sin²θ + cos²θ = 1", UiPrimitives.FormatMathDisplay(@"\sin^2\theta + \cos^2\theta = 1"));
+        Assert.Equal("1/2", UiPrimitives.FormatMathDisplay(@"\frac{1}{2}"));
+
+        Assert.NotEqual("mastered", UiPrimitives.LocalizeStatus("mastered"));
+        Assert.NotEqual("completed", UiPrimitives.LocalizeStatus("completed"));
+        Assert.NotEqual("draft", UiPrimitives.LocalizeStatus("draft"));
+    }
+
+    [Fact]
+    public void UiDesignTokens_EnforceUniformControlHeightsAcrossDesktopTabletAndPhone()
+    {
+        var desktop = AdaptiveLayoutProfile.Resolve(ViewportMetrics.DesktopDefault);
+        var tablet = AdaptiveLayoutProfile.Resolve(ViewportMetrics.AndroidTabletLandscape);
+        var phone = AdaptiveLayoutProfile.Resolve(ViewportMetrics.AndroidPhonePortrait);
+
+        Assert.Equal(36, UiDesignTokens.ButtonHeight(desktop, compact: false));
+        Assert.Equal(30, UiDesignTokens.ButtonHeight(desktop, compact: true));
+        Assert.Equal(48, UiDesignTokens.ButtonHeight(tablet, compact: false));
+        Assert.Equal(44, UiDesignTokens.ButtonHeight(tablet, compact: true));
+        Assert.Equal(48, UiDesignTokens.ButtonHeight(phone, compact: false));
+        Assert.Equal(44, UiDesignTokens.ButtonHeight(phone, compact: true));
+
+        var desktopBtnStyle = ResponsiveLayoutStyle.ButtonMetrics(desktop);
+        Assert.Contains("height: 36px;", desktopBtnStyle, StringComparison.Ordinal);
+        Assert.Contains("box-sizing: border-box;", desktopBtnStyle, StringComparison.Ordinal);
+        Assert.Contains("align-items: center;", desktopBtnStyle, StringComparison.Ordinal);
+        Assert.Contains("justify-content: center;", desktopBtnStyle, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UiPrimitives_CleanInlineMarkdown_StripsBoldAndCodeWithoutCorruptingMath()
+    {
+        Assert.Equal("任意角的参考角是它的终边与 x 轴所夹的锐角。", UiPrimitives.CleanInlineMarkdown("任意角的参考角是它的终边与 **x 轴**所夹的锐角。"));
+        Assert.Equal("输入 sin(30°) = 1/2 即可验证。", UiPrimitives.CleanInlineMarkdown("输入 `sin(30°) = 1/2` 即可验证。"));
+        Assert.Equal("2 * 3 + 4 * 5", UiPrimitives.CleanInlineMarkdown("2 * 3 + 4 * 5"));
+    }
+
+    [Fact]
+    public void ArcMotionPolicyAndStyleSheet_ProvideRealSpringCurvesAndRespectMotionLevels()
+    {
+        Assert.Equal(ArcMotionLevel.Off, ArcMotionPolicy.Resolve("off", systemPrefersReducedMotion: false));
+        Assert.Equal(ArcMotionLevel.Reduced, ArcMotionPolicy.Resolve("reduced", systemPrefersReducedMotion: false));
+        Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Resolve("full", systemPrefersReducedMotion: true));
+        Assert.Equal(ArcMotionLevel.Reduced, ArcMotionPolicy.Resolve("system", systemPrefersReducedMotion: true));
+        Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Resolve("system", systemPrefersReducedMotion: false));
+
+        var css = LearnFastStyleSheet.BuildCss();
+        Assert.Contains("linear(", css, StringComparison.Ordinal);
+        Assert.Contains("@keyframes lf-cloud-drift", css, StringComparison.Ordinal);
+        Assert.Contains(".lf-interactive-card:hover", css, StringComparison.Ordinal);
+        Assert.Contains(".lf-rating-tile:hover", css, StringComparison.Ordinal);
+        Assert.Contains(".lf-motion-off", css, StringComparison.Ordinal);
+        Assert.Contains("Morph", ArcSpringStage.DescribeSpring(ArcSpring.Morph), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HeadlessAdvancesArcMotionAndWatercolorBackdropAcrossTabTransitions()
+    {
+        var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
+        var topic = topics[0];
+        var plan = new DailyPlanPayload(
+            "2026-12-26",
+            30,
+            24,
+            [new DailyPlanItemPayload(manifest.Id, "learn", topic.TopicId, topic.Lessons[0].Title, 12, 1.0, "主线推进")]);
+
+        var platform = new HeadlessPlatform();
+        var options = new WindowOptions { Title = "LearnFast Arc Motion", Size = new Size(1280, 800) };
+        var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+
+        var page = new MainPage
+        {
+            SoftwareMode = true,
+            Viewport = ViewportMetrics.DesktopDefault,
+            InitialTab = MainPage.TabToday,
+            InitialThemeMode = "warm_paper",
+            TodayPlan = plan
+        };
+
+        host.Mount(page);
+        host.RunFrame();
+        Assert.True(ArcAmbientMotion.GetActiveCount(host.Root) >= 1, "WatercolorAtmosphereBackdrop should attach AwA.Arc ambient breathing motion.");
+
+        // 触发切页弹簧动画并连续推进多帧，确认无异常且稳定渲染
+        page.NavigateTo(MainPage.TabCourses);
+        for (var i = 0; i < 6; i++)
+        {
+            host.RunFrame();
+        }
+
+        using var snap = host.CaptureSnapshot(1.0f);
+        Assert.NotNull(snap);
+        Assert.Equal(1280, snap.Width);
+        Assert.Equal(800, snap.Height);
+    }
+
+    [Theory]
+    [InlineData(MainPage.TabToday, "warm_paper", 1280, 800, false)]
+    [InlineData(MainPage.TabCourses, "warm_paper", 1280, 800, false)]
+    [InlineData(MainPage.TabStudy, "warm_paper", 1280, 800, false)]
+    [InlineData(MainPage.TabReview, "pine_ink", 1280, 800, false)]
+    [InlineData(MainPage.TabSettings, "warm_paper", 1280, 800, false)]
+    [InlineData(MainPage.TabToday, "warm_paper", 390, 844, true)]
+    [InlineData(MainPage.TabStudy, "pine_ink", 1280, 800, true)]
+    public void HeadlessRendersRefactoredAlignedViewsWithSvgAndDualThemes(
+        string tab,
+        string themeMode,
+        int width,
+        int height,
+        bool isTouch)
+    {
+        var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
+        var topic = topics[0];
+        var study = new StudyPageState(manifest, topic, topic.Lessons[0])
+        {
+            Mode = StudyWalkMode.Reading,
+            ActiveCitationId = manifest.Citations.Keys.First()
+        };
+        var reviewSnap = new ReviewsSnapshotPayload
+        {
+            Cards = topic.Cards.ToDictionary(c => c.Id, c => new FsrsCardStatePayload { CardId = c.Id, DueUtc = DateTimeOffset.UtcNow })
+        };
+        var review = new ReviewSessionState(topic.Cards.ToDictionary(c => c.Id, StringComparer.Ordinal), reviewSnap, new Fsrs6Scheduler());
+        review.LoadDailyQueue(DateTimeOffset.UtcNow, "2026-12-26");
+        review.Flip();
+
+        var plan = new DailyPlanPayload(
+            "2026-12-26",
+            30,
+            24,
+            [new DailyPlanItemPayload(manifest.Id, "learn", topic.TopicId, topic.Lessons[0].Title, 12, 1.0, "主线推进")]);
+
+        var vp = new ViewportMetrics(
+            width,
+            height,
+            DensityScale: isTouch ? 2.0 : 1.0,
+            SafeArea: isTouch ? new SafeAreaInsets(Top: 28, Bottom: 20) : SafeAreaInsets.Zero,
+            IsTouchPrimary: isTouch,
+            HasHardwareKeyboard: !isTouch);
+
+        var platform = new HeadlessPlatform();
+        var options = new WindowOptions { Title = "LearnFast G4", Size = new Size(width, height) };
+        var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+
+        var page = new MainPage
+        {
+            SoftwareMode = true,
+            Viewport = vp,
+            InitialTab = tab,
+            InitialThemeMode = themeMode,
+            TodayPlan = plan,
+            StudyState = study,
+            ReviewState = review
+        };
+
+        host.Mount(page);
+        host.RunFrame();
+
+        using var snapshot = host.CaptureSnapshot(1.0f);
+        Assert.NotNull(snapshot);
+        Assert.Equal(width, snapshot.Width);
+        Assert.Equal(height, snapshot.Height);
+    }
+}

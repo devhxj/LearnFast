@@ -167,6 +167,7 @@ public sealed class DesktopAppRuntime : IDisposable
         MediaCapture = mediaCapture ?? new LearnFast.App.Platform.UnsupportedMediaCaptureService();
         Lifecycle = new AppLifecycleCoordinator(CourseRepository, uiDispatcher);
         Lifecycle.RegisterLowMemoryCacheCleaner(BuiltinWatercolorObjects.ClearCaches);
+        Lifecycle.RegisterLowMemoryCacheCleaner(LearnFast.App.UI.Illustrations.WatercolorIllustrations.ClearCaches);
     }
 
     public IPlatformFileDialogService FileDialogs { get; }
