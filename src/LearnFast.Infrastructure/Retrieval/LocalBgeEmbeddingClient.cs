@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Net.Http.Headers;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using LearnFast.Core.Abstractions;
@@ -15,10 +17,13 @@ namespace LearnFast.Infrastructure.Retrieval;
 /// </summary>
 /// <remarks>
 /// 遵守资源约定：逻辑处理器超过 12 个时，将 ONNX <c>IntraOpNumThreads</c> 限制为 6，避免抢占 UI 与 OCR 核；
+/// 批量输入按序列长度分组以小批次（最多 8 条）推理并使用 <see cref="ArrayPool{T}"/> 复用张量缓冲，单条查询走零填充直通路径；
 /// 缺少 <c>model.onnx</c> 或 <c>vocab.txt</c> 时报告不可用，由上层检索自动退回纯词法。
 /// </remarks>
 public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
 {
+    private const int MicroBatchSize = 8;
+
     private readonly Lock _sync = new();
     private string? _loadedModelDir;
     private InferenceSession? _session;
@@ -46,7 +51,7 @@ public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
         }
 
         var maxLen = Math.Clamp(options.MaxSequenceLength, 16, 512);
-        var vectors = new List<float[]>(inputs.Count);
+        var vectors = new float[inputs.Count][];
 
         lock (_sync)
         {
@@ -54,72 +59,121 @@ public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
             var session = _session!;
             var tokenizer = _tokenizer!;
             var hasTokenTypeIds = session.InputMetadata.ContainsKey("token_type_ids");
+            var prependQuery = options.InputKind == EmbeddingInputKind.Query && !string.IsNullOrEmpty(options.QueryPrefix);
 
-            foreach (var raw in inputs)
+            if (inputs.Count == 1)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var text = options.InputKind == EmbeddingInputKind.Query && !string.IsNullOrEmpty(options.QueryPrefix)
-                    ? options.QueryPrefix + raw
-                    : raw;
-
+                var text = prependQuery ? options.QueryPrefix + inputs[0] : inputs[0];
                 var encoded = tokenizer.EncodeToIds(text, maxTokenCount: maxLen, out _, out _);
-                var seqLen = Math.Max(1, encoded.Count);
-
-                var inputIds = new DenseTensor<long>([1, seqLen]);
-                var attentionMask = new DenseTensor<long>([1, seqLen]);
-                var tokenTypeIds = hasTokenTypeIds ? new DenseTensor<long>([1, seqLen]) : null;
-
-                for (var i = 0; i < encoded.Count; i++)
+                vectors[0] = RunSingleLocked(session, hasTokenTypeIds, encoded, options.Normalize);
+            }
+            else
+            {
+                var encodedItems = new (int OriginalIndex, IReadOnlyList<int> Ids)[inputs.Count];
+                for (var i = 0; i < inputs.Count; i++)
                 {
-                    inputIds[0, i] = encoded[i];
-                    attentionMask[0, i] = 1;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var text = prependQuery ? options.QueryPrefix + inputs[i] : inputs[i];
+                    encodedItems[i] = (i, tokenizer.EncodeToIds(text, maxTokenCount: maxLen, out _, out _));
                 }
 
-                var modelInputs = new List<NamedOnnxValue>(hasTokenTypeIds ? 3 : 2)
-                {
-                    NamedOnnxValue.CreateFromTensor("input_ids", inputIds),
-                    NamedOnnxValue.CreateFromTensor("attention_mask", attentionMask)
-                };
+                // 按序列长度排序分微批，减少短句填充至长句长度的无效注意力计算。
+                Array.Sort(encodedItems, static (a, b) => a.Ids.Count.CompareTo(b.Ids.Count));
 
-                if (tokenTypeIds is not null)
+                for (var offset = 0; offset < encodedItems.Length; offset += MicroBatchSize)
                 {
-                    modelInputs.Add(NamedOnnxValue.CreateFromTensor("token_type_ids", tokenTypeIds));
-                }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var batchCount = Math.Min(MicroBatchSize, encodedItems.Length - offset);
+                    var maxSeqLen = Math.Max(1, encodedItems[offset + batchCount - 1].Ids.Count);
+                    var totalElements = batchCount * maxSeqLen;
 
-                using var results = session.Run(modelInputs);
-                var first = results.First().AsTensor<float>();
-                // BGE 采用 [CLS] 池化：输出形状通常为 [1, seqLen, hidden] 或 [1, hidden]。
-                var dim = first.Dimensions.Length == 3 ? first.Dimensions[2] : first.Dimensions[^1];
-                var vec = new float[dim];
-                if (first.Dimensions.Length == 3)
-                {
-                    for (var d = 0; d < dim; d++)
+                    var inputIdsBuf = ArrayPool<long>.Shared.Rent(totalElements);
+                    var maskBuf = ArrayPool<long>.Shared.Rent(totalElements);
+                    long[]? typeBuf = hasTokenTypeIds ? ArrayPool<long>.Shared.Rent(totalElements) : null;
+                    try
                     {
-                        vec[d] = first[0, 0, d];
+                        inputIdsBuf.AsSpan(0, totalElements).Clear();
+                        maskBuf.AsSpan(0, totalElements).Clear();
+                        typeBuf?.AsSpan(0, totalElements).Clear();
+
+                        for (var b = 0; b < batchCount; b++)
+                        {
+                            var ids = encodedItems[offset + b].Ids;
+                            var rowStart = b * maxSeqLen;
+                            for (var j = 0; j < ids.Count; j++)
+                            {
+                                inputIdsBuf[rowStart + j] = ids[j];
+                                maskBuf[rowStart + j] = 1L;
+                            }
+                        }
+
+                        var inputIdsTensor = new DenseTensor<long>(inputIdsBuf.AsMemory(0, totalElements), [batchCount, maxSeqLen]);
+                        var maskTensor = new DenseTensor<long>(maskBuf.AsMemory(0, totalElements), [batchCount, maxSeqLen]);
+
+                        var modelInputs = hasTokenTypeIds
+                            ? new[]
+                            {
+                                NamedOnnxValue.CreateFromTensor("input_ids", inputIdsTensor),
+                                NamedOnnxValue.CreateFromTensor("attention_mask", maskTensor),
+                                NamedOnnxValue.CreateFromTensor("token_type_ids", new DenseTensor<long>(typeBuf.AsMemory(0, totalElements), [batchCount, maxSeqLen]))
+                            }
+                            : new[]
+                            {
+                                NamedOnnxValue.CreateFromTensor("input_ids", inputIdsTensor),
+                                NamedOnnxValue.CreateFromTensor("attention_mask", maskTensor)
+                            };
+
+                        using var results = session.Run(modelInputs);
+                        var output = results[0].AsTensor<float>();
+                        var isRank3 = output.Dimensions.Length == 3;
+                        var dim = isRank3 ? output.Dimensions[2] : output.Dimensions[^1];
+
+                        for (var b = 0; b < batchCount; b++)
+                        {
+                            var vec = new float[dim];
+                            if (isRank3)
+                            {
+                                for (var d = 0; d < dim; d++)
+                                {
+                                    vec[d] = output[b, 0, d];
+                                }
+                            }
+                            else
+                            {
+                                for (var d = 0; d < dim; d++)
+                                {
+                                    vec[d] = output[b, d];
+                                }
+                            }
+
+                            if (options.Normalize)
+                            {
+                                NormalizeL2(vec);
+                            }
+
+                            vectors[encodedItems[offset + b].OriginalIndex] = vec;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<long>.Shared.Return(inputIdsBuf);
+                        ArrayPool<long>.Shared.Return(maskBuf);
+                        if (typeBuf is not null)
+                        {
+                            ArrayPool<long>.Shared.Return(typeBuf);
+                        }
                     }
                 }
-                else
-                {
-                    for (var d = 0; d < dim; d++)
-                    {
-                        vec[d] = first[0, d];
-                    }
-                }
-
-                if (options.Normalize)
-                {
-                    NormalizeL2(vec);
-                }
-
-                vectors.Add(vec);
             }
         }
 
-        var dimOut = vectors.Count > 0 ? vectors[0].Length : options.Dimensions;
+        var dimOut = vectors.Length > 0 ? vectors[0].Length : options.Dimensions;
         return Task.FromResult<EmbeddingBatchResult?>(new EmbeddingBatchResult(options.Model, dimOut, vectors));
     }
 
-    public void Dispose()
+    /// <summary>释放 ONNX 会话与词表以响应低内存回调，下次嵌入时按需重建。</summary>
+    public void ReleaseSession()
     {
         lock (_sync)
         {
@@ -127,6 +181,79 @@ public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
             _session = null;
             _tokenizer = null;
             _loadedModelDir = null;
+        }
+    }
+
+    public void Dispose() => ReleaseSession();
+
+    private static float[] RunSingleLocked(InferenceSession session, bool hasTokenTypeIds, IReadOnlyList<int> encoded, bool normalize)
+    {
+        var seqLen = Math.Max(1, encoded.Count);
+        var inputIdsBuf = ArrayPool<long>.Shared.Rent(seqLen);
+        var maskBuf = ArrayPool<long>.Shared.Rent(seqLen);
+        long[]? typeBuf = hasTokenTypeIds ? ArrayPool<long>.Shared.Rent(seqLen) : null;
+        try
+        {
+            inputIdsBuf.AsSpan(0, seqLen).Clear();
+            maskBuf.AsSpan(0, seqLen).Clear();
+            typeBuf?.AsSpan(0, seqLen).Clear();
+
+            for (var i = 0; i < encoded.Count; i++)
+            {
+                inputIdsBuf[i] = encoded[i];
+                maskBuf[i] = 1L;
+            }
+
+            var inputIds = new DenseTensor<long>(inputIdsBuf.AsMemory(0, seqLen), [1, seqLen]);
+            var attentionMask = new DenseTensor<long>(maskBuf.AsMemory(0, seqLen), [1, seqLen]);
+            var modelInputs = hasTokenTypeIds
+                ? new[]
+                {
+                    NamedOnnxValue.CreateFromTensor("input_ids", inputIds),
+                    NamedOnnxValue.CreateFromTensor("attention_mask", attentionMask),
+                    NamedOnnxValue.CreateFromTensor("token_type_ids", new DenseTensor<long>(typeBuf.AsMemory(0, seqLen), [1, seqLen]))
+                }
+                : new[]
+                {
+                    NamedOnnxValue.CreateFromTensor("input_ids", inputIds),
+                    NamedOnnxValue.CreateFromTensor("attention_mask", attentionMask)
+                };
+
+            using var results = session.Run(modelInputs);
+            var first = results[0].AsTensor<float>();
+            var isRank3 = first.Dimensions.Length == 3;
+            var dim = isRank3 ? first.Dimensions[2] : first.Dimensions[^1];
+            var vec = new float[dim];
+            if (isRank3)
+            {
+                for (var d = 0; d < dim; d++)
+                {
+                    vec[d] = first[0, 0, d];
+                }
+            }
+            else
+            {
+                for (var d = 0; d < dim; d++)
+                {
+                    vec[d] = first[0, d];
+                }
+            }
+
+            if (normalize)
+            {
+                NormalizeL2(vec);
+            }
+
+            return vec;
+        }
+        finally
+        {
+            ArrayPool<long>.Shared.Return(inputIdsBuf);
+            ArrayPool<long>.Shared.Return(maskBuf);
+            if (typeBuf is not null)
+            {
+                ArrayPool<long>.Shared.Return(typeBuf);
+            }
         }
     }
 
@@ -162,10 +289,25 @@ public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
         }
     }
 
+    /// <summary>SIMD 加速的原地 L2 向量归一化（零外部依赖，兼容全部平台与标量尾段）。</summary>
     internal static void NormalizeL2(float[] vector)
     {
         double sumSq = 0;
-        for (var i = 0; i < vector.Length; i++)
+        var i = 0;
+        if (Vector.IsHardwareAccelerated && vector.Length >= Vector<float>.Count)
+        {
+            var acc = Vector<float>.Zero;
+            var step = Vector<float>.Count;
+            for (; i <= vector.Length - step; i += step)
+            {
+                var v = new Vector<float>(vector, i);
+                acc += v * v;
+            }
+
+            sumSq = Vector.Sum(acc);
+        }
+
+        for (; i < vector.Length; i++)
         {
             sumSq += (double)vector[i] * vector[i];
         }
@@ -174,7 +316,18 @@ public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
         if (norm > 1e-12)
         {
             var inv = (float)(1.0 / norm);
-            for (var i = 0; i < vector.Length; i++)
+            i = 0;
+            if (Vector.IsHardwareAccelerated && vector.Length >= Vector<float>.Count)
+            {
+                var invVec = new Vector<float>(inv);
+                var step = Vector<float>.Count;
+                for (; i <= vector.Length - step; i += step)
+                {
+                    (new Vector<float>(vector, i) * invVec).CopyTo(vector, i);
+                }
+            }
+
+            for (; i < vector.Length; i++)
             {
                 vector[i] *= inv;
             }
@@ -206,15 +359,25 @@ public sealed class HybridEmbeddingClient : IEmbeddingClient, IDisposable
         }
     }
 
-    public bool IsAvailable(EmbeddingRequestOptions options) => options.ProviderType.ToLowerInvariant() switch
+    public bool IsAvailable(EmbeddingRequestOptions options)
     {
-        "local" => _local.IsAvailable(options),
-        "online" => options.OnlineConsent
-            && !string.IsNullOrWhiteSpace(options.Endpoint)
-            && !string.IsNullOrWhiteSpace(options.ApiKey)
-            && LlmEndpoint.TryValidatePublicHttpsUri(options.Endpoint, out _),
-        _ => false
-    };
+        if (string.Equals(options.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            return _local.IsAvailable(options);
+        }
+
+        if (string.Equals(options.ProviderType, "online", StringComparison.OrdinalIgnoreCase))
+        {
+            return options.OnlineConsent
+                && !string.IsNullOrWhiteSpace(options.Endpoint)
+                && !string.IsNullOrWhiteSpace(options.ApiKey)
+                && LlmEndpoint.TryValidatePublicHttpsUri(options.Endpoint, out _);
+        }
+
+        return false;
+    }
+
+    public void ReleaseSession() => _local.ReleaseSession();
 
     public async Task<EmbeddingBatchResult?> EmbedAsync(
         IReadOnlyList<string> inputs,

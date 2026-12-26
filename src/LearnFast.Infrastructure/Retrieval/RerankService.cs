@@ -10,21 +10,30 @@ using LearnFast.Infrastructure.Serialization;
 namespace LearnFast.Infrastructure.Retrieval;
 
 /// <summary>
-/// 重排服务：支持 <c>disabled</c>、在线 Cohere/百炼兼容接口（需显式同意）与本地模型完整性校验接口。
+/// 重排服务：支持 <c>disabled</c>、本地 BGE Reranker Base（INT8 ONNX + XLM-RoBERTa）与在线 Cohere/百炼兼容接口（需显式同意）。
 /// </summary>
 /// <remarks>
-/// 重排分数仅在当前查询返回前重排，绝不写回 <c>index.sqlite</c>；失败或超时时返回 <c>null</c> 由上层保留 RRF 原序。
+/// 重排分数仅在当前查询返回前按分数降序排列，绝不写回 <c>index.sqlite</c>，也不施加固定相关度阈值；
+/// 失败或超时时静默返回 <c>null</c> 由上层保留 RRF 原序。配置经委托动态读取，切换设置即刻生效无需重启。
 /// </remarks>
 public sealed class RerankService : IRerankService, IDisposable
 {
-    private readonly RerankConfigPayload _config;
+    private readonly Func<RerankConfigPayload> _configProvider;
+    private readonly LocalBgeRerankClient _local;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
 
-    public RerankService(RerankConfigPayload config, HttpClient? httpClient = null)
+    public RerankService(RerankConfigPayload config, HttpClient? httpClient = null, LocalBgeRerankClient? local = null)
+        : this(() => config ?? throw new ArgumentNullException(nameof(config)), httpClient, local)
     {
         ArgumentNullException.ThrowIfNull(config);
-        _config = config;
+    }
+
+    public RerankService(Func<RerankConfigPayload> configProvider, HttpClient? httpClient = null, LocalBgeRerankClient? local = null)
+    {
+        ArgumentNullException.ThrowIfNull(configProvider);
+        _configProvider = configProvider;
+        _local = local ?? new LocalBgeRerankClient();
         if (httpClient is null)
         {
             _http = SafeHttpClientFactory.CreatePublicHttpsClient();
@@ -37,44 +46,86 @@ public sealed class RerankService : IRerankService, IDisposable
         }
     }
 
-    public bool IsAvailable => _config.Mode.ToLowerInvariant() switch
+    public bool IsAvailable
     {
-        "online" => _config.OnlineConsent
-            && !string.IsNullOrWhiteSpace(_config.Endpoint)
-            && !string.IsNullOrWhiteSpace(_config.ApiKey)
-            && !string.IsNullOrWhiteSpace(_config.Model)
-            && LlmEndpoint.TryValidatePublicHttpsUri(_config.Endpoint, out _),
-        // 本地 BGE Reranker Base ONNX 会话按需下载与推理入口留待在线权重就绪后启用。
-        _ => false
-    };
+        get
+        {
+            var cfg = _configProvider();
+            if (string.Equals(cfg.Mode, "local", StringComparison.OrdinalIgnoreCase))
+            {
+                return _local.IsAvailable(cfg);
+            }
+
+            if (string.Equals(cfg.Mode, "online", StringComparison.OrdinalIgnoreCase))
+            {
+                return cfg.OnlineConsent
+                    && !string.IsNullOrWhiteSpace(cfg.Endpoint)
+                    && !string.IsNullOrWhiteSpace(cfg.ApiKey)
+                    && !string.IsNullOrWhiteSpace(cfg.Model)
+                    && LlmEndpoint.TryValidatePublicHttpsUri(cfg.Endpoint, out _);
+            }
+
+            return false;
+        }
+    }
 
     public async Task<IReadOnlyList<RerankScoreItem>?> ScoreAsync(
         string query,
         IReadOnlyList<string> documents,
         CancellationToken cancellationToken = default)
     {
-        if (!IsAvailable || string.IsNullOrWhiteSpace(query) || documents.Count == 0)
+        if (string.IsNullOrWhiteSpace(query) || documents.Count == 0)
         {
             return null;
         }
 
-        if (!string.Equals(_config.Mode, "online", StringComparison.OrdinalIgnoreCase))
+        var cfg = _configProvider();
+        if (string.Equals(cfg.Mode, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_local.IsAvailable(cfg))
+            {
+                return null;
+            }
+
+            using var localTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            localTimeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(cfg.TimeoutSeconds, 1, 60)));
+            try
+            {
+                return await _local.ScoreAsync(query, documents, cfg, localTimeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // 本地重排推理异常或超时同样静默回退到 RRF 原序。
+                return null;
+            }
+        }
+
+        if (!string.Equals(cfg.Mode, "online", StringComparison.OrdinalIgnoreCase)
+            || !cfg.OnlineConsent
+            || string.IsNullOrWhiteSpace(cfg.Endpoint)
+            || string.IsNullOrWhiteSpace(cfg.ApiKey)
+            || string.IsNullOrWhiteSpace(cfg.Model)
+            || !LlmEndpoint.TryValidatePublicHttpsUri(cfg.Endpoint, out _))
         {
             return null;
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_config.TimeoutSeconds, 1, 60)));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(cfg.TimeoutSeconds, 1, 60)));
 
         try
         {
-            var url = _config.Endpoint!.TrimEnd('/');
+            var url = cfg.Endpoint!.TrimEnd('/');
             using var req = new HttpRequestMessage(HttpMethod.Post, url);
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _config.ApiKey);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
 
-            var topN = Math.Clamp(_config.TopK, 1, Math.Min(20, documents.Count));
+            var topN = Math.Clamp(cfg.TopK, 1, Math.Min(20, documents.Count));
             var body = JsonSerializer.Serialize(
-                new CohereRerankRequest(_config.Model!, query, documents, topN),
+                new CohereRerankRequest(cfg.Model!, query, documents, topN),
                 InfrastructureJsonContext.Default.CohereRerankRequest);
             req.Content = new StringContent(body, Encoding.UTF8, "application/json");
 
@@ -111,6 +162,9 @@ public sealed class RerankService : IRerankService, IDisposable
         }
     }
 
+    /// <summary>释放本地重排 ONNX 会话以响应低内存回调。</summary>
+    public void ReleaseSession() => _local.ReleaseSession();
+
     /// <summary>校验已下载重排模型的 SHA-256，防止篡改权重被加载。</summary>
     public static bool VerifyModelFileSha256(string filePath, string expectedSha256)
     {
@@ -132,6 +186,7 @@ public sealed class RerankService : IRerankService, IDisposable
 
     public void Dispose()
     {
+        _local.Dispose();
         if (_ownsHttp)
         {
             _http.Dispose();

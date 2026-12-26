@@ -20,7 +20,7 @@ public sealed class HybridRetrievalService : IRetrievalService
 {
     private readonly ICourseRepository _repository;
     private readonly IEmbeddingClient _embeddingClient;
-    private readonly EmbeddingRequestOptions _embeddingOptions;
+    private readonly Func<EmbeddingRequestOptions> _embeddingOptionsProvider;
     private readonly IRerankService _rerankService;
     private readonly bool _forceManagedInvertedIndex;
 
@@ -30,15 +30,31 @@ public sealed class HybridRetrievalService : IRetrievalService
         EmbeddingRequestOptions embeddingOptions,
         IRerankService rerankService,
         bool forceManagedInvertedIndex = false)
+        : this(
+            repository,
+            embeddingClient,
+            () => embeddingOptions ?? throw new ArgumentNullException(nameof(embeddingOptions)),
+            rerankService,
+            forceManagedInvertedIndex)
+    {
+        ArgumentNullException.ThrowIfNull(embeddingOptions);
+    }
+
+    public HybridRetrievalService(
+        ICourseRepository repository,
+        IEmbeddingClient embeddingClient,
+        Func<EmbeddingRequestOptions> embeddingOptionsProvider,
+        IRerankService rerankService,
+        bool forceManagedInvertedIndex = false)
     {
         ArgumentNullException.ThrowIfNull(repository);
         ArgumentNullException.ThrowIfNull(embeddingClient);
-        ArgumentNullException.ThrowIfNull(embeddingOptions);
+        ArgumentNullException.ThrowIfNull(embeddingOptionsProvider);
         ArgumentNullException.ThrowIfNull(rerankService);
 
         _repository = repository;
         _embeddingClient = embeddingClient;
-        _embeddingOptions = embeddingOptions;
+        _embeddingOptionsProvider = embeddingOptionsProvider;
         _rerankService = rerankService;
         _forceManagedInvertedIndex = forceManagedInvertedIndex;
     }
@@ -49,8 +65,9 @@ public sealed class HybridRetrievalService : IRetrievalService
         Action<int, int>? onProgress = null,
         CancellationToken cancellationToken = default)
     {
-        var embeddingEnabled = _embeddingClient.IsAvailable(_embeddingOptions);
-        var maxChunkChars = string.Equals(_embeddingOptions.ProviderType, "online", StringComparison.OrdinalIgnoreCase) && embeddingEnabled
+        var embeddingOptions = _embeddingOptionsProvider();
+        var embeddingEnabled = _embeddingClient.IsAvailable(embeddingOptions);
+        var maxChunkChars = string.Equals(embeddingOptions.ProviderType, "online", StringComparison.OrdinalIgnoreCase) && embeddingEnabled
             ? DocumentChunker.OnlineMaxChunkChars
             : DocumentChunker.LocalMaxChunkChars;
 
@@ -61,13 +78,19 @@ public sealed class HybridRetrievalService : IRetrievalService
 
         if (embeddingEnabled && chunks.Count > 0)
         {
-            var docOptions = _embeddingOptions with { InputKind = EmbeddingInputKind.Document };
+            var docOptions = embeddingOptions with { InputKind = EmbeddingInputKind.Document };
             const int batchSize = 16;
+            var slice = new List<string>(batchSize);
             for (var offset = 0; offset < chunks.Count; offset += batchSize)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var count = Math.Min(batchSize, chunks.Count - offset);
-                var slice = chunks.Skip(offset).Take(count).Select(c => c.Text).ToList();
+                slice.Clear();
+                for (var i = 0; i < count; i++)
+                {
+                    slice.Add(chunks[offset + i].Text);
+                }
+
                 var batch = await _embeddingClient.EmbedAsync(slice, docOptions, cancellationToken).ConfigureAwait(false);
                 if (batch is null || batch.Vectors.Count != count)
                 {
@@ -94,8 +117,9 @@ public sealed class HybridRetrievalService : IRetrievalService
         if (!embeddingEnabled)
         {
             records.Clear();
-            foreach (var ch in chunks)
+            for (var i = 0; i < chunks.Count; i++)
             {
+                var ch = chunks[i];
                 records.Add(new IndexChunkRecord(ch.ChunkId, ch.SourceId, ch.PageOrSegment, ch.LocatorJson, ch.HeadingPath, ch.Text));
             }
 
@@ -130,13 +154,14 @@ public sealed class HybridRetrievalService : IRetrievalService
             return [];
         }
 
+        var embeddingOptions = _embeddingOptionsProvider();
         float[]? queryEmbedding = null;
         var usedVector = false;
         var embeddingDim = 0;
 
-        if (_embeddingClient.IsAvailable(_embeddingOptions))
+        if (_embeddingClient.IsAvailable(embeddingOptions))
         {
-            var qOptions = _embeddingOptions with { InputKind = EmbeddingInputKind.Query };
+            var qOptions = embeddingOptions with { InputKind = EmbeddingInputKind.Query };
             var emb = await _embeddingClient.EmbedAsync([query], qOptions, cancellationToken).ConfigureAwait(false);
             if (emb is { Vectors.Count: 1 } && emb.Dimensions > 0)
             {
@@ -161,22 +186,40 @@ public sealed class HybridRetrievalService : IRetrievalService
         var usedRerank = false;
         if (_rerankService.IsAvailable)
         {
-            var docs = rawHits.Select(h => h.Text).ToList();
+            var docs = new string[rawHits.Count];
+            for (var i = 0; i < rawHits.Count; i++)
+            {
+                docs[i] = rawHits[i].Text;
+            }
+
             var reranked = await _rerankService.ScoreAsync(query, docs, cancellationToken).ConfigureAwait(false);
             if (reranked is { Count: > 0 })
             {
-                ordered = reranked
-                    .Where(r => r.Index >= 0 && r.Index < rawHits.Count)
-                    .OrderByDescending(r => r.Score)
-                    .Select(r => rawHits[r.Index] with { Score = r.Score })
-                    .ToList();
-                usedRerank = true;
+                var rerankedHits = new List<SearchHit>(reranked.Count);
+                for (var i = 0; i < reranked.Count; i++)
+                {
+                    var item = reranked[i];
+                    if (item.Index >= 0 && item.Index < rawHits.Count)
+                    {
+                        rerankedHits.Add(rawHits[item.Index] with { Score = item.Score });
+                    }
+                }
+
+                if (rerankedHits.Count > 0)
+                {
+                    rerankedHits.Sort(static (a, b) => b.Score.CompareTo(a.Score));
+                    ordered = rerankedHits;
+                    usedRerank = true;
+                }
             }
         }
 
-        return ordered
-            .Take(clampedTopK)
-            .Select(h => new RetrievalHit(
+        var finalCount = Math.Min(clampedTopK, ordered.Count);
+        var result = new List<RetrievalHit>(finalCount);
+        for (var i = 0; i < finalCount; i++)
+        {
+            var h = ordered[i];
+            result.Add(new RetrievalHit(
                 h.ChunkId,
                 h.SourceId,
                 h.PageOrSegment,
@@ -185,8 +228,10 @@ public sealed class HybridRetrievalService : IRetrievalService
                 h.Text,
                 h.Score,
                 usedVector,
-                usedRerank))
-            .ToList();
+                usedRerank));
+        }
+
+        return result;
     }
 
     private static SourceLocatorPayload ParseLocator(string json)

@@ -356,6 +356,15 @@ internal static class StringsEn
         ["status.running"] = "Working",
         ["status.pending"] = "Queued",
         ["status.draft"] = "Preparing",
-        ["status.failed"] = "Retry"
+        ["status.failed"] = "Retry",
+        ["settings.retrieval.mode_fts"] = "Lexical Only (FTS5)",
+        ["settings.retrieval.mode_local_bge"] = "Local Vector (BGE)",
+        ["settings.retrieval.rerank_off"] = "Rerank: Off",
+        ["settings.retrieval.rerank_local"] = "Local Rerank",
+        ["settings.retrieval.models_detected"] = "Local BGE weights detected; ready for hybrid retrieval & reranking.",
+        ["settings.retrieval.model_missing_notice"] = "Local model weights not found; staying on lexical FTS5 baseline.",
+        ["settings.retrieval.saved_embedding"] = "Embedding mode updated: {0}",
+        ["settings.retrieval.saved_rerank"] = "Rerank mode updated: {0}",
+        ["settings.speech.vad_ready"] = "Local Silero VAD ready"
     };
 }

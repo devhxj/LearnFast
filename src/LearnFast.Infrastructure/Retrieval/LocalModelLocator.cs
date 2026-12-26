@@ -1,0 +1,131 @@
+namespace LearnFast.Infrastructure.Retrieval;
+
+/// <summary>
+/// 本地 ONNX 模型目录与文件的单一事实定位器（嵌入、重排、静音检测共用）。
+/// </summary>
+/// <remarks>
+/// 搜索优先级：1) 用户显式配置目录；2) 数据目录下 <c>models/</c>；3) 程序输出目录下 <c>models/</c>；
+/// 4) 开发/测试场景向上最多 6 层祖先目录中的 <c>models/</c>。
+/// 找不到时返回 <see langword="null"/>，上层自动保持 G7 基线纯词法/键盘路径，绝不抛异常。
+/// </remarks>
+public static class LocalModelLocator
+{
+    public const string DefaultEmbeddingDirName = "bge-small-zh-v1.5-int8";
+    public const string DefaultRerankerDirName = "bge-reranker-base-int8";
+    public const string DefaultVadDirName = "silero-vad";
+
+    /// <summary>定位本地 BGE Small INT8 嵌入模型目录（需同时存在 <c>model.onnx</c> 与 <c>vocab.txt</c>）。</summary>
+    public static string? ResolveEmbeddingModelDir(string? configuredDir, string? dataDirectory = null) =>
+        ResolveModelDirectory(
+            configuredDir,
+            DefaultEmbeddingDirName,
+            static dir => File.Exists(Path.Combine(dir, "model.onnx")) && File.Exists(Path.Combine(dir, "vocab.txt")),
+            dataDirectory);
+
+    /// <summary>定位本地 BGE Reranker Base INT8 模型目录（需同时存在 <c>model.onnx</c> 与 <c>sentencepiece.bpe.model</c>）。</summary>
+    public static string? ResolveRerankerModelDir(string? configuredDir, string? dataDirectory = null) =>
+        ResolveModelDirectory(
+            configuredDir,
+            DefaultRerankerDirName,
+            static dir => File.Exists(Path.Combine(dir, "model.onnx")) && File.Exists(Path.Combine(dir, "sentencepiece.bpe.model")),
+            dataDirectory);
+
+    /// <summary>定位本地 Silero VAD 模型文件（<c>silero_vad.onnx</c>）。</summary>
+    public static string? ResolveSileroVadModelPath(string? configuredPathOrDir, string? dataDirectory = null)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredPathOrDir))
+        {
+            if (File.Exists(configuredPathOrDir))
+            {
+                return configuredPathOrDir;
+            }
+
+            var inConfiguredDir = Path.Combine(configuredPathOrDir, "silero_vad.onnx");
+            if (File.Exists(inConfiguredDir))
+            {
+                return inConfiguredDir;
+            }
+        }
+
+        var dir = ResolveModelDirectory(
+            configuredDir: null,
+            DefaultVadDirName,
+            static candidate => File.Exists(Path.Combine(candidate, "silero_vad.onnx")),
+            dataDirectory);
+
+        return dir is not null ? Path.Combine(dir, "silero_vad.onnx") : null;
+    }
+
+    private static string? ResolveModelDirectory(
+        string? configuredDir,
+        string defaultSubdir,
+        Func<string, bool> isValidDirectory,
+        string? dataDirectory)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredDir) && Directory.Exists(configuredDir) && isValidDirectory(configuredDir))
+        {
+            return configuredDir;
+        }
+
+        if (!string.IsNullOrWhiteSpace(dataDirectory))
+        {
+            var dataCandidate = Path.Combine(dataDirectory, "models", defaultSubdir);
+            if (Directory.Exists(dataCandidate) && isValidDirectory(dataCandidate))
+            {
+                return dataCandidate;
+            }
+        }
+
+        var baseCandidate = Path.Combine(AppContext.BaseDirectory, "models", defaultSubdir);
+        if (Directory.Exists(baseCandidate) && isValidDirectory(baseCandidate))
+        {
+            return baseCandidate;
+        }
+
+        // 开发与本地集成测试场景：从程序输出目录及当前工作目录向上回溯查找仓库根目录下的 models/。
+        if (TryProbeAncestorModelsDir(AppContext.BaseDirectory, defaultSubdir, isValidDirectory, out var fromBase))
+        {
+            return fromBase;
+        }
+
+        if (TryProbeAncestorModelsDir(Environment.CurrentDirectory, defaultSubdir, isValidDirectory, out var fromCwd))
+        {
+            return fromCwd;
+        }
+
+        return null;
+    }
+
+    private static bool TryProbeAncestorModelsDir(
+        string startDir,
+        string defaultSubdir,
+        Func<string, bool> isValidDirectory,
+        out string? resolved)
+    {
+        resolved = null;
+        if (string.IsNullOrWhiteSpace(startDir))
+        {
+            return false;
+        }
+
+        try
+        {
+            var current = new DirectoryInfo(startDir);
+            for (var depth = 0; depth < 6 && current is not null; depth++, current = current.Parent)
+            {
+                var candidate = Path.Combine(current.FullName, "models", defaultSubdir);
+                if (Directory.Exists(candidate) && isValidDirectory(candidate))
+                {
+                    resolved = candidate;
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // 忽略无权限或非法祖先路径，保持静默降级。
+        }
+
+        return false;
+    }
+}

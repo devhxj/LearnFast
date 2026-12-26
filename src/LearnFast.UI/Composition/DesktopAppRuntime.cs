@@ -120,11 +120,16 @@ public sealed class DesktopAppRuntime : IDisposable
         Onboarding = LoadJsonSync(Path.Combine(ConfigDirectory, "onboarding.json"), ContractsJsonContext.Default.OnboardingStatePayload)
             ?? new OnboardingStatePayload();
 
-        // 启动时恢复已加密保存的文本模型、语音识别与增强模型配置，避免重启丢失 API 密钥与开关状态。
+        // 启动时恢复已加密保存的文本模型、语音识别、增强模型与检索（嵌入/重排）配置，避免重启丢失 API 密钥与开关状态。
         AsrConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "asr", "config.enc"), ContractsJsonContext.Default.AsrConfigPayload)
             ?? new AsrConfigPayload();
         EnhancersConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "enhancers", "config.enc"), ContractsJsonContext.Default.EnhancersConfigPayload)
             ?? new EnhancersConfigPayload();
+        EmbeddingConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "embedding", "config.enc"), ContractsJsonContext.Default.EmbeddingConfigPayload)
+            ?? new EmbeddingConfigPayload();
+        RerankConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "rerank", "config.enc"), ContractsJsonContext.Default.RerankConfigPayload)
+            ?? LoadEncryptedSync(Path.Combine(ConfigDirectory, "rerank.enc"), ContractsJsonContext.Default.RerankConfigPayload)
+            ?? new RerankConfigPayload();
         LlmConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "llm", "config.enc"), ContractsJsonContext.Default.LlmProviderConfigPayload)
             ?? new LlmProviderConfigPayload
             {
@@ -136,15 +141,16 @@ public sealed class DesktopAppRuntime : IDisposable
 
         Dictation = new DictationController(audioProbe ?? new WindowsAudioCaptureProbe(), () => AsrConfig);
         SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig, _sharedHttpClient);
+        VadService = new SileroVadService(() => DetectedLocalVadModelPath);
 
         MemoryStore = new FileSystemMemoryStoreRepository(DataDirectory);
         TutorConversations = new FileSystemTutorConversationRepository(CourseRepository);
         _embeddingClient = new HybridEmbeddingClient(httpClient: _sharedHttpClient);
-        _rerankService = new RerankService(new RerankConfigPayload { Mode = "disabled" }, _sharedHttpClient);
+        _rerankService = new RerankService(BuildEffectiveRerankConfig, _sharedHttpClient);
         RetrievalService = new HybridRetrievalService(
             CourseRepository,
             _embeddingClient,
-            new EmbeddingRequestOptions { ProviderType = "disabled" },
+            BuildEffectiveEmbeddingOptions,
             _rerankService);
         var tutorRoleRunner = new TutorRoleRunner(CreateTutorChatClient, Grading);
         TutorService = new TutorService(
@@ -168,6 +174,10 @@ public sealed class DesktopAppRuntime : IDisposable
         Lifecycle = new AppLifecycleCoordinator(CourseRepository, uiDispatcher);
         Lifecycle.RegisterLowMemoryCacheCleaner(BuiltinWatercolorObjects.ClearCaches);
         Lifecycle.RegisterLowMemoryCacheCleaner(LearnFast.App.UI.Illustrations.WatercolorIllustrations.ClearCaches);
+        Lifecycle.RegisterLowMemoryCacheCleaner(LearnFast.App.UI.Illustrations.WatercolorAtmosphereBackdrop.ClearCaches);
+        Lifecycle.RegisterLowMemoryCacheCleaner(_embeddingClient.ReleaseSession);
+        Lifecycle.RegisterLowMemoryCacheCleaner(_rerankService.ReleaseSession);
+        Lifecycle.RegisterLowMemoryCacheCleaner(VadService.ReleaseSession);
     }
 
     public IPlatformFileDialogService FileDialogs { get; }
@@ -188,6 +198,7 @@ public sealed class DesktopAppRuntime : IDisposable
     public DailyPlanScheduler DailyPlan { get; }
     public DictationController Dictation { get; }
     public HybridSpeechRecognizer SpeechRecognizer { get; }
+    public SileroVadService VadService { get; }
     public FileSystemMemoryStoreRepository MemoryStore { get; }
     public FileSystemTutorConversationRepository TutorConversations { get; }
     public HybridRetrievalService RetrievalService { get; }
@@ -205,7 +216,21 @@ public sealed class DesktopAppRuntime : IDisposable
     public OnboardingStatePayload Onboarding { get; private set; }
     public AsrConfigPayload AsrConfig { get; private set; }
     public EnhancersConfigPayload EnhancersConfig { get; private set; }
+    public EmbeddingConfigPayload EmbeddingConfig { get; private set; }
+    public RerankConfigPayload RerankConfig { get; private set; }
     public LlmProviderConfigPayload LlmConfig { get; private set; }
+
+    public string? DetectedLocalEmbeddingModelDir =>
+        LocalModelLocator.ResolveEmbeddingModelDir(EmbeddingConfig.LocalModelDir, DataDirectory);
+
+    public string? DetectedLocalRerankModelDir =>
+        LocalModelLocator.ResolveRerankerModelDir(RerankConfig.LocalModelDir, DataDirectory);
+
+    public string? DetectedLocalVadModelPath =>
+        LocalModelLocator.ResolveSileroVadModelPath(null, DataDirectory);
+
+    public bool IsEmbeddingActive => _embeddingClient.IsAvailable(BuildEffectiveEmbeddingOptions());
+    public bool IsRerankActive => _rerankService.IsAvailable;
 
     public CapabilityProfile BuildCapabilitySnapshot() => new()
     {
@@ -213,6 +238,8 @@ public sealed class DesktopAppRuntime : IDisposable
         SupportsStructuredOutput = LlmConfig.SupportsStructuredOutput,
         SupportsReasoningEffort = LlmConfig.SupportsReasoningEffort,
         ContextWindowTokens = LlmConfig.ContextWindowTokens,
+        EmbeddingAvailable = IsEmbeddingActive,
+        RerankAvailable = IsRerankActive,
         LocalAsrAvailable = SherpaOnnxRuntimeProbe.Probe(AsrConfig.LocalModelDir).IsReady,
         OnlineAsrAvailable = string.Equals(AsrConfig.ProviderType, "online", StringComparison.OrdinalIgnoreCase) && AsrConfig.OnlineConsent,
         VisionAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Vision),
@@ -279,6 +306,32 @@ public sealed class DesktopAppRuntime : IDisposable
         await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "enhancers", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task SaveEmbeddingConfigAsync(EmbeddingConfigPayload config, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        EmbeddingConfig = config;
+        if (string.Equals(config.ProviderType, "disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            _embeddingClient.ReleaseSession();
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.EmbeddingConfigPayload);
+        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "embedding", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task SaveRerankConfigAsync(RerankConfigPayload config, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        RerankConfig = config;
+        if (string.Equals(config.Mode, "disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            _rerankService.ReleaseSession();
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.RerankConfigPayload);
+        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "rerank", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<CourseManifestPayload> EnsureOrRestoreSampleCourseAsync(CancellationToken cancellationToken = default)
     {
         await BuiltinSampleCourseFactory.SaveIntoRepositoryAsync(CourseRepository, cancellationToken).ConfigureAwait(false);
@@ -289,6 +342,7 @@ public sealed class DesktopAppRuntime : IDisposable
     public void Dispose()
     {
         SpeechRecognizer.Dispose();
+        VadService.Dispose();
         Tts.Dispose();
         Enhancers.Dispose();
         _embeddingClient.Dispose();
@@ -298,6 +352,42 @@ public sealed class DesktopAppRuntime : IDisposable
         {
             disposableKeyProvider.Dispose();
         }
+    }
+
+    private EmbeddingRequestOptions BuildEffectiveEmbeddingOptions()
+    {
+        var cfg = EmbeddingConfig;
+        var resolvedDir = string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase)
+            ? LocalModelLocator.ResolveEmbeddingModelDir(cfg.LocalModelDir, DataDirectory)
+            : cfg.LocalModelDir;
+        return new EmbeddingRequestOptions
+        {
+            ProviderType = cfg.ProviderType,
+            ProviderKey = cfg.ProviderKey,
+            Endpoint = cfg.Endpoint,
+            ApiKey = cfg.ApiKey,
+            Model = cfg.Model,
+            Dimensions = cfg.Dimensions,
+            LocalModelDir = resolvedDir,
+            MaxSequenceLength = cfg.MaxSequenceLength,
+            Normalize = cfg.Normalize,
+            QueryPrefix = cfg.QueryPrefix,
+            OnlineConsent = cfg.OnlineConsent
+        };
+    }
+
+    private RerankConfigPayload BuildEffectiveRerankConfig()
+    {
+        var cfg = RerankConfig;
+        if (!string.Equals(cfg.Mode, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            return cfg;
+        }
+
+        var resolvedDir = LocalModelLocator.ResolveRerankerModelDir(cfg.LocalModelDir, DataDirectory);
+        return string.Equals(resolvedDir, cfg.LocalModelDir, StringComparison.Ordinal)
+            ? cfg
+            : cfg with { LocalModelDir = resolvedDir };
     }
 
     private IChatClient CreateTutorChatClient() =>

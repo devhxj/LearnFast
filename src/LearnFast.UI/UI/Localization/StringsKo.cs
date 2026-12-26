@@ -356,6 +356,15 @@ internal static class StringsKo
         ["status.running"] = "제작 중",
         ["status.pending"] = "대기 중",
         ["status.draft"] = "준비 중",
-        ["status.failed"] = "다시 시도"
+        ["status.failed"] = "다시 시도",
+        ["settings.retrieval.mode_fts"] = "어휘 전용 (FTS5)",
+        ["settings.retrieval.mode_local_bge"] = "로컬 벡터 (BGE)",
+        ["settings.retrieval.rerank_off"] = "리랭크: 끔",
+        ["settings.retrieval.rerank_local"] = "로컬 리랭크",
+        ["settings.retrieval.models_detected"] = "로컬 BGE 가중치가 감지되어 하이브리드 검색·리랭크를 바로 켤 수 있습니다.",
+        ["settings.retrieval.model_missing_notice"] = "로컬 모델 가중치를 찾을 수 없어 FTS5 어휘 검색 기준을 유지합니다.",
+        ["settings.retrieval.saved_embedding"] = "벡터 검색 모드가 변경되었습니다: {0}",
+        ["settings.retrieval.saved_rerank"] = "리랭크 모드가 변경되었습니다: {0}",
+        ["settings.speech.vad_ready"] = "로컬 Silero VAD 준비됨"
     };
 }

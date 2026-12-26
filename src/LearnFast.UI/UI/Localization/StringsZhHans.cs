@@ -356,6 +356,15 @@ internal static class StringsZhHans
         ["status.running"] = "制作中",
         ["status.pending"] = "排队中",
         ["status.draft"] = "准备中",
-        ["status.failed"] = "需重做"
+        ["status.failed"] = "需重做",
+        ["settings.retrieval.mode_fts"] = "仅词法 (FTS5)",
+        ["settings.retrieval.mode_local_bge"] = "本地向量 (BGE)",
+        ["settings.retrieval.rerank_off"] = "重排：关",
+        ["settings.retrieval.rerank_local"] = "本地重排",
+        ["settings.retrieval.models_detected"] = "已检测到本地 BGE 权重，可即刻开启混合检索与重排。",
+        ["settings.retrieval.model_missing_notice"] = "未找到本地模型权重，保持纯词法 FTS5 基线检索。",
+        ["settings.retrieval.saved_embedding"] = "已切换向量检索模式：{0}",
+        ["settings.retrieval.saved_rerank"] = "已切换重排模式：{0}",
+        ["settings.speech.vad_ready"] = "本地 Silero VAD 静音检测已就绪"
     };
 }

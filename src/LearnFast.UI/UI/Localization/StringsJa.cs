@@ -356,6 +356,15 @@ internal static class StringsJa
         ["status.running"] = "作成中",
         ["status.pending"] = "待機中",
         ["status.draft"] = "準備中",
-        ["status.failed"] = "やり直し"
+        ["status.failed"] = "やり直し",
+        ["settings.retrieval.mode_fts"] = "語彙のみ (FTS5)",
+        ["settings.retrieval.mode_local_bge"] = "ローカルベクトル (BGE)",
+        ["settings.retrieval.rerank_off"] = "リランク：オフ",
+        ["settings.retrieval.rerank_local"] = "ローカルリランク",
+        ["settings.retrieval.models_detected"] = "ローカル BGE モデルを検出済み。ハイブリッド検索・リランクを利用できます。",
+        ["settings.retrieval.model_missing_notice"] = "ローカルモデルが見つかりません。FTS5 語彙検索のまま動作します。",
+        ["settings.retrieval.saved_embedding"] = "ベクトル検索モードを変更しました：{0}",
+        ["settings.retrieval.saved_rerank"] = "リランクモードを変更しました：{0}",
+        ["settings.speech.vad_ready"] = "ローカル Silero VAD 準備完了"
     };
 }

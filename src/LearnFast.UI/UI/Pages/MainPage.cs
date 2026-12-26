@@ -90,6 +90,7 @@ public sealed partial class MainPage : Component
     public DailyPlanPayload? TodayPlan { get; init; }
     public IReadOnlyList<RetrievalHit>? SearchHits { get; init; }
     public Action<string>? OnOpenReadyTopic { get; init; }
+    public Action<string>? OnWindowTitleChanged { get; init; }
 
     public string ActiveTabId => _activeTab.Value;
     public bool CanGoBack => _navHistory.CanGoBack || _activeTab.Value != TabToday;
@@ -176,18 +177,22 @@ public sealed partial class MainPage : Component
 
         if (primaryModifier)
         {
-            var next = key.ToLowerInvariant() switch
+            string? next = null;
+            if (key.Length == 1)
             {
-                "1" => TabToday,
-                "2" => TabCourses,
-                "3" => TabReview,
-                "4" => TabExam,
-                "5" => TabTutor,
-                "k" => TabSearch,
-                "n" => TabNewCourse,
-                "," => TabSettings,
-                _ => null
-            };
+                next = char.ToLowerInvariant(key[0]) switch
+                {
+                    '1' => TabToday,
+                    '2' => TabCourses,
+                    '3' => TabReview,
+                    '4' => TabExam,
+                    '5' => TabTutor,
+                    'k' => TabSearch,
+                    'n' => TabNewCourse,
+                    ',' => TabSettings,
+                    _ => null
+                };
+            }
 
             if (next is not null)
             {
@@ -203,27 +208,32 @@ public sealed partial class MainPage : Component
             return false;
         }
 
-        switch (key.ToLowerInvariant())
+        if (key == " " || string.Equals(key, "space", StringComparison.OrdinalIgnoreCase))
         {
-            case " ":
-            case "space":
-                ReviewState.Flip();
+            ReviewState.Flip();
+            _workflowVersion.Value++;
+            return true;
+        }
+
+        if (key.Length == 1)
+        {
+            var ch = char.ToLowerInvariant(key[0]);
+            if (ch is >= '1' and <= '4')
+            {
+                ReviewState.RateCurrent(ch - '0', DateTimeOffset.UtcNow);
                 _workflowVersion.Value++;
                 return true;
-            case "1":
-            case "2":
-            case "3":
-            case "4":
-                ReviewState.RateCurrent(int.Parse(key, System.Globalization.CultureInfo.InvariantCulture), DateTimeOffset.UtcNow);
-                _workflowVersion.Value++;
-                return true;
-            case "z":
+            }
+
+            if (ch == 'z')
+            {
                 ReviewState.UndoLast(DateTimeOffset.UtcNow);
                 _workflowVersion.Value++;
                 return true;
-            default:
-                return false;
+            }
         }
+
+        return false;
     }
 
     private void EnsureInitializedFromProps()
@@ -257,6 +267,10 @@ public sealed partial class MainPage : Component
         base.OnMount();
         LearnFastStyleSheet.EnsureRegistered();
         EnsureInitializedFromProps();
+        if (_runtime is not null && string.IsNullOrWhiteSpace(InitialLanguage))
+        {
+            SyncHostWindowTitle();
+        }
     }
 
     protected override Node Build()
@@ -1187,7 +1201,37 @@ public sealed partial class MainPage : Component
             ]));
 
         // 3. 本地能力与数据（单层细线列表，彻底消除双重嵌套边框）
+        var embProvider = _runtime?.EmbeddingConfig.ProviderType ?? "disabled";
+        var rerankMode = _runtime?.RerankConfig.Mode ?? "disabled";
+        var hasLocalEmb = _runtime?.DetectedLocalEmbeddingModelDir is not null;
+        var hasLocalRerank = _runtime?.DetectedLocalRerankModelDir is not null;
+        var hasLocalVad = _runtime?.VadService.IsAvailable == true;
+
+        var retrievalDesc = hasLocalEmb || hasLocalRerank
+            ? AppStrings.Get("settings.retrieval.models_detected")
+            : AppStrings.Get("main.retrieval_baseline_note");
+
+        var retrievalControls = new Div
+        {
+            Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;"
+        };
+        retrievalControls.Children.Add(UiPrimitives.SegmentedControl(p, layout,
+        [
+            new UiSegmentItem(AppStrings.Get("settings.retrieval.mode_fts"), !string.Equals(embProvider, "local", StringComparison.OrdinalIgnoreCase), () => SetEmbeddingMode("disabled")),
+            new UiSegmentItem(AppStrings.Get("settings.retrieval.mode_local_bge"), string.Equals(embProvider, "local", StringComparison.OrdinalIgnoreCase), () => SetEmbeddingMode("local"))
+        ]));
+        retrievalControls.Children.Add(UiPrimitives.SegmentedControl(p, layout,
+        [
+            new UiSegmentItem(AppStrings.Get("settings.retrieval.rerank_off"), !string.Equals(rerankMode, "local", StringComparison.OrdinalIgnoreCase), () => SetRerankMode("disabled")),
+            new UiSegmentItem(AppStrings.Get("settings.retrieval.rerank_local"), string.Equals(rerankMode, "local", StringComparison.OrdinalIgnoreCase), () => SetRerankMode("local"))
+        ]));
+
         var speechProbeMsg = _runtime?.Dictation.StatusMessage ?? AppStrings.Get("mic.hold_hint");
+        if (hasLocalVad)
+        {
+            speechProbeMsg = $"{speechProbeMsg} · {AppStrings.Get("settings.speech.vad_ready")}";
+        }
+
         sections.Children.Add(UiPrimitives.SectionListCard(
             p,
             layout,
@@ -1196,7 +1240,7 @@ public sealed partial class MainPage : Component
             headerRight: null,
             rows:
             [
-                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.retrieval"), AppStrings.Get("main.retrieval_baseline_note"), UiPrimitives.Badge(p, "FTS5", UiTone.Success)),
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.retrieval"), retrievalDesc, retrievalControls),
                 UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.ocr"), AppStrings.Get("main.ocr_baseline_note"), UiPrimitives.Badge(p, "AVX2", UiTone.Info)),
                 UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.speech"), speechProbeMsg, UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.probe_mic"), UiButtonVariant.Secondary, ProbeMicrophone, compact: true)),
                 UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.data"), AppStrings.Format("main.data_dir_label", _runtime?.DataDirectory ?? AppStrings.Get("common.default_location")), UiPrimitives.Button(p, layout, AppStrings.Get("settings.restore_sample"), UiButtonVariant.TintSuccess, TriggerCopySample, compact: true))
@@ -1224,15 +1268,96 @@ public sealed partial class MainPage : Component
         }
     }
 
-    private void SetLanguage(string languageTag)
+    /// <summary>切换界面语言并即时同步宿主窗口标题（无需重启应用）。</summary>
+    public void SetLanguage(string languageTag)
     {
         _language.Value = languageTag;
         AppStrings.SetCulture(languageTag);
+        SyncHostWindowTitle();
         _workflowVersion.Value++;
         if (_runtime is not null)
         {
             RunBackgroundSave(() => _runtime.SaveThemeAsync(_runtime.Theme with { Language = languageTag }));
         }
+    }
+
+    private void SyncHostWindowTitle()
+    {
+        var title = AppStrings.Get("app.title");
+        if (HostWindow is not null)
+        {
+            HostWindow.Title = title;
+        }
+        else if (WindowManager?.MainWindow is { } mainWindow)
+        {
+            mainWindow.Title = title;
+        }
+
+        OnWindowTitleChanged?.Invoke(title);
+    }
+
+    private void SetEmbeddingMode(string mode)
+    {
+        if (_runtime is null)
+        {
+            _statusBanner.Value = AppStrings.Get("main.runtime_not_ready");
+            return;
+        }
+
+        if (string.Equals(mode, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            var detected = _runtime.DetectedLocalEmbeddingModelDir;
+            if (detected is null)
+            {
+                _statusBanner.Value = AppStrings.Get("settings.retrieval.model_missing_notice");
+                _workflowVersion.Value++;
+                return;
+            }
+
+            var next = _runtime.EmbeddingConfig with { ProviderType = "local", LocalModelDir = detected };
+            RunBackgroundSave(() => _runtime.SaveEmbeddingConfigAsync(next));
+            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_embedding", AppStrings.Get("settings.retrieval.mode_local_bge"));
+        }
+        else
+        {
+            var next = _runtime.EmbeddingConfig with { ProviderType = "disabled" };
+            RunBackgroundSave(() => _runtime.SaveEmbeddingConfigAsync(next));
+            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_embedding", AppStrings.Get("settings.retrieval.mode_fts"));
+        }
+
+        _workflowVersion.Value++;
+    }
+
+    private void SetRerankMode(string mode)
+    {
+        if (_runtime is null)
+        {
+            _statusBanner.Value = AppStrings.Get("main.runtime_not_ready");
+            return;
+        }
+
+        if (string.Equals(mode, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            var detected = _runtime.DetectedLocalRerankModelDir;
+            if (detected is null)
+            {
+                _statusBanner.Value = AppStrings.Get("settings.retrieval.model_missing_notice");
+                _workflowVersion.Value++;
+                return;
+            }
+
+            var next = _runtime.RerankConfig with { Mode = "local", LocalModelDir = detected };
+            RunBackgroundSave(() => _runtime.SaveRerankConfigAsync(next));
+            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_rerank", AppStrings.Get("settings.retrieval.rerank_local"));
+        }
+        else
+        {
+            var next = _runtime.RerankConfig with { Mode = "disabled" };
+            RunBackgroundSave(() => _runtime.SaveRerankConfigAsync(next));
+            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_rerank", AppStrings.Get("settings.retrieval.rerank_off"));
+        }
+
+        _workflowVersion.Value++;
     }
 
     private void CycleMotionLevel()
