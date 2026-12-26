@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Learning;
@@ -23,6 +25,17 @@ public enum StudyWalkMode
 /// </summary>
 public static class BuiltinWatercolorObjects
 {
+    private const int MaxCachedPlots = 64;
+    private static readonly ConcurrentDictionary<string, string> UnitCircleCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, string> FunctionPlotCache = new(StringComparer.Ordinal);
+
+    /// <summary>清空可重建的水彩 SVG 缓存（供低内存回调调用）。</summary>
+    public static void ClearCaches()
+    {
+        UnitCircleCache.Clear();
+        FunctionPlotCache.Clear();
+    }
+
     public static WatercolorPalette ToCorePalette(string themeMode) =>
         string.Equals(themeMode, "pine_ink", StringComparison.OrdinalIgnoreCase)
             ? WatercolorPalette.PineInk
@@ -30,18 +43,29 @@ public static class BuiltinWatercolorObjects
 
     public static string RenderUnitCircleSvg(string themeMode)
     {
-        var spec = new DiagramSpec("单位圆与参考角",
-        [
-            new AxisPrimitive(ShowGrid: true, Step: 25) { PartId = "axes", Label = "坐标轴", StrokeToken = "muted_ink", StrokeWidth = 0.8 },
-            new CirclePrimitive(0, 0, 30) { PartId = "unit_circle", Label = "单位圆", StrokeToken = "indigo", FillToken = "card", StrokeWidth = 1.6, Opacity = 0.9 },
-            new ArrowPrimitive(0, 0, -26, -15) { PartId = "ray", Label = "终边", StrokeToken = "cinnabar", StrokeWidth = 1.8 },
-            new LinePrimitive(-26, -15, -26, 0) { PartId = "sin_proj", Label = "正弦投影", StrokeToken = "moss", StrokeWidth = 1.4 }
-        ]);
-        return DiagramSerializer.RenderToSvg(spec, ToCorePalette(themeMode));
+        var key = string.Equals(themeMode, "pine_ink", StringComparison.OrdinalIgnoreCase) ? "pine_ink" : "warm_paper";
+        return UnitCircleCache.GetOrAdd(key, static mode =>
+        {
+            var spec = new DiagramSpec("单位圆与参考角",
+            [
+                new AxisPrimitive(ShowGrid: true, Step: 25) { PartId = "axes", Label = "坐标轴", StrokeToken = "muted_ink", StrokeWidth = 0.8 },
+                new CirclePrimitive(0, 0, 30) { PartId = "unit_circle", Label = "单位圆", StrokeToken = "indigo", FillToken = "card", StrokeWidth = 1.6, Opacity = 0.9 },
+                new ArrowPrimitive(0, 0, -26, -15) { PartId = "ray", Label = "终边", StrokeToken = "cinnabar", StrokeWidth = 1.8 },
+                new LinePrimitive(-26, -15, -26, 0) { PartId = "sin_proj", Label = "正弦投影", StrokeToken = "moss", StrokeWidth = 1.4 }
+            ]);
+            return DiagramSerializer.RenderToSvg(spec, ToCorePalette(mode));
+        });
     }
 
     public static string RenderFunctionPlotSvg(string expr, double xMin, double xMax, string themeMode)
     {
+        var mode = string.Equals(themeMode, "pine_ink", StringComparison.OrdinalIgnoreCase) ? "pine_ink" : "warm_paper";
+        var cacheKey = $"{mode}|{expr}|{xMin.ToString("G12", CultureInfo.InvariantCulture)}|{xMax.ToString("G12", CultureInfo.InvariantCulture)}";
+        if (FunctionPlotCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
         var pts = MathExpressionEngine.SampleCurve(expr, "x", xMin, xMax, sampleCount: 41);
         var mapped = new List<(double X, double Y)>();
         var yMax = pts.Count > 0 ? Math.Max(1.0, pts.Max(p => Math.Abs(p.Y))) : 1.0;
@@ -62,7 +86,14 @@ public static class BuiltinWatercolorObjects
             prims.Add(new PolylinePrimitive(mapped) { PartId = "plot_curve", Label = expr, StrokeToken = "indigo", StrokeWidth = 1.6 });
         }
 
-        return DiagramSerializer.RenderToSvg(new DiagramSpec($"函数图 {expr}", prims), ToCorePalette(themeMode));
+        var svg = DiagramSerializer.RenderToSvg(new DiagramSpec($"函数图 {expr}", prims), ToCorePalette(mode));
+        if (FunctionPlotCache.Count >= MaxCachedPlots)
+        {
+            FunctionPlotCache.Clear();
+        }
+
+        FunctionPlotCache[cacheKey] = svg;
+        return svg;
     }
 
     public static (bool Ok, string Content) TryRenderMermaidOrFallback(string mermaidSource)

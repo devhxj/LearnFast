@@ -51,7 +51,11 @@ public sealed class CourseSearchIndex : IDisposable
     public bool HasFts5 => _hasFts5;
     public bool HasSqliteVec => _hasSqliteVec;
 
-    public static CourseSearchIndex Open(string dbPath, int embeddingDim = 0, bool forceManagedInvertedIndex = false)
+    private static readonly Lock NativeProbeLock = new();
+    private static bool _vecPathProbed;
+    private static string? _cachedVecExtensionPath;
+
+    public static CourseSearchIndex Open(string dbPath, int embeddingDim = 0, bool forceManagedInvertedIndex = false, bool readOnly = false)
     {
         var dir = Path.GetDirectoryName(dbPath);
         if (!string.IsNullOrEmpty(dir))
@@ -62,23 +66,37 @@ public sealed class CourseSearchIndex : IDisposable
         var conn = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = dbPath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
+            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
             Pooling = false
         }.ToString());
 
-        conn.Open();
-        using (var pragma = conn.CreateCommand())
+        try
         {
-            pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
-            pragma.ExecuteNonQuery();
+            conn.Open();
+            using (var pragma = conn.CreateCommand())
+            {
+                pragma.CommandText = readOnly
+                    ? "PRAGMA busy_timeout=5000;"
+                    : "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+                pragma.ExecuteNonQuery();
+            }
+
+            var hasFts5 = !forceManagedInvertedIndex && (readOnly ? HasExistingTable(conn, "chunks_fts") : ProbeFts5(conn));
+            var hasVec = embeddingDim > 0 && TryLoadSqliteVec(conn);
+
+            var index = new CourseSearchIndex(conn, hasFts5, hasVec, embeddingDim);
+            if (!readOnly)
+            {
+                index.EnsureSchema();
+            }
+
+            return index;
         }
-
-        var hasFts5 = !forceManagedInvertedIndex && ProbeFts5(conn);
-        var hasVec = embeddingDim > 0 && TryLoadSqliteVec(conn);
-
-        var index = new CourseSearchIndex(conn, hasFts5, hasVec, embeddingDim);
-        index.EnsureSchema();
-        return index;
+        catch
+        {
+            conn.Dispose();
+            throw;
+        }
     }
 
     public string? GetMeta(string key)
@@ -108,7 +126,17 @@ public sealed class CourseSearchIndex : IDisposable
 
             if (_hasSqliteVec)
             {
-                Exec("DELETE FROM chunk_vectors;", tx);
+                // 若向量维度变化（如切换嵌入模型），先重建 vec0 虚拟表避免维度不匹配报错。
+                var prevDim = GetMeta("embedding_dim");
+                if (!string.Equals(prevDim, _embeddingDim.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal))
+                {
+                    Exec("DROP TABLE IF EXISTS chunk_vectors;", tx);
+                    Exec($"CREATE VIRTUAL TABLE chunk_vectors USING vec0(chunk_id TEXT PRIMARY KEY, embedding float[{_embeddingDim}]);", tx);
+                }
+                else
+                {
+                    Exec("DELETE FROM chunk_vectors;", tx);
+                }
             }
 
             using var insertChunk = _connection.CreateCommand();
@@ -132,24 +160,22 @@ public sealed class CourseSearchIndex : IDisposable
             var tCid = insertPosting.Parameters.Add("$cid", SqliteType.Text);
             var tTf = insertPosting.Parameters.Add("$tf", SqliteType.Integer);
 
-            SqliteCommand? insertFts = null;
+            using var insertFts = _hasFts5 ? _connection.CreateCommand() : null;
             SqliteParameter? fId = null;
             SqliteParameter? fBody = null;
-            if (_hasFts5)
+            if (insertFts is not null)
             {
-                insertFts = _connection.CreateCommand();
                 insertFts.Transaction = tx;
                 insertFts.CommandText = "INSERT INTO chunks_fts (chunk_id, tokenized_text) VALUES ($id, $body);";
                 fId = insertFts.Parameters.Add("$id", SqliteType.Text);
                 fBody = insertFts.Parameters.Add("$body", SqliteType.Text);
             }
 
-            SqliteCommand? insertVec = null;
+            using var insertVec = _hasSqliteVec ? _connection.CreateCommand() : null;
             SqliteParameter? vId = null;
             SqliteParameter? vBlob = null;
-            if (_hasSqliteVec)
+            if (insertVec is not null)
             {
-                insertVec = _connection.CreateCommand();
                 insertVec.Transaction = tx;
                 insertVec.CommandText = "INSERT INTO chunk_vectors (chunk_id, embedding) VALUES ($id, $emb);";
                 vId = insertVec.Parameters.Add("$id", SqliteType.Text);
@@ -195,9 +221,6 @@ public sealed class CourseSearchIndex : IDisposable
                     insertVec.ExecuteNonQuery();
                 }
             }
-
-            insertFts?.Dispose();
-            insertVec?.Dispose();
 
             UpsertMeta("chunker_version", chunkerVersion, tx);
             UpsertMeta("sources_fingerprint", sourcesFingerprint, tx);
@@ -437,27 +460,34 @@ public sealed class CourseSearchIndex : IDisposable
         }
     }
 
+    private static bool HasExistingTable(SqliteConnection conn, string tableName)
+    {
+        try
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE name = $name LIMIT 1;";
+            cmd.Parameters.AddWithValue("$name", tableName);
+            return cmd.ExecuteScalar() is not null;
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+    }
+
     private static bool TryLoadSqliteVec(SqliteConnection conn)
     {
         try
         {
             conn.EnableExtensions(true);
-            var candidateNames = new[] { "vec0", "sqlite_vec", "vec0.dll" };
-            var baseDir = AppContext.BaseDirectory;
-            foreach (var file in Directory.EnumerateFiles(baseDir, "*vec0*", SearchOption.AllDirectories))
+            var resolved = ResolveCachedVecExtensionPath();
+            if (resolved is not null)
             {
-                try
-                {
-                    conn.LoadExtension(file);
-                    return true;
-                }
-                catch
-                {
-                    // 继续尝试下一个架构匹配文件。
-                }
+                conn.LoadExtension(resolved);
+                return true;
             }
 
-            foreach (var name in candidateNames)
+            foreach (var name in new[] { "vec0", "sqlite_vec", "vec0.dll" })
             {
                 try
                 {
@@ -475,6 +505,55 @@ public sealed class CourseSearchIndex : IDisposable
         catch
         {
             return false;
+        }
+    }
+
+    /// <summary>仅探测程序集根目录与当前平台 <c>runtimes/&lt;rid&gt;/native</c> 固定路径并缓存，避免每次检索递归扫描目录与 DLL 劫持风险。</summary>
+    private static string? ResolveCachedVecExtensionPath()
+    {
+        if (Volatile.Read(ref _vecPathProbed))
+        {
+            return _cachedVecExtensionPath;
+        }
+
+        lock (NativeProbeLock)
+        {
+            if (_vecPathProbed)
+            {
+                return _cachedVecExtensionPath;
+            }
+
+            var baseDir = AppContext.BaseDirectory;
+            var rid = RuntimeInformation.RuntimeIdentifier;
+            var fileNames = OperatingSystem.IsWindows()
+                ? new[] { "vec0.dll" }
+                : OperatingSystem.IsMacOS()
+                    ? new[] { "vec0.dylib", "libvec0.dylib" }
+                    : new[] { "vec0.so", "libvec0.so" };
+
+            var candidateDirs = new[]
+            {
+                baseDir,
+                Path.Combine(baseDir, "runtimes", rid, "native"),
+                Path.Combine(baseDir, "runtimes", OperatingSystem.IsWindows() ? "win-x64" : "linux-x64", "native")
+            };
+
+            foreach (var dir in candidateDirs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (var file in fileNames)
+                {
+                    var full = Path.Combine(dir, file);
+                    if (File.Exists(full))
+                    {
+                        _cachedVecExtensionPath = full;
+                        Volatile.Write(ref _vecPathProbed, true);
+                        return full;
+                    }
+                }
+            }
+
+            Volatile.Write(ref _vecPathProbed, true);
+            return null;
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Learning;
@@ -157,7 +158,10 @@ public sealed class DailyPlanScheduler : IDailyPlanService
             }
         }
 
-        foreach (var cand in topicCandidates.OrderByDescending(c => c.GainPerMin))
+        foreach (var cand in topicCandidates
+            .OrderByDescending(c => c.GainPerMin)
+            .ThenBy(c => c.CourseId, StringComparer.Ordinal)
+            .ThenBy(c => c.Topic.Id, StringComparer.Ordinal))
         {
             if (planned >= budgetMinutes) break;
             var remaining = budgetMinutes - planned;
@@ -173,12 +177,15 @@ public sealed class DailyPlanScheduler : IDailyPlanService
 
     private static int? ComputeDaysUntilExam(string? examDate, string localDate)
     {
-        if (!DateOnly.TryParse(examDate, out var exam) || !DateOnly.TryParse(localDate, out var today))
+        if (!DateOnly.TryParseExact(examDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var exam)
+            || !DateOnly.TryParseExact(localDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var today))
         {
             return null;
         }
 
-        return exam.DayNumber - today.DayNumber;
+        // 已过期考试不再占领“距考试 ≤2 天”最高优先级，避免永久阻塞常规新课学习。
+        var diff = exam.DayNumber - today.DayNumber;
+        return diff < 0 ? null : diff;
     }
 }
 

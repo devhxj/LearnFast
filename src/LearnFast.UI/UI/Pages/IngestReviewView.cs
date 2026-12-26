@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwAUI.UI;
 using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
@@ -110,6 +111,8 @@ public sealed class IngestReviewView : Component
             Style = $"position: relative; width: 100%; height: 260px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; overflow: hidden;"
         };
 
+        static string FmtPct(double value) => value.ToString("F1", CultureInfo.InvariantCulture);
+
         foreach (var line in page.Lines.Take(16))
         {
             if (line.Box.Length < 4) continue;
@@ -122,7 +125,7 @@ public sealed class IngestReviewView : Component
 
             canvas.Children.Add(new Div
             {
-                Style = $"position: absolute; left: {left:F1}%; top: {top:F1}%; width: {width:F1}%; height: {height:F1}%; border: 1px solid {stroke}; padding: 1px 3px;",
+                Style = $"position: absolute; left: {FmtPct(left)}%; top: {FmtPct(top)}%; width: {FmtPct(width)}%; height: {FmtPct(height)}%; border: 1px solid {stroke}; padding: 1px 3px;",
                 Children = { new Text(line.Text) { Style = $"font-size: 11px; color: {(lowConf ? p.Cinnabar : p.Ink)};" } }
             });
         }
@@ -132,7 +135,7 @@ public sealed class IngestReviewView : Component
             if (f.Box.Length < 4) continue;
             canvas.Children.Add(new Div
             {
-                Style = $"position: absolute; left: {f.Box[0] * 100:F1}%; top: {f.Box[1] * 100:F1}%; width: {Math.Max(8.0, f.Box[2] * 100):F1}%; height: {Math.Max(8.0, f.Box[3] * 100):F1}%; border: 1px dashed {p.Indigo};",
+                Style = $"position: absolute; left: {FmtPct(f.Box[0] * 100)}%; top: {FmtPct(f.Box[1] * 100)}%; width: {FmtPct(Math.Max(8.0, f.Box[2] * 100))}%; height: {FmtPct(Math.Max(8.0, f.Box[3] * 100))}%; border: 1px dashed {p.Indigo};",
                 Children = { new Text(string.IsNullOrWhiteSpace(f.Latex) ? AppStrings.Get("ingest.formula_pending") : f.Latex) { Style = $"font-size: 10px; color: {p.Indigo};" } }
             });
         }
@@ -142,7 +145,7 @@ public sealed class IngestReviewView : Component
             if (fig.Box.Length < 4) continue;
             canvas.Children.Add(new Div
             {
-                Style = $"position: absolute; left: {fig.Box[0] * 100:F1}%; top: {fig.Box[1] * 100:F1}%; width: {Math.Max(8.0, fig.Box[2] * 100):F1}%; height: {Math.Max(8.0, fig.Box[3] * 100):F1}%; border: 1px dashed {p.Ochre};",
+                Style = $"position: absolute; left: {FmtPct(fig.Box[0] * 100)}%; top: {FmtPct(fig.Box[1] * 100)}%; width: {FmtPct(Math.Max(8.0, fig.Box[2] * 100))}%; height: {FmtPct(Math.Max(8.0, fig.Box[3] * 100))}%; border: 1px dashed {p.Ochre};",
                 Children = { new Text(string.IsNullOrWhiteSpace(fig.Caption) ? AppStrings.Get("ingest.figure_pending") : fig.Caption) { Style = $"font-size: 10px; color: {p.Ochre};" } }
             });
         }

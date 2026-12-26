@@ -10,24 +10,40 @@ namespace LearnFast.App.Composition;
 public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
 {
     private readonly ICourseRepository _repository;
+    private readonly Action<Action>? _uiDispatcher;
     private readonly List<Action> _lowMemoryHandlers = [];
+    private readonly Lock _sync = new();
+    private int _lowMemoryCleanupCount;
 
-    public AppLifecycleCoordinator(ICourseRepository repository)
+    public AppLifecycleCoordinator(ICourseRepository repository, Action<Action>? uiDispatcher = null)
     {
         ArgumentNullException.ThrowIfNull(repository);
         _repository = repository;
+        _uiDispatcher = uiDispatcher;
     }
 
     public ExamSessionState? ActiveExam { get; set; }
     public CookPanelState? ActiveCookPanel { get; set; }
     public DateTimeOffset? LastBackgroundedUtc { get; private set; }
     public DateTimeOffset? LastResumedUtc { get; private set; }
-    public int LowMemoryCleanupCount { get; private set; }
+    public int LowMemoryCleanupCount => Volatile.Read(ref _lowMemoryCleanupCount);
 
     public void RegisterLowMemoryCacheCleaner(Action cleaner)
     {
         ArgumentNullException.ThrowIfNull(cleaner);
-        _lowMemoryHandlers.Add(cleaner);
+        lock (_sync)
+        {
+            _lowMemoryHandlers.Add(cleaner);
+        }
+    }
+
+    public void UnregisterLowMemoryCacheCleaner(Action cleaner)
+    {
+        ArgumentNullException.ThrowIfNull(cleaner);
+        lock (_sync)
+        {
+            _lowMemoryHandlers.Remove(cleaner);
+        }
     }
 
     public async Task OnBackgroundingAsync(DateTimeOffset utcNow, CancellationToken cancellationToken = default)
@@ -41,8 +57,20 @@ public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
 
         if (ActiveCookPanel is { IsRunning: true } cook)
         {
-            cook.IsPaused = true;
-            cook.PauseReason = AppStrings.Get("lifecycle.paused_background");
+            void PauseCook()
+            {
+                cook.IsPaused = true;
+                cook.PauseReason = AppStrings.Get("lifecycle.paused_background");
+            }
+
+            if (_uiDispatcher is not null)
+            {
+                _uiDispatcher(PauseCook);
+            }
+            else
+            {
+                PauseCook();
+            }
         }
     }
 
@@ -53,8 +81,14 @@ public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
 
     public int OnLowMemory()
     {
+        Action[] snapshot;
+        lock (_sync)
+        {
+            snapshot = [.. _lowMemoryHandlers];
+        }
+
         var invoked = 0;
-        foreach (var cleaner in _lowMemoryHandlers)
+        foreach (var cleaner in snapshot)
         {
             try
             {
@@ -67,7 +101,7 @@ public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
             }
         }
 
-        LowMemoryCleanupCount += invoked;
+        Interlocked.Add(ref _lowMemoryCleanupCount, invoked);
         return invoked;
     }
 }

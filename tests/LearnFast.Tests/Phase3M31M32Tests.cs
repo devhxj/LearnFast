@@ -98,7 +98,8 @@ public sealed class Phase3M31M32Tests
         samples.Add(new ReviewLogEntryPayload { EntryId = "undo", CardId = "k", Rating = 1, ReviewedAtUtc = BaseNow, Before = dummyBefore, After = dummyAfter, IsUndo = true });
         var fit = FsrsParameterFitter.Fit(samples, minRequiredSamples: 30);
         Assert.True(fit.Succeeded);
-        Assert.Equal(40, fit.SampleCount);
+        // 40 条原复习记录中最后 1 条被 IsUndo 抵消，有效拟合样本数为 39。
+        Assert.Equal(39, fit.SampleCount);
         Assert.True(fit.LossAfter <= fit.LossBefore + 1e-9);
         Assert.InRange(fit.FittedWeights[20], 0.05, 0.50);
     }

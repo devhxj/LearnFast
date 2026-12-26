@@ -55,49 +55,50 @@ public sealed class EncryptedConfigStore
         tag.CopyTo(output, 5 + NonceSize);
         ciphertext.CopyTo(output, HeaderSize);
 
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            using (var stream = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true))
-            {
-                await stream.WriteAsync(output, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                stream.Flush(flushToDisk: true);
-            }
-            if (File.Exists(filePath))
-            {
-                File.Replace(tmpPath, filePath, filePath + ".bak", ignoreMetadataErrors: true);
-            }
-            else
-            {
-                File.Move(tmpPath, filePath);
-            }
-        }
-        catch
-        {
-            if (File.Exists(tmpPath))
-            {
-                File.Delete(tmpPath);
-            }
-
-            throw;
-        }
+        await AtomicJsonStore.WriteBytesAtomicAsync(filePath, output, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<byte[]?> LoadDecryptedAsync(string filePath, CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(filePath))
+        var pathGate = AtomicJsonStore.GetPathGate(filePath);
+        await pathGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            return null;
-        }
+            if (!File.Exists(filePath))
+            {
+                var bakOnly = filePath + ".bak";
+                if (File.Exists(bakOnly))
+                {
+                    return await LoadDecryptedSingleAsync(bakOnly, cancellationToken).ConfigureAwait(false);
+                }
 
-        var data = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+
+            try
+            {
+                return await LoadDecryptedSingleAsync(filePath, cancellationToken).ConfigureAwait(false);
+            }
+            catch (CryptographicException)
+            {
+                var bakPath = filePath + ".bak";
+                if (File.Exists(bakPath))
+                {
+                    return await LoadDecryptedSingleAsync(bakPath, cancellationToken).ConfigureAwait(false);
+                }
+
+                throw;
+            }
+        }
+        finally
+        {
+            pathGate.Release();
+        }
+    }
+
+    private async Task<byte[]> LoadDecryptedSingleAsync(string path, CancellationToken cancellationToken)
+    {
+        var data = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
         if (data.Length < HeaderSize || !data.AsSpan(0, 4).SequenceEqual(Magic))
         {
             throw new CryptographicException("加密配置文件魔数头或长度无效。");
@@ -106,7 +107,7 @@ public sealed class EncryptedConfigStore
         var version = data[4];
         if (version > FormatVersion)
         {
-            throw new SchemaVersionMismatchException(filePath, version, FormatVersion);
+            throw new SchemaVersionMismatchException(path, version, FormatVersion);
         }
 
         var key = _keyProvider.GetOrCreateMasterKey();
@@ -159,7 +160,7 @@ public sealed class InMemoryMasterKeyProvider : IMasterKeyProvider
 /// Windows 当前用户 DPAPI 主密钥提供器（纯 P/Invoke <c>LibraryImport</c>，零新增 NuGet 包、NativeAOT 安全）。
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed partial class WindowsDpapiMasterKeyProvider : IMasterKeyProvider
+public sealed partial class WindowsDpapiMasterKeyProvider : IMasterKeyProvider, IDisposable
 {
     private readonly string _protectedKeyFilePath;
     private readonly Lock _sync = new();
@@ -169,6 +170,18 @@ public sealed partial class WindowsDpapiMasterKeyProvider : IMasterKeyProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(protectedKeyFilePath);
         _protectedKeyFilePath = protectedKeyFilePath;
+    }
+
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (_cachedKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(_cachedKey);
+                _cachedKey = null;
+            }
+        }
     }
 
     public byte[] GetOrCreateMasterKey()

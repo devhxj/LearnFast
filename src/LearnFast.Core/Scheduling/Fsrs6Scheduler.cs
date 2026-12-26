@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using LearnFast.Contracts.Learning;
 using LearnFast.Core.Abstractions;
 
@@ -14,11 +15,12 @@ namespace LearnFast.Core.Scheduling;
 public sealed class Fsrs6Scheduler : IFsrsScheduler
 {
     public const double DefaultDesiredRetention = 0.9;
+    public const int MaxIntervalDays = 36_500;
     private static readonly int[] LearningStepsMinutes = [1, 10];
     private static readonly int[] RelearningStepsMinutes = [10];
 
-    // FSRS-6 默认 21 参数向量 w[0..20]
-    public static readonly double[] DefaultWeights =
+    // FSRS-6 默认 21 参数向量 w[0..20]（不可变数组，防外部误改全局静态权重）
+    public static readonly ImmutableArray<double> DefaultWeights =
     [
         0.212, 1.2931, 2.3065, 8.2956,
         6.4133, 0.8334, 3.0194, 0.001,
@@ -35,15 +37,36 @@ public sealed class Fsrs6Scheduler : IFsrsScheduler
 
     public Fsrs6Scheduler(double[]? weights = null, double desiredRetention = DefaultDesiredRetention)
     {
-        if (desiredRetention is <= 0.7 or >= 0.99)
+        if (!double.IsFinite(desiredRetention) || desiredRetention is <= 0.7 or >= 0.99)
         {
-            throw new ArgumentOutOfRangeException(nameof(desiredRetention), "目标保留率须在 (0.7, 0.99) 内。");
+            throw new ArgumentOutOfRangeException(nameof(desiredRetention), "目标保留率须为有限数且在 (0.7, 0.99) 内。");
         }
 
-        _w = weights ?? DefaultWeights;
-        if (_w.Length != 21)
+        if (weights is null)
         {
-            throw new ArgumentException("FSRS-6 需要精确 21 个权重参数。", nameof(weights));
+            _w = [.. DefaultWeights];
+        }
+        else
+        {
+            if (weights.Length != 21)
+            {
+                throw new ArgumentException("FSRS-6 需要精确 21 个权重参数。", nameof(weights));
+            }
+
+            foreach (var v in weights)
+            {
+                if (!double.IsFinite(v))
+                {
+                    throw new ArgumentException("FSRS-6 权重参数必须全部为有限数值。", nameof(weights));
+                }
+            }
+
+            if (weights[20] <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(weights), "FSRS-6 衰减指数 w[20] 必须大于 0。");
+            }
+
+            _w = (double[])weights.Clone();
         }
 
         _desiredRetention = desiredRetention;
@@ -92,8 +115,14 @@ public sealed class Fsrs6Scheduler : IFsrsScheduler
         else if (card.State is "learning" or "relearning")
         {
             var steps = card.State == "learning" ? LearningStepsMinutes : RelearningStepsMinutes;
-            var s = SameDayStability(Math.Max(0.01, card.Stability), rating);
+            var elapsedDays = card.LastReviewUtc is { } last ? Math.Max(0.0, (utcNow - last).TotalDays) : 0.0;
             var d = NextDifficulty(card.Difficulty, rating);
+            var safeS = Math.Max(0.01, card.Stability);
+            var s = elapsedDays < 1.0
+                ? SameDayStability(safeS, rating)
+                : rating == 1
+                    ? NextForgetStability(d, safeS, Retrievability(card, utcNow))
+                    : NextRecallStability(d, safeS, Retrievability(card, utcNow), rating);
 
             if (rating == 1)
             {
@@ -227,7 +256,12 @@ public sealed class Fsrs6Scheduler : IFsrsScheduler
     public int NextIntervalDays(double stability)
     {
         var raw = stability / _factor * (Math.Pow(_desiredRetention, 1.0 / _decay) - 1.0);
-        return Math.Max(1, (int)Math.Round(raw));
+        if (!double.IsFinite(raw) || raw <= 1.0)
+        {
+            return 1;
+        }
+
+        return (int)Math.Clamp(Math.Round(raw), 1.0, MaxIntervalDays);
     }
 
     private FsrsCardStatePayload Graduate(FsrsCardStatePayload card, double s, double d, DateTimeOffset utcNow)

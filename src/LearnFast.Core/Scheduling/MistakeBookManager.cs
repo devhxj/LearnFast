@@ -1,13 +1,14 @@
+using System.Collections.Immutable;
 using LearnFast.Contracts.Learning;
 
 namespace LearnFast.Core.Scheduling;
 
 /// <summary>
-/// 错题本纯逻辑管理器（二期 M2.3）：固定阶段 1、3、7、16、35 天重现，连续答对至末尾阶段后自动移出。
+/// 错题本纯逻辑管理器（二期 M2.3）：统一委托 <see cref="MistakeBookScheduler"/> 单一规则，维护 1、3、7、16、35 天重现状态。
 /// </summary>
 public static class MistakeBookManager
 {
-    public static readonly int[] IntervalDays = [1, 3, 7, 16, 35];
+    public static ImmutableArray<int> IntervalDays => MistakeBookScheduler.IntervalsDays;
 
     /// <summary>记录一次做错（练习、「先猜一猜」或模拟考）：新题入第 0 阶段，已有题重置回第 0 阶段并累计错次。</summary>
     public static ProgressPayload RecordWrongAttempt(
@@ -18,15 +19,12 @@ public static class MistakeBookManager
     {
         ArgumentNullException.ThrowIfNull(progress);
         var book = new Dictionary<string, MistakeEntryPayload>(progress.MistakeBook, StringComparer.Ordinal);
-        var wrongCount = book.TryGetValue(exerciseId, out var existing) ? existing.WrongCount + 1 : 1;
-        book[exerciseId] = new MistakeEntryPayload
+        book.TryGetValue(exerciseId, out var existing);
+        var next = MistakeBookScheduler.ApplyAttempt(existing, exerciseId, topicId, isCorrect: false, utcNow);
+        if (next is not null)
         {
-            ExerciseId = exerciseId,
-            TopicId = topicId,
-            StageIndex = 0,
-            WrongCount = wrongCount,
-            NextDueUtc = utcNow.AddDays(IntervalDays[0])
-        };
+            book[exerciseId] = next;
+        }
 
         return progress with { MistakeBook = book };
     }
@@ -44,18 +42,14 @@ public static class MistakeBookManager
         }
 
         var book = new Dictionary<string, MistakeEntryPayload>(progress.MistakeBook, StringComparer.Ordinal);
-        var nextStage = existing.StageIndex + 1;
-        if (nextStage >= IntervalDays.Length)
+        var next = MistakeBookScheduler.ApplyAttempt(existing, existing.ExerciseId, existing.TopicId, isCorrect: true, utcNow);
+        if (next is null)
         {
             book.Remove(exerciseId);
         }
         else
         {
-            book[exerciseId] = existing with
-            {
-                StageIndex = nextStage,
-                NextDueUtc = utcNow.AddDays(IntervalDays[nextStage])
-            };
+            book[exerciseId] = next;
         }
 
         return progress with { MistakeBook = book };
@@ -74,5 +68,5 @@ public static class MistakeBookManager
             .ToList();
 
     public static int GetStageIntervalDays(int stageIndex) =>
-        IntervalDays[Math.Clamp(stageIndex, 0, IntervalDays.Length - 1)];
+        MistakeBookScheduler.IntervalsDays[Math.Clamp(stageIndex, 0, MistakeBookScheduler.IntervalsDays.Length - 1)];
 }

@@ -1,5 +1,6 @@
 using LearnFast.Contracts.Editing;
 using LearnFast.Core.Abstractions;
+using LearnFast.Infrastructure.Persistence;
 using LibGit2Sharp;
 
 namespace LearnFast.Infrastructure.Git;
@@ -14,6 +15,7 @@ namespace LearnFast.Infrastructure.Git;
 public sealed class GitCourseHistoryService : ICourseGitService, ICourseHistoryReader
 {
     private const string DefaultGitIgnore = """
+        .snapshots/
         runs/
         edits/
         index.sqlite
@@ -36,31 +38,41 @@ public sealed class GitCourseHistoryService : ICourseGitService, ICourseHistoryR
         ArgumentException.ThrowIfNullOrWhiteSpace(courseDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
-        Directory.CreateDirectory(courseDirectory);
-        var gitIgnorePath = Path.Combine(courseDirectory, ".gitignore");
-        if (!File.Exists(gitIgnorePath))
+        // 串行化同课程目录并发 Git 提交，防止 LibGit2Sharp index.lock 冲突。
+        var courseGate = AtomicJsonStore.GetPathGate(Path.Combine(courseDirectory, ".git"));
+        courseGate.Wait();
+        try
         {
-            File.WriteAllText(gitIgnorePath, DefaultGitIgnore);
-        }
+            Directory.CreateDirectory(courseDirectory);
+            var gitIgnorePath = Path.Combine(courseDirectory, ".gitignore");
+            if (!File.Exists(gitIgnorePath))
+            {
+                File.WriteAllText(gitIgnorePath, DefaultGitIgnore);
+            }
 
-        if (!Repository.IsValid(courseDirectory))
+            if (!Repository.IsValid(courseDirectory))
+            {
+                Repository.Init(courseDirectory);
+            }
+
+            using var repo = new Repository(courseDirectory);
+            Commands.Stage(repo, "*");
+
+            var status = repo.RetrieveStatus(new StatusOptions { IncludeIgnored = false });
+            if (!status.IsDirty)
+            {
+                return repo.Head?.Tip?.Sha;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var sig = new Signature(authorName, "local@learnfast.app", now);
+            var commit = repo.Commit(message, sig, sig);
+            return commit.Sha;
+        }
+        finally
         {
-            Repository.Init(courseDirectory);
+            courseGate.Release();
         }
-
-        using var repo = new Repository(courseDirectory);
-        Commands.Stage(repo, "*");
-
-        var status = repo.RetrieveStatus(new StatusOptions { IncludeIgnored = false });
-        if (!status.IsDirty)
-        {
-            return repo.Head?.Tip?.Sha;
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        var sig = new Signature(authorName, "local@learnfast.app", now);
-        var commit = repo.Commit(message, sig, sig);
-        return commit.Sha;
     }
 
     public IReadOnlyList<CourseCommitSummaryPayload> ListCommits(string courseDirectory, int maxCount = 30)

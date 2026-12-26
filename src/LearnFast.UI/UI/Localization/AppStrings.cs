@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using AwAUI.Localization;
 using LearnFast.Contracts;
@@ -12,6 +13,17 @@ public sealed record UiLanguageOption(string Code, string NativeLabel);
 /// </summary>
 public static class AppStrings
 {
+    // 进程级静态缓存四语言只读字典与冻结查表字典，消除 GetForCulture / GetCatalogSnapshot / 跨线程渲染的重复分配。
+    private static readonly Dictionary<string, string> RawZhHans = StringsZhHans.Create();
+    private static readonly Dictionary<string, string> RawJa = StringsJa.Create();
+    private static readonly Dictionary<string, string> RawKo = StringsKo.Create();
+    private static readonly Dictionary<string, string> RawEn = StringsEn.Create();
+
+    private static readonly FrozenDictionary<string, string> FrozenZhHans = RawZhHans.ToFrozenDictionary(StringComparer.Ordinal);
+    private static readonly FrozenDictionary<string, string> FrozenJa = RawJa.ToFrozenDictionary(StringComparer.Ordinal);
+    private static readonly FrozenDictionary<string, string> FrozenKo = RawKo.ToFrozenDictionary(StringComparer.Ordinal);
+    private static readonly FrozenDictionary<string, string> FrozenEn = RawEn.ToFrozenDictionary(StringComparer.Ordinal);
+
     // AwAUI LocalizationManager 内部持有线程亲和的 State<T>（design/38），按线程创建实例避免跨窗口或并行无头测试越线程读取。
     private static readonly ThreadLocal<LocalizationManager> ThreadManager = new(CreateManager);
     // AsyncLocal 作用域覆盖仅作用于当前渲染/异步上下文，避免并发无头测试或局部预览互相污染进程全局语言。
@@ -109,30 +121,39 @@ public static class AppStrings
         return manager.T(key);
     }
 
+    public static string Format(string key, object? arg0) =>
+        string.Format(CultureInfo.InvariantCulture, Get(key), arg0);
+
+    public static string Format(string key, object? arg0, object? arg1) =>
+        string.Format(CultureInfo.InvariantCulture, Get(key), arg0, arg1);
+
     public static string Format(string key, params object[] args) =>
         string.Format(CultureInfo.InvariantCulture, Get(key), args);
 
-    /// <summary>按指定语言读取文案（供多语言无头渲染与并发测试使用，不修改全局语言状态）。</summary>
+    /// <summary>按指定语言读取文案（供多语言无头渲染与并发测试使用，零字典分配且不修改全局语言状态）。</summary>
     public static string GetForCulture(string key, string cultureTag)
     {
         var resolved = ResolveSupportedCulture(cultureTag);
-        var dict = CreateCatalogDictionary(resolved);
-        return dict.TryGetValue(key, out var value)
-            ? value
-            : StringsZhHans.Create().GetValueOrDefault(key, key);
+        var dict = GetFrozenCatalog(resolved);
+        if (dict.TryGetValue(key, out var value))
+        {
+            return value;
+        }
+
+        return FrozenZhHans.TryGetValue(key, out var fallback) ? fallback : key;
     }
 
-    /// <summary>返回指定语言字典快照（供自动化键完备性校验）。</summary>
+    /// <summary>返回指定语言不可变冻结字典快照（供自动化键完备性校验，零拷贝）。</summary>
     public static IReadOnlyDictionary<string, string> GetCatalogSnapshot(string cultureTag) =>
-        CreateCatalogDictionary(ResolveSupportedCulture(cultureTag));
+        GetFrozenCatalog(ResolveSupportedCulture(cultureTag));
 
     private static LocalizationManager CreateManager()
     {
         var source = new DictionaryLocalizationSource()
-            .Add(LearnFastDomainConstants.UiLocales.ZhHans, StringsZhHans.Create())
-            .Add(LearnFastDomainConstants.UiLocales.Ja, StringsJa.Create())
-            .Add(LearnFastDomainConstants.UiLocales.Ko, StringsKo.Create())
-            .Add(LearnFastDomainConstants.UiLocales.En, StringsEn.Create());
+            .Add(LearnFastDomainConstants.UiLocales.ZhHans, RawZhHans)
+            .Add(LearnFastDomainConstants.UiLocales.Ja, RawJa)
+            .Add(LearnFastDomainConstants.UiLocales.Ko, RawKo)
+            .Add(LearnFastDomainConstants.UiLocales.En, RawEn);
 
         var initial = Volatile.Read(ref _activeCultureTag);
         var manager = new LocalizationManager(CultureInfo.GetCultureInfo(initial))
@@ -143,11 +164,11 @@ public static class AppStrings
         return manager;
     }
 
-    private static Dictionary<string, string> CreateCatalogDictionary(string resolvedTag) => resolvedTag switch
+    private static FrozenDictionary<string, string> GetFrozenCatalog(string resolvedTag) => resolvedTag switch
     {
-        LearnFastDomainConstants.UiLocales.ZhHans => StringsZhHans.Create(),
-        LearnFastDomainConstants.UiLocales.Ja => StringsJa.Create(),
-        LearnFastDomainConstants.UiLocales.Ko => StringsKo.Create(),
-        _ => StringsEn.Create()
+        LearnFastDomainConstants.UiLocales.ZhHans => FrozenZhHans,
+        LearnFastDomainConstants.UiLocales.Ja => FrozenJa,
+        LearnFastDomainConstants.UiLocales.Ko => FrozenKo,
+        _ => FrozenEn
     };
 }

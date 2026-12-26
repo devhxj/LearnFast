@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 
@@ -23,11 +24,12 @@ public static class MathExpressionEngine
 {
     public const int MaxInputLength = 512;
     public const int MaxNestingDepth = 32;
+    public const int MaxAstNodes = 256;
     private const double RelativeTolerance = 1e-6;
     private const double ZeroAbsoluteTolerance = 1e-9;
     private const int RequiredValidSamples = 12;
 
-    private static readonly Dictionary<string, string> LatexGreek = new(StringComparer.Ordinal)
+    private static readonly FrozenDictionary<string, string> LatexGreek = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["\\alpha"] = "alpha", ["\\beta"] = "beta", ["\\gamma"] = "gamma", ["\\delta"] = "delta",
         ["\\epsilon"] = "epsilon", ["\\theta"] = "theta", ["\\lambda"] = "lambda", ["\\mu"] = "mu",
@@ -35,16 +37,17 @@ public static class MathExpressionEngine
         ["α"] = "alpha", ["β"] = "beta", ["γ"] = "gamma", ["δ"] = "delta",
         ["ε"] = "epsilon", ["θ"] = "theta", ["λ"] = "lambda", ["μ"] = "mu",
         ["π"] = "pi", ["ρ"] = "rho", ["σ"] = "sigma", ["φ"] = "phi", ["ω"] = "omega"
-    };
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    private static readonly HashSet<string> KnownFunctions = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> KnownFunctions = new HashSet<string>(StringComparer.Ordinal)
     {
         "sin", "cos", "tan", "asin", "acos", "atan",
         "sinh", "cosh", "tanh", "sqrt", "abs", "ln", "log", "exp", "floor", "ceil",
         "gcd", "comb"
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
-    private static readonly HashSet<string> IntegerFunctions = new(StringComparer.Ordinal) { "gcd", "comb" };
+    private static readonly FrozenSet<string> IntegerFunctions = new HashSet<string>(StringComparer.Ordinal) { "gcd", "comb" }
+        .ToFrozenSet(StringComparer.Ordinal);
 
     public static bool TryParse(string? raw, out ExprNode? node, out string? error)
     {
@@ -161,17 +164,20 @@ public static class MathExpressionEngine
 
         var rng = new Random(20261225);
         var validPoints = 0;
+        var invalidPoints = 0;
+        var seenIntegerTuples = forceInteger ? new HashSet<string>(StringComparer.Ordinal) : null;
         var env = new Dictionary<string, double>(StringComparer.Ordinal);
 
-        // 先放一组包含负数、零附近、正数的固定代表点，稳定暴露 |x| vs x 等经典反例。
+        // 先放一组包含负数、零附近、正数的固定代表点，稳定暴露 |x| vs x 等经典反例；多变量按索引错位避免始终落在 x=y 对角线。
         double[] anchors = forceInteger ? [0, 1, 2, 3, 4, 5, 6] : [-5.3, -2.7, -1.3, -0.45, 0.35, 1.25, 2.4, 3.8, 5.1];
         var attempts = Math.Max(sampleCount, anchors.Length * 2);
 
         for (var i = 0; i < attempts; i++)
         {
             env.Clear();
-            foreach (var v in varList)
+            for (var vIdx = 0; vIdx < varList.Count; vIdx++)
             {
+                var v = varList[vIdx];
                 double min = -6.0, max = 6.0;
                 var intOnly = forceInteger;
                 if (domains is not null && domains.TryGetValue(v, out var dom))
@@ -184,23 +190,38 @@ public static class MathExpressionEngine
                 double val;
                 if (intOnly)
                 {
-                    var lo = (int)Math.Ceiling(Math.Max(min, 0));
-                    var hi = (int)Math.Floor(Math.Min(max, 12));
+                    // 仅在表达式包含阶乘/组合数等非负整数函数时默认从 0 起步并封顶 12；显式声明的负整数或高区间保持原域。
+                    var hasDeclaredDom = domains is not null && domains.ContainsKey(v);
+                    var lo = (int)Math.Ceiling(hasDeclaredDom ? min : Math.Max(min, 0));
+                    var hi = (int)Math.Floor(hasDeclaredDom ? Math.Min(max, forceInteger ? Math.Max(min + 12, 12) : max) : Math.Min(max, 12));
                     if (hi < lo)
                     {
                         hi = lo;
                     }
 
-                    val = i < anchors.Length ? Math.Clamp(anchors[i], lo, hi) : rng.Next(lo, hi + 1);
+                    var anchorVal = anchors[(i + vIdx * 3) % anchors.Length];
+                    val = i < anchors.Length && anchorVal >= lo && anchorVal <= hi
+                        ? anchorVal
+                        : rng.Next(lo, hi == int.MaxValue ? int.MaxValue : hi + 1);
                 }
                 else
                 {
-                    val = i < anchors.Length && anchors[i] >= min && anchors[i] <= max
-                        ? anchors[i]
+                    var anchorVal = anchors[(i + vIdx * 3) % anchors.Length];
+                    val = i < anchors.Length && anchorVal >= min && anchorVal <= max
+                        ? anchorVal
                         : min + rng.NextDouble() * (max - min);
                 }
 
                 env[v] = val;
+            }
+
+            if (seenIntegerTuples is not null)
+            {
+                var tupleKey = string.Join(',', varList.Select(v => env[v].ToString("G15", CultureInfo.InvariantCulture)));
+                if (!seenIntegerTuples.Add(tupleKey))
+                {
+                    continue;
+                }
             }
 
             var okE = TryEvaluate(expected, env, out var ev);
@@ -208,7 +229,14 @@ public static class MathExpressionEngine
 
             if (okE != okA)
             {
-                return ExpressionCompareStatus.NotEquivalent;
+                // 若一侧在极点/溢出边界产生非有限值，容忍极少数边界点而非单点误杀；超过阈值则判定不等价。
+                invalidPoints++;
+                if (invalidPoints > 2)
+                {
+                    return ExpressionCompareStatus.NotEquivalent;
+                }
+
+                continue;
             }
 
             if (!okE)
@@ -228,7 +256,7 @@ public static class MathExpressionEngine
             }
         }
 
-        var needed = forceInteger ? 4 : Math.Min(RequiredValidSamples, sampleCount);
+        var needed = forceInteger ? Math.Min(4, Math.Max(1, seenIntegerTuples?.Count ?? 4)) : Math.Min(RequiredValidSamples, sampleCount);
         return validPoints >= needed
             ? ExpressionCompareStatus.Equivalent
             : ExpressionCompareStatus.InsufficientDomainPoints;
@@ -265,7 +293,11 @@ public static class MathExpressionEngine
         return pts;
     }
 
-    public static bool NumbersClose(double expected, double actual, double relativeTolerance = RelativeTolerance)
+    public static bool NumbersClose(
+        double expected,
+        double actual,
+        double relativeTolerance = RelativeTolerance,
+        double? absoluteTolerance = null)
     {
         if (!double.IsFinite(expected) || !double.IsFinite(actual))
         {
@@ -273,12 +305,13 @@ public static class MathExpressionEngine
         }
 
         var diff = Math.Abs(expected - actual);
+        var absTol = absoluteTolerance ?? ZeroAbsoluteTolerance;
         if (Math.Abs(expected) <= ZeroAbsoluteTolerance)
         {
-            return diff <= Math.Max(ZeroAbsoluteTolerance, relativeTolerance * 1e-3);
+            return diff <= Math.Max(absTol, relativeTolerance * 1e-3);
         }
 
-        return diff <= Math.Max(ZeroAbsoluteTolerance, Math.Abs(expected) * relativeTolerance);
+        return diff <= Math.Max(absTol, Math.Abs(expected) * relativeTolerance);
     }
 
     private static string NormalizeLatex(string raw)
@@ -293,28 +326,57 @@ public static class MathExpressionEngine
             s = s[1..^1];
         }
 
-        s = s.Replace("−", "-", StringComparison.Ordinal)
-             .Replace("×", "*", StringComparison.Ordinal)
-             .Replace("·", "*", StringComparison.Ordinal)
-             .Replace("÷", "/", StringComparison.Ordinal)
-             .Replace("\\cdot", "*", StringComparison.Ordinal)
-             .Replace("\\times", "*", StringComparison.Ordinal)
-             .Replace("\\left", "", StringComparison.Ordinal)
-             .Replace("\\right", "", StringComparison.Ordinal)
-             .Replace("（", "(", StringComparison.Ordinal)
-             .Replace("）", ")", StringComparison.Ordinal);
+        var hasBackslash = s.Contains('\\');
+        var hasNonAscii = false;
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] > 0x7F)
+            {
+                hasNonAscii = true;
+                break;
+            }
+        }
 
-        s = ExpandFrac(s);
-        s = ExpandSqrt(s);
+        if (!hasBackslash && !hasNonAscii)
+        {
+            return s.AsSpan().IndexOfAny('{', '}') >= 0 ? s.Replace('{', '(').Replace('}', ')') : s;
+        }
+
+        if (hasNonAscii)
+        {
+            s = s.Replace("−", "-", StringComparison.Ordinal)
+                 .Replace("×", "*", StringComparison.Ordinal)
+                 .Replace("·", "*", StringComparison.Ordinal)
+                 .Replace("÷", "/", StringComparison.Ordinal)
+                 .Replace("（", "(", StringComparison.Ordinal)
+                 .Replace("）", ")", StringComparison.Ordinal);
+        }
+
+        if (hasBackslash)
+        {
+            s = s.Replace("\\cdot", "*", StringComparison.Ordinal)
+                 .Replace("\\times", "*", StringComparison.Ordinal)
+                 .Replace("\\left", "", StringComparison.Ordinal)
+                 .Replace("\\right", "", StringComparison.Ordinal);
+
+            s = ExpandFrac(s);
+            s = ExpandSqrt(s);
+
+            foreach (var fn in KnownFunctions)
+            {
+                if (s.Contains(fn, StringComparison.Ordinal))
+                {
+                    s = s.Replace($"\\{fn}", fn, StringComparison.Ordinal);
+                }
+            }
+        }
 
         foreach (var (latex, name) in LatexGreek)
         {
-            s = s.Replace(latex, $" {name} ", StringComparison.Ordinal);
-        }
-
-        foreach (var fn in KnownFunctions)
-        {
-            s = s.Replace($"\\{fn}", fn, StringComparison.Ordinal);
+            if (s.Contains(latex, StringComparison.Ordinal))
+            {
+                s = s.Replace(latex, $" {name} ", StringComparison.Ordinal);
+            }
         }
 
         return s.Replace('{', '(').Replace('}', ')');
@@ -442,6 +504,22 @@ public static class MathExpressionEngine
             {
                 var start = i;
                 while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '.')) i++;
+                // 支持科学计数法（如 1e-3、2.5E+4）：仅当 e/E 后紧跟可选符号与数字时归入数字词元，避免误吞 2e（自然常数）。
+                if (i < s.Length && (s[i] is 'e' or 'E'))
+                {
+                    var expPos = i + 1;
+                    if (expPos < s.Length && (s[expPos] is '+' or '-'))
+                    {
+                        expPos++;
+                    }
+
+                    if (expPos < s.Length && char.IsDigit(s[expPos]))
+                    {
+                        i = expPos;
+                        while (i < s.Length && char.IsDigit(s[i])) i++;
+                    }
+                }
+
                 raw.Add(new Token(TokenKind.Number, s[start..i]));
                 continue;
             }
@@ -528,10 +606,18 @@ public static class MathExpressionEngine
     private sealed class Parser(List<Token> tokens)
     {
         private int _pos;
+        private int _nodeCount;
 
         public bool IsAtEnd => _pos >= tokens.Count;
         public Token Peek() => tokens[_pos];
         private Token Consume() => tokens[_pos++];
+        private void CountNode()
+        {
+            if (++_nodeCount > MaxAstNodes)
+            {
+                throw new FormatException($"表达式语法树节点数超过上限 {MaxAstNodes}。");
+            }
+        }
 
         public ExprNode ParseExpression(int depth)
         {
@@ -541,6 +627,7 @@ public static class MathExpressionEngine
             {
                 var op = Consume().Text;
                 var right = ParseTerm(depth + 1);
+                CountNode();
                 node = new BinaryNode(op, node, right);
             }
 
@@ -555,6 +642,7 @@ public static class MathExpressionEngine
             {
                 var op = Consume().Text;
                 var right = ParseUnary(depth + 1);
+                CountNode();
                 node = new BinaryNode(op, node, right);
             }
 
@@ -762,11 +850,18 @@ public static class MathExpressionEngine
 
         public override bool UsesIntegerOnlyDomain() => Left.UsesIntegerOnlyDomain() || Right.UsesIntegerOnlyDomain();
 
-        public override string CanonicalKey() => Op is "+" or "*"
-            ? string.CompareOrdinal(Left.CanonicalKey(), Right.CanonicalKey()) <= 0
-                ? $"({Left.CanonicalKey()}{Op}{Right.CanonicalKey()})"
-                : $"({Right.CanonicalKey()}{Op}{Left.CanonicalKey()})"
-            : $"({Left.CanonicalKey()}{Op}{Right.CanonicalKey()})";
+        public override string CanonicalKey()
+        {
+            // 先缓存左右子树规范键，避免对 +/* 重复递归引发 O(2^N) 指数爆炸（例如 1+1+...+1 长链）。
+            var lk = Left.CanonicalKey();
+            var rk = Right.CanonicalKey();
+            if (Op is "+" or "*" && string.CompareOrdinal(lk, rk) > 0)
+            {
+                return $"({rk}{Op}{lk})";
+            }
+
+            return $"({lk}{Op}{rk})";
+        }
     }
 
     private sealed record FunctionNode(string Name, IReadOnlyList<ExprNode> Args) : ExprNode

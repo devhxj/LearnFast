@@ -176,7 +176,20 @@ public static partial class PdfiumDocumentReader
                 if (x1 < x0) (x0, x1) = (x1, x0);
                 if (y1 < y0) (y0, y1) = (y1, y0);
 
-                chars.Add(new RawPdfCharBox((char)codePoint, x0, y0, x1, y1));
+                // 处理非 BMP 数学符号（U+1D400+）：拆分为合法 UTF-16 代理对，避免强转 (char) 截断产生乱码。
+                if (codePoint <= 0xFFFF)
+                {
+                    chars.Add(new RawPdfCharBox((char)codePoint, x0, y0, x1, y1));
+                }
+                else if (codePoint <= 0x10FFFF)
+                {
+                    var utf16 = char.ConvertFromUtf32((int)codePoint);
+                    chars.Add(new RawPdfCharBox(utf16[0], x0, y0, x1, y1));
+                    if (utf16.Length > 1)
+                    {
+                        chars.Add(new RawPdfCharBox(utf16[1], x0, y0, x1, y1));
+                    }
+                }
             }
 
             return PdfLayoutReorderer.GroupCharsIntoLines(chars);

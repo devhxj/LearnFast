@@ -54,7 +54,7 @@ public sealed class FileSystemIngestService : IIngestService
         }
 
         var sourceKind = DetectSourceKind(sourceFilePath);
-        var rawSha = ComputeFileSha256(sourceFilePath);
+        var rawSha = await ComputeFileSha256Async(sourceFilePath, cancellationToken).ConfigureAwait(false);
         var courseDir = _repository.GetCourseDirectory(courseId);
         var jobId = $"job-{Guid.NewGuid():N}";
         var stagingDir = PathSandbox.ResolveSafePath(courseDir, $"runs/tmp-ingest/{jobId}");
@@ -269,10 +269,11 @@ public sealed class FileSystemIngestService : IIngestService
         return $"pages/{fileName}";
     }
 
-    private static string ComputeFileSha256(string filePath)
+    private static async Task<string> ComputeFileSha256Async(string filePath, CancellationToken cancellationToken)
     {
-        using var fs = File.OpenRead(filePath);
-        return $"sha256:{Convert.ToHexStringLower(SHA256.HashData(fs))}";
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+        var hash = await SHA256.HashDataAsync(fs, cancellationToken).ConfigureAwait(false);
+        return $"sha256:{Convert.ToHexStringLower(hash)}";
     }
 
     private static void CleanupDirectoryQuietly(string dir)

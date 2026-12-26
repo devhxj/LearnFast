@@ -226,56 +226,7 @@ public static class ThreeWayMergeEngine
 
     private static List<DiffOp> ComputeLineOps(string[] a, string[] b)
     {
-        // 对典型单主题 JSON 文件（通常数十至数百行）使用确定性 LCS 动态规划；
-        // 超大文件（> 2000×2000 单元格）退化为前后缀剥离单块替换，避免内存尖峰。
-        if ((long)a.Length * b.Length > 4_000_000)
-        {
-            return ComputePrefixSuffixFallback(a, b);
-        }
-
-        var n = a.Length;
-        var m = b.Length;
-        var dp = new int[n + 1, m + 1];
-
-        for (var i = n - 1; i >= 0; i--)
-        {
-            for (var j = m - 1; j >= 0; j--)
-            {
-                dp[i, j] = string.Equals(a[i], b[j], StringComparison.Ordinal)
-                    ? dp[i + 1, j + 1] + 1
-                    : Math.Max(dp[i + 1, j], dp[i, j + 1]);
-            }
-        }
-
-        var ops = new List<DiffOp>(n + m);
-        int x = 0, y = 0;
-        while (x < n && y < m)
-        {
-            if (string.Equals(a[x], b[y], StringComparison.Ordinal))
-            {
-                ops.Add(new DiffOp(DiffKind.Equal, a[x]));
-                x++;
-                y++;
-            }
-            else if (dp[x + 1, y] >= dp[x, y + 1])
-            {
-                ops.Add(new DiffOp(DiffKind.Delete, a[x]));
-                x++;
-            }
-            else
-            {
-                ops.Add(new DiffOp(DiffKind.Insert, b[y]));
-                y++;
-            }
-        }
-
-        while (x < n) ops.Add(new DiffOp(DiffKind.Delete, a[x++]));
-        while (y < m) ops.Add(new DiffOp(DiffKind.Insert, b[y++]));
-        return ops;
-    }
-
-    private static List<DiffOp> ComputePrefixSuffixFallback(string[] a, string[] b)
-    {
+        // 先剥离首尾公共行，再对真正发生变化的中间窗口决定是否走 LCS DP，避免大文件局部微改时分配 LOH 或产生整块假冲突。
         var prefix = 0;
         while (prefix < a.Length && prefix < b.Length && string.Equals(a[prefix], b[prefix], StringComparison.Ordinal))
         {
@@ -290,10 +241,63 @@ public static class ThreeWayMergeEngine
             suffix++;
         }
 
-        var ops = new List<DiffOp>();
+        var n = a.Length - prefix - suffix;
+        var m = b.Length - prefix - suffix;
+
+        var ops = new List<DiffOp>(a.Length + b.Length);
         for (var i = 0; i < prefix; i++) ops.Add(new DiffOp(DiffKind.Equal, a[i]));
-        for (var i = prefix; i < a.Length - suffix; i++) ops.Add(new DiffOp(DiffKind.Delete, a[i]));
-        for (var i = prefix; i < b.Length - suffix; i++) ops.Add(new DiffOp(DiffKind.Insert, b[i]));
+
+        if (n == 0)
+        {
+            for (var j = 0; j < m; j++) ops.Add(new DiffOp(DiffKind.Insert, b[prefix + j]));
+        }
+        else if (m == 0)
+        {
+            for (var i = 0; i < n; i++) ops.Add(new DiffOp(DiffKind.Delete, a[prefix + i]));
+        }
+        else if ((long)n * m > 4_000_000)
+        {
+            for (var i = 0; i < n; i++) ops.Add(new DiffOp(DiffKind.Delete, a[prefix + i]));
+            for (var j = 0; j < m; j++) ops.Add(new DiffOp(DiffKind.Insert, b[prefix + j]));
+        }
+        else
+        {
+            var dp = new int[n + 1, m + 1];
+            for (var i = n - 1; i >= 0; i--)
+            {
+                for (var j = m - 1; j >= 0; j--)
+                {
+                    dp[i, j] = string.Equals(a[prefix + i], b[prefix + j], StringComparison.Ordinal)
+                        ? dp[i + 1, j + 1] + 1
+                        : Math.Max(dp[i + 1, j], dp[i, j + 1]);
+                }
+            }
+
+            int x = 0, y = 0;
+            while (x < n && y < m)
+            {
+                if (string.Equals(a[prefix + x], b[prefix + y], StringComparison.Ordinal))
+                {
+                    ops.Add(new DiffOp(DiffKind.Equal, a[prefix + x]));
+                    x++;
+                    y++;
+                }
+                else if (dp[x + 1, y] >= dp[x, y + 1])
+                {
+                    ops.Add(new DiffOp(DiffKind.Delete, a[prefix + x]));
+                    x++;
+                }
+                else
+                {
+                    ops.Add(new DiffOp(DiffKind.Insert, b[prefix + y]));
+                    y++;
+                }
+            }
+
+            while (x < n) ops.Add(new DiffOp(DiffKind.Delete, a[prefix + x++]));
+            while (y < m) ops.Add(new DiffOp(DiffKind.Insert, b[prefix + y++]));
+        }
+
         for (var i = a.Length - suffix; i < a.Length; i++) ops.Add(new DiffOp(DiffKind.Equal, a[i]));
         return ops;
     }

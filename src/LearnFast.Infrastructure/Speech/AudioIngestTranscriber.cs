@@ -1,8 +1,8 @@
+using System.Security.Cryptography;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Core.Abstractions;
-using LearnFast.Infrastructure.Persistence;
 
 namespace LearnFast.Infrastructure.Speech;
 
@@ -45,8 +45,12 @@ public sealed class AudioIngestTranscriber
             .ToList();
 
         var segments = await _recognizer.TranscribeAsync(mediaFilePath, language, hotwords, cancellationToken).ConfigureAwait(false);
-        var rawBytes = await File.ReadAllBytesAsync(mediaFilePath, cancellationToken).ConfigureAwait(false);
-        var sha = AtomicJsonStore.ComputeNormalizedSha256(rawBytes);
+        string sha;
+        await using (var mediaStream = new FileStream(mediaFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true))
+        {
+            var hash = await SHA256.HashDataAsync(mediaStream, cancellationToken).ConfigureAwait(false);
+            sha = $"sha256:{Convert.ToHexStringLower(hash)}";
+        }
 
         var pages = segments.Count == 0
             ? new List<SourcePagePayload>

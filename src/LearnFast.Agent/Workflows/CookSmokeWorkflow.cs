@@ -31,18 +31,22 @@ public static class CookSmokeWorkflow
             .Build();
     }
 
+    private static readonly JsonSerializerOptions CachedCheckpointJsonOptions = CreateCheckpointJsonOptions();
+
     public static CheckpointScope CreateFileCheckpointScope(DirectoryInfo checkpointDirectory)
     {
         ArgumentNullException.ThrowIfNull(checkpointDirectory);
         checkpointDirectory.Create();
 
-        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
-        {
-            TypeInfoResolverChain = { AgentToolJsonContext.Default }
-        };
-
         var store = new FileSystemJsonCheckpointStore(checkpointDirectory);
-        return new CheckpointScope(CheckpointManager.CreateJson(store, jsonOptions), store);
+        return new CheckpointScope(CheckpointManager.CreateJson(store, CachedCheckpointJsonOptions), store);
+    }
+
+    private static JsonSerializerOptions CreateCheckpointJsonOptions()
+    {
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        jsonOptions.TypeInfoResolverChain.Add(AgentToolJsonContext.Default);
+        return jsonOptions;
     }
 
     /// <summary>

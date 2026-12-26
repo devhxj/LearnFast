@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.AI;
 
 namespace LearnFast.Agent.Harness;
@@ -82,12 +83,14 @@ public sealed class GuardedChatClient : DelegatingChatClient
             Interlocked.Increment(ref _contextTrimCount);
         }
 
-        var bufferedUpdates = new List<ChatResponseUpdate>();
+        // 实时透传纯文本/用量增量片段，仅暂存携带 FunctionCallContent 的片段至流尾确认未因长度上限被截断，避免“假流式”全流缓冲。
+        var heldToolUpdates = new List<ChatResponseUpdate>();
         var pendingCalls = new List<FunctionCallContent>();
         var sawLengthFinish = false;
+        var observedAnyUpdate = false;
 
         IAsyncEnumerator<ChatResponseUpdate>? enumerator = null;
-        var retryWithAggressiveTrim = false;
+        Exception? overflowException = null;
 
         try
         {
@@ -101,9 +104,9 @@ public sealed class GuardedChatClient : DelegatingChatClient
                 {
                     moved = await enumerator.MoveNextAsync().ConfigureAwait(false);
                 }
-                catch (Exception ex) when (IsContextOverflow(ex) && bufferedUpdates.Count == 0 && !retryWithAggressiveTrim)
+                catch (Exception ex) when (IsContextOverflow(ex) && !observedAnyUpdate && overflowException is null)
                 {
-                    retryWithAggressiveTrim = true;
+                    overflowException = ex;
                     break;
                 }
 
@@ -112,7 +115,12 @@ public sealed class GuardedChatClient : DelegatingChatClient
                     break;
                 }
 
-                CollectAndTrack(enumerator.Current, bufferedUpdates, pendingCalls, ref sawLengthFinish);
+                observedAnyUpdate = true;
+                var immediate = ProcessStreamingUpdate(enumerator.Current, heldToolUpdates, pendingCalls, ref sawLengthFinish);
+                if (immediate is not null)
+                {
+                    yield return immediate;
+                }
             }
         }
         finally
@@ -123,7 +131,7 @@ public sealed class GuardedChatClient : DelegatingChatClient
             }
         }
 
-        if (retryWithAggressiveTrim)
+        if (overflowException is not null)
         {
             var (aggressive, didTrim) = ContextTrimmer.TrimIfNeeded(
                 original,
@@ -131,13 +139,17 @@ public sealed class GuardedChatClient : DelegatingChatClient
                 ContextTrimmer.AggressiveTrimThresholdRatio);
             if (!didTrim)
             {
-                throw new InvalidOperationException("模型报告上下文超长，但历史消息已无可裁剪内容。");
+                ExceptionDispatchInfo.Capture(overflowException).Throw();
             }
 
             Interlocked.Increment(ref _contextTrimCount);
             await foreach (var update in base.GetStreamingResponseAsync(aggressive, options, cancellationToken).ConfigureAwait(false))
             {
-                CollectAndTrack(update, bufferedUpdates, pendingCalls, ref sawLengthFinish);
+                var immediate = ProcessStreamingUpdate(update, heldToolUpdates, pendingCalls, ref sawLengthFinish);
+                if (immediate is not null)
+                {
+                    yield return immediate;
+                }
             }
         }
 
@@ -145,7 +157,7 @@ public sealed class GuardedChatClient : DelegatingChatClient
         {
             // 被长度上限截断的工具调用绝不能下发给 Harness 执行；全部拦截并告知模型分批重发。
             Interlocked.Add(ref _truncatedToolCallsRejected, pendingCalls.Count);
-            foreach (var update in bufferedUpdates)
+            foreach (var update in heldToolUpdates)
             {
                 var filtered = update.Contents.Where(c => c is not FunctionCallContent).ToList();
                 if (filtered.Count > 0 || update.FinishReason is not null)
@@ -160,24 +172,24 @@ public sealed class GuardedChatClient : DelegatingChatClient
             yield break;
         }
 
-        foreach (var update in bufferedUpdates)
+        foreach (var update in heldToolUpdates)
         {
             yield return update;
         }
     }
 
-    private void CollectAndTrack(
+    private ChatResponseUpdate? ProcessStreamingUpdate(
         ChatResponseUpdate update,
-        List<ChatResponseUpdate> buffer,
+        List<ChatResponseUpdate> heldToolUpdates,
         List<FunctionCallContent> pendingCalls,
         ref bool sawLengthFinish)
     {
-        buffer.Add(update);
         if (update.FinishReason == ChatFinishReason.Length)
         {
             sawLengthFinish = true;
         }
 
+        var hasFunctionCall = false;
         foreach (var content in update.Contents)
         {
             if (content is UsageContent usage)
@@ -187,8 +199,17 @@ public sealed class GuardedChatClient : DelegatingChatClient
             else if (content is FunctionCallContent call)
             {
                 pendingCalls.Add(call);
+                hasFunctionCall = true;
             }
         }
+
+        if (hasFunctionCall || heldToolUpdates.Count > 0)
+        {
+            heldToolUpdates.Add(update);
+            return null;
+        }
+
+        return update;
     }
 
     private ChatResponse SanitizeTruncatedToolCalls(ChatResponse response)

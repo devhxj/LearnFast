@@ -296,10 +296,10 @@ public sealed partial class MainPage : Component
                 StatusMessage = _statusBanner.Value,
                 OnToggleEnhancer = ToggleEnhancer,
                 OnToggleConsent = ToggleEnhancerConsent,
-                OnPreviewTts = () => _ = PreviewTtsAsync(),
-                OnTranscribeAudio = () => _ = TranscribeAudioAsync(),
-                OnExportLfpack = include => _ = ExportLfpackAsync(include),
-                OnImportLfpack = () => _ = ImportLfpackAsync()
+                OnPreviewTts = () => RunUiAction(PreviewTtsAsync),
+                OnTranscribeAudio = () => RunUiAction(TranscribeAudioAsync),
+                OnExportLfpack = include => RunUiAction(() => ExportLfpackAsync(include)),
+                OnImportLfpack = () => RunUiAction(ImportLfpackAsync)
             },
             TabPhase3 => new Phase3WorkspaceView
             {
@@ -309,12 +309,12 @@ public sealed partial class MainPage : Component
                 FitResult = _liveFsrsFit ?? FsrsFitResult,
                 StatusMessage = _statusBanner.Value,
                 OnSyncLms = SyncLmsNotice,
-                OnExportIcs = () => _ = ExportIcsAsync(),
-                OnExportMarkdown = () => _ = ExportMarkdownAsync(),
-                OnExportExam = () => _ = ExportExamHtmlAsync(),
-                OnExportAnki = () => _ = ExportAnkiCsvAsync(),
-                OnImportCsv = () => _ = ImportCsvAsync(),
-                OnFitFsrs = () => _ = FitFsrsWeightsAsync(),
+                OnExportIcs = () => RunUiAction(ExportIcsAsync),
+                OnExportMarkdown = () => RunUiAction(ExportMarkdownAsync),
+                OnExportExam = () => RunUiAction(ExportExamHtmlAsync),
+                OnExportAnki = () => RunUiAction(ExportAnkiCsvAsync),
+                OnImportCsv = () => RunUiAction(ImportCsvAsync),
+                OnFitFsrs = () => RunUiAction(FitFsrsWeightsAsync),
                 OnResetFsrs = ResetFsrsWeights
             },
             TabCourses => BuildCoursesView(palette, layout),
@@ -649,7 +649,7 @@ public sealed partial class MainPage : Component
             OutputPricePerMillion = _runtime?.LlmConfig.OutputPricePerMillion,
             OnSelectScale = tier => _scaleTier.Value = tier,
             OnToggleSeedMode = seed => _topicSeedMode.Value = seed,
-            OnCapturePhoto = () => _ = CapturePhotoForCourseAsync(),
+            OnCapturePhoto = () => RunUiAction(CapturePhotoForCourseAsync),
             OnProceedToReview = () => NavigateTo(TabIngestReview),
             OnAdjustTopicWeight = (topicId, delta) =>
             {
@@ -713,7 +713,7 @@ public sealed partial class MainPage : Component
                     _workflowVersion.Value++;
                 }
             },
-            OnReadAloudStep = () => _ = ReadAloudCurrentStepAsync(),
+            OnReadAloudStep = () => RunUiAction(ReadAloudCurrentStepAsync),
             OnStateChanged = () => _workflowVersion.Value++
         };
     }
@@ -999,7 +999,7 @@ public sealed partial class MainPage : Component
         _themeMode.Value = mode;
         if (_runtime is not null)
         {
-            _ = _runtime.SaveThemeAsync(_runtime.Theme with { Mode = mode });
+            RunBackgroundSave(() => _runtime.SaveThemeAsync(_runtime.Theme with { Mode = mode }));
         }
     }
 
@@ -1010,7 +1010,7 @@ public sealed partial class MainPage : Component
         _workflowVersion.Value++;
         if (_runtime is not null)
         {
-            _ = _runtime.SaveThemeAsync(_runtime.Theme with { Language = languageTag });
+            RunBackgroundSave(() => _runtime.SaveThemeAsync(_runtime.Theme with { Language = languageTag }));
         }
     }
 
@@ -1024,6 +1024,10 @@ public sealed partial class MainPage : Component
             _ => "system"
         };
         _motionLevel.Value = next;
+        if (_runtime is not null)
+        {
+            RunBackgroundSave(() => _runtime.SaveThemeAsync(_runtime.Theme with { MotionLevel = next }));
+        }
     }
 
     private void ProbeMicrophone()
@@ -1037,7 +1041,7 @@ public sealed partial class MainPage : Component
         var result = _runtime.Dictation.RefreshAvailability();
         _micVersion.Value++;
         _statusBanner.Value = _runtime.Dictation.StatusMessage;
-        _ = _runtime.SaveOnboardingAsync(_runtime.Onboarding with { MicChecked = true, MicAvailable = result.IsAvailable });
+        RunBackgroundSave(() => _runtime.SaveOnboardingAsync(_runtime.Onboarding with { MicChecked = true, MicAvailable = result.IsAvailable }));
     }
 
     private void UndoDictation()
@@ -1058,15 +1062,29 @@ public sealed partial class MainPage : Component
             return;
         }
 
+        RunUiAction(CopySampleCourseAsync);
+    }
+
+    private async Task CopySampleCourseAsync()
+    {
+        if (_runtime is null)
+        {
+            return;
+        }
+
         try
         {
-            var manifest = _runtime.EnsureOrRestoreSampleCourseAsync().GetAwaiter().GetResult();
-            _sampleCourseReady.Value = true;
-            _statusBanner.Value = AppStrings.Format("main.sample_saved", manifest.Title);
+            var manifest = await _runtime.EnsureOrRestoreSampleCourseAsync();
+            DispatchUi(() =>
+            {
+                _sampleCourseReady.Value = true;
+                _statusBanner.Value = AppStrings.Format("main.sample_saved", manifest.Title);
+                _workflowVersion.Value++;
+            });
         }
         catch (Exception ex)
         {
-            _statusBanner.Value = AppStrings.Format("main.sample_restore_failed", ex.Message);
+            SetStatusAndRefresh(AppStrings.Format("main.sample_restore_failed", ex.Message));
         }
     }
 }

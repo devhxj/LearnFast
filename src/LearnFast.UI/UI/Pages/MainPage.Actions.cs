@@ -13,10 +13,14 @@ using LearnFast.Infrastructure.Speech;
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>
-/// <see cref="MainPage"/> 的增强模型、分享包与三期工具动作接线（统一经 <see cref="DiagnosticLocalizer"/> 本地化诊断码）。
+/// <see cref="MainPage"/> 的增强模型、分享包与三期工具动作接线（统一经 <see cref="DiagnosticLocalizer"/> 本地化诊断码，
+/// 并确保全部异步回调经 UI 调度器写回 AwAUI 线程亲和 <c>State&lt;T&gt;</c> 且无未观察异常）。
 /// </summary>
 public sealed partial class MainPage
 {
+    private const long MaxImportCsvBytes = 10L * 1024 * 1024;
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
+
     public string? ActiveCourseId { get; init; }
 
     private string? ResolveTargetCourseId() =>
@@ -24,12 +28,72 @@ public sealed partial class MainPage
             ? ActiveCourseId
             : StudyState?.Manifest.Id ?? ExamState?.Instance.CourseId;
 
+    private void DispatchUi(Action update)
+    {
+        if (_runtime is not null)
+        {
+            _runtime.EventBus.DispatchToUi(update);
+        }
+        else
+        {
+            update();
+        }
+    }
+
+    private void SetStatusAndRefresh(string message) => DispatchUi(() =>
+    {
+        _statusBanner.Value = message;
+        _workflowVersion.Value++;
+    });
+
+    /// <summary>统一触发界面异步动作：集中捕获异常并经 UI 线程回显状态栏，杜绝未观察任务异常。</summary>
+    private void RunUiAction(Func<Task> action)
+    {
+        _ = ExecuteUiActionAsync(action);
+    }
+
+    private async Task ExecuteUiActionAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (TtsUnavailableException ex)
+        {
+            SetStatusAndRefresh(DiagnosticLocalizer.Format(ex.Code, ex.Message));
+        }
+        catch (SpeechUnavailableException ex)
+        {
+            SetStatusAndRefresh(DiagnosticLocalizer.Format(ex.Code, ex.Message));
+        }
+        catch (Exception ex)
+        {
+            SetStatusAndRefresh(ex.Message);
+        }
+    }
+
+    private void RunBackgroundSave(Func<Task> saveAction)
+    {
+        _ = ExecuteBackgroundSaveAsync(saveAction);
+    }
+
+    private async Task ExecuteBackgroundSaveAsync(Func<Task> saveAction)
+    {
+        try
+        {
+            await saveAction();
+        }
+        catch (Exception ex)
+        {
+            SetStatusAndRefresh(ex.Message);
+        }
+    }
+
     private async Task ReadAloudCurrentStepAsync()
     {
         if (_runtime is null || StudyState is null)
         {
-            _statusBanner.Value = DiagnosticLocalizer.Format("tts_disabled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(DiagnosticLocalizer.Format("tts_disabled"));
             return;
         }
 
@@ -38,7 +102,7 @@ public sealed partial class MainPage
             .Where(t => !string.IsNullOrWhiteSpace(t))
             .ToList();
         var text = string.Join(" ", parts);
-        await SynthesizePreviewTextAsync(text).ConfigureAwait(false);
+        await SynthesizePreviewTextAsync(text);
     }
 
     private Task PreviewTtsAsync() =>
@@ -48,26 +112,12 @@ public sealed partial class MainPage
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = DiagnosticLocalizer.Format("tts_disabled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(DiagnosticLocalizer.Format("tts_disabled"));
             return;
         }
 
-        try
-        {
-            await using var stream = await _runtime.Tts.SynthesizeAsync(text, string.Empty).ConfigureAwait(false);
-            _statusBanner.Value = AppStrings.Format("action.tts_ready", stream.Length);
-        }
-        catch (TtsUnavailableException ex)
-        {
-            _statusBanner.Value = DiagnosticLocalizer.Format(ex.Code, ex.Message);
-        }
-        catch (Exception ex)
-        {
-            _statusBanner.Value = ex.Message;
-        }
-
-        _workflowVersion.Value++;
+        await using var stream = await _runtime.Tts.SynthesizeAsync(text, string.Empty);
+        SetStatusAndRefresh(AppStrings.Format("action.tts_ready", stream.Length));
     }
 
     private void ToggleEnhancer(string id)
@@ -86,7 +136,7 @@ public sealed partial class MainPage
             "tts" => cfg with { Tts = ToggleCardEnabled(cfg.Tts) },
             _ => cfg
         };
-        _ = _runtime.SaveEnhancersConfigAsync(next);
+        RunBackgroundSave(() => _runtime.SaveEnhancersConfigAsync(next));
         _workflowVersion.Value++;
     }
 
@@ -106,7 +156,7 @@ public sealed partial class MainPage
             "tts" => cfg with { Tts = cfg.Tts with { OnlineConsent = !cfg.Tts.OnlineConsent } },
             _ => cfg
         };
-        _ = _runtime.SaveEnhancersConfigAsync(next);
+        RunBackgroundSave(() => _runtime.SaveEnhancersConfigAsync(next));
         _workflowVersion.Value++;
     }
 
@@ -125,328 +175,270 @@ public sealed partial class MainPage
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = DiagnosticLocalizer.Format("asr_disabled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(DiagnosticLocalizer.Format("asr_disabled"));
             return;
         }
 
         var courseId = ResolveTargetCourseId();
         if (string.IsNullOrWhiteSpace(courseId))
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var path = await _runtime.FileDialogs.PickOpenFileAsync(
             AppStrings.Get("share.transcribe_audio"),
-            ["wav", "mp3", "m4a", "flac"]).ConfigureAwait(false);
+            ["wav", "mp3", "m4a", "flac"]);
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
             return;
         }
 
-        try
-        {
-            var sourceId = $"aud_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}";
-            var source = await _runtime.AudioTranscriber.TranscribeToSourceAsync(
-                courseId,
-                sourceId,
-                path,
-                Path.GetFileNameWithoutExtension(path)).ConfigureAwait(false);
-            _statusBanner.Value = AppStrings.Format("action.saved", source.SourceId);
-        }
-        catch (SpeechUnavailableException ex)
-        {
-            _statusBanner.Value = DiagnosticLocalizer.Format(ex.Code, ex.Message);
-        }
-        catch (Exception ex)
-        {
-            _statusBanner.Value = ex.Message;
-        }
-
-        _workflowVersion.Value++;
+        var sourceId = $"aud_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}";
+        var source = await _runtime.AudioTranscriber.TranscribeToSourceAsync(
+            courseId,
+            sourceId,
+            path,
+            Path.GetFileNameWithoutExtension(path));
+        SetStatusAndRefresh(AppStrings.Format("action.saved", source.SourceId));
     }
 
     private async Task ExportLfpackAsync(bool includeProgress)
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var courseId = ResolveTargetCourseId();
         if (string.IsNullOrWhiteSpace(courseId))
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var path = await _runtime.FileDialogs.PickSaveFileAsync(
             AppStrings.Get("share.export_lfpack"),
             $"{courseId}.lfpack",
-            "lfpack").ConfigureAwait(false);
+            "lfpack");
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
             return;
         }
 
-        try
-        {
-            await _runtime.Lfpack.ExportAsync(courseId, path, includeProgress).ConfigureAwait(false);
-            _statusBanner.Value = AppStrings.Format("action.saved", path);
-        }
-        catch (Exception ex)
-        {
-            _statusBanner.Value = ex.Message;
-        }
-
-        _workflowVersion.Value++;
+        await _runtime.Lfpack.ExportAsync(courseId, path, includeProgress);
+        SetStatusAndRefresh(AppStrings.Format("action.saved", path));
     }
 
     private async Task ImportLfpackAsync()
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var path = await _runtime.FileDialogs.PickOpenFileAsync(
             AppStrings.Get("share.import_lfpack"),
-            ["lfpack"]).ConfigureAwait(false);
+            ["lfpack"]);
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
             return;
         }
 
-        try
-        {
-            var manifest = await _runtime.Lfpack.ImportAsync(path).ConfigureAwait(false);
-            _statusBanner.Value = AppStrings.Format("action.imported_pack", manifest.Title);
-        }
-        catch (Exception ex)
-        {
-            _statusBanner.Value = ex.Message;
-        }
-
-        _workflowVersion.Value++;
+        var manifest = await _runtime.Lfpack.ImportAsync(path);
+        SetStatusAndRefresh(AppStrings.Format("action.imported_pack", manifest.Title));
     }
 
-    private void SyncLmsNotice(string platform)
-    {
-        _statusBanner.Value = AppStrings.Format("action.lms_deferred", platform);
-        _workflowVersion.Value++;
-    }
+    private void SyncLmsNotice(string platform) =>
+        SetStatusAndRefresh(AppStrings.Format("action.lms_deferred", platform));
 
     private async Task ExportIcsAsync()
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var path = await _runtime.FileDialogs.PickSaveFileAsync(
             AppStrings.Get("phase3.calendar_export_ics"),
             "learnfast-calendar.ics",
-            "ics").ConfigureAwait(false);
+            "ics");
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
             return;
         }
 
         var ics = StudyCalendarBuilder.ExportIcs(CalendarEvents ?? [], DateTimeOffset.UtcNow);
-        await File.WriteAllTextAsync(path, ics, new UTF8Encoding(false)).ConfigureAwait(false);
-        _statusBanner.Value = AppStrings.Format("action.saved", path);
-        _workflowVersion.Value++;
+        await File.WriteAllTextAsync(path, ics, Utf8NoBom);
+        SetStatusAndRefresh(AppStrings.Format("action.saved", path));
     }
 
     private async Task ExportMarkdownAsync()
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var courseId = ResolveTargetCourseId();
         if (string.IsNullOrWhiteSpace(courseId))
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
-        var manifest = await _runtime.CourseRepository.LoadManifestAsync(courseId).ConfigureAwait(false);
-        if (manifest is null)
-        {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
-            return;
-        }
-
+        // 先在 UI/STA 线程弹出保存对话框，避免在后台异步续延的 MTA 线程上调用 Win32 GetSaveFileNameW。
         var path = await _runtime.FileDialogs.PickSaveFileAsync(
             AppStrings.Get("phase3.export_md"),
             $"{courseId}.md",
-            "md").ConfigureAwait(false);
+            "md");
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
+            return;
+        }
+
+        var manifest = await _runtime.CourseRepository.LoadManifestAsync(courseId);
+        if (manifest is null)
+        {
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var topics = new List<TopicFilePayload>();
         foreach (var summary in manifest.Topics)
         {
-            var topic = await _runtime.CourseRepository.LoadTopicAsync(courseId, summary.Id).ConfigureAwait(false);
+            var topic = await _runtime.CourseRepository.LoadTopicAsync(courseId, summary.Id);
             if (topic is not null) topics.Add(topic);
         }
 
         var md = CourseExporter.ExportCourseMarkdown(manifest, topics);
-        await File.WriteAllTextAsync(path, md, new UTF8Encoding(false)).ConfigureAwait(false);
-        _statusBanner.Value = AppStrings.Format("action.saved", path);
-        _workflowVersion.Value++;
+        await File.WriteAllTextAsync(path, md, Utf8NoBom);
+        SetStatusAndRefresh(AppStrings.Format("action.saved", path));
     }
 
     private async Task ExportExamHtmlAsync()
     {
-        if (_runtime is null)
+        if (_runtime is null || ExamState is null)
         {
-            _statusBanner.Value = AppStrings.Get("action.no_exam");
-            _workflowVersion.Value++;
-            return;
-        }
-
-        if (ExamState is null)
-        {
-            _statusBanner.Value = AppStrings.Get("action.no_exam");
-            _workflowVersion.Value++;
-            return;
-        }
-
-        var manifest = await _runtime.CourseRepository.LoadManifestAsync(ExamState.Instance.CourseId).ConfigureAwait(false);
-        if (manifest is null)
-        {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_exam"));
             return;
         }
 
         var path = await _runtime.FileDialogs.PickSaveFileAsync(
             AppStrings.Get("phase3.export_exam"),
             $"{ExamState.Instance.ExamId}.html",
-            "html").ConfigureAwait(false);
+            "html");
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
+            return;
+        }
+
+        var manifest = await _runtime.CourseRepository.LoadManifestAsync(ExamState.Instance.CourseId);
+        if (manifest is null)
+        {
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var html = CourseExporter.ExportPrintableExamHtml(manifest, ExamState.Instance, ExamState.Exercises, includeAnswerKey: true);
-        await File.WriteAllTextAsync(path, html, new UTF8Encoding(false)).ConfigureAwait(false);
-        _statusBanner.Value = AppStrings.Format("action.saved", path);
-        _workflowVersion.Value++;
+        await File.WriteAllTextAsync(path, html, Utf8NoBom);
+        SetStatusAndRefresh(AppStrings.Format("action.saved", path));
     }
 
     private async Task ExportAnkiCsvAsync()
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var courseId = ResolveTargetCourseId();
         if (string.IsNullOrWhiteSpace(courseId))
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
-            return;
-        }
-
-        var manifest = await _runtime.CourseRepository.LoadManifestAsync(courseId).ConfigureAwait(false);
-        if (manifest is null)
-        {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var path = await _runtime.FileDialogs.PickSaveFileAsync(
             AppStrings.Get("phase3.export_anki"),
             $"{courseId}-cards.csv",
-            "csv").ConfigureAwait(false);
+            "csv");
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
+            return;
+        }
+
+        var manifest = await _runtime.CourseRepository.LoadManifestAsync(courseId);
+        if (manifest is null)
+        {
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var cards = new List<CardPayload>();
         foreach (var summary in manifest.Topics)
         {
-            var topic = await _runtime.CourseRepository.LoadTopicAsync(courseId, summary.Id).ConfigureAwait(false);
+            var topic = await _runtime.CourseRepository.LoadTopicAsync(courseId, summary.Id);
             if (topic is not null) cards.AddRange(topic.Cards);
         }
 
         var csv = CourseExporter.ExportFlashcardsCsv(cards);
-        await File.WriteAllTextAsync(path, csv, new UTF8Encoding(false)).ConfigureAwait(false);
+        await File.WriteAllTextAsync(path, csv, Utf8NoBom);
         var tsvPath = Path.ChangeExtension(path, ".tsv");
-        await File.WriteAllTextAsync(tsvPath, CourseExporter.ExportFlashcardsAnkiTsv(cards), new UTF8Encoding(false)).ConfigureAwait(false);
-        _statusBanner.Value = AppStrings.Format("action.saved", path);
-        _workflowVersion.Value++;
+        await File.WriteAllTextAsync(tsvPath, CourseExporter.ExportFlashcardsAnkiTsv(cards), Utf8NoBom);
+        SetStatusAndRefresh(AppStrings.Format("action.saved", path));
     }
 
     private async Task ImportCsvAsync()
     {
         if (_runtime is null)
         {
-            _statusBanner.Value = AppStrings.Get("action.no_course");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
             return;
         }
 
         var path = await _runtime.FileDialogs.PickOpenFileAsync(
             AppStrings.Get("phase3.import_csv"),
-            ["csv"]).ConfigureAwait(false);
+            ["csv"]);
         if (string.IsNullOrWhiteSpace(path))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
             return;
         }
 
-        var text = await File.ReadAllTextAsync(path, Encoding.UTF8).ConfigureAwait(false);
+        var info = new FileInfo(path);
+        if (info.Length > MaxImportCsvBytes)
+        {
+            SetStatusAndRefresh($"CSV file exceeds limit ({MaxImportCsvBytes / (1024 * 1024)} MB).");
+            return;
+        }
+
+        var text = await File.ReadAllTextAsync(path, Encoding.UTF8);
         var cards = CourseExporter.ImportFlashcardsCsv(text);
-        _statusBanner.Value = AppStrings.Format("action.imported_cards", cards.Count, Path.GetFileName(path));
-        _workflowVersion.Value++;
+        SetStatusAndRefresh(AppStrings.Format("action.imported_cards", cards.Count, Path.GetFileName(path)));
     }
 
     private async Task FitFsrsWeightsAsync()
     {
         if (_runtime is null)
         {
-            _liveFsrsFit = FsrsParameterFitter.Fit([]);
-            _workflowVersion.Value++;
+            DispatchUi(() =>
+            {
+                _liveFsrsFit = FsrsParameterFitter.Fit([]);
+                _workflowVersion.Value++;
+            });
             return;
         }
 
@@ -457,53 +449,68 @@ public sealed partial class MainPage
             var logPath = Path.Combine(_runtime.CourseRepository.GetCourseDirectory(courseId), "reviews.jsonl");
             if (File.Exists(logPath))
             {
-                foreach (var line in await File.ReadAllLinesAsync(logPath).ConfigureAwait(false))
+                foreach (var line in await File.ReadAllLinesAsync(logPath))
                 {
                     if (string.IsNullOrWhiteSpace(line)) continue;
-                    var entry = System.Text.Json.JsonSerializer.Deserialize(line, LearnFast.Contracts.Serialization.ContractsJsonContext.Default.ReviewLogEntryPayload);
-                    if (entry is not null) logs.Add(entry);
+                    try
+                    {
+                        var entry = System.Text.Json.JsonSerializer.Deserialize(line, LearnFast.Contracts.Serialization.ContractsJsonContext.Default.ReviewLogEntryPayload);
+                        if (entry is not null) logs.Add(entry);
+                    }
+                    catch (System.Text.Json.JsonException)
+                    {
+                        // 跳过损坏日志行而不中断拟合。
+                    }
                 }
             }
         }
 
-        _liveFsrsFit = FsrsParameterFitter.Fit(logs);
-        _workflowVersion.Value++;
+        var fit = FsrsParameterFitter.Fit(logs);
+        DispatchUi(() =>
+        {
+            _liveFsrsFit = fit;
+            _workflowVersion.Value++;
+        });
     }
 
     private void ResetFsrsWeights()
     {
-        _liveFsrsFit = new FsrsFitResultPayload(
-            true,
-            0,
-            30,
-            0.0,
-            0.0,
-            true,
-            Fsrs6Scheduler.DefaultWeights.ToArray(),
-            AppStrings.Get("action.fsrs_reset"));
-        _statusBanner.Value = AppStrings.Get("action.fsrs_reset");
-        _workflowVersion.Value++;
+        DispatchUi(() =>
+        {
+            _liveFsrsFit = new FsrsFitResultPayload(
+                true,
+                0,
+                30,
+                0.0,
+                0.0,
+                true,
+                Fsrs6Scheduler.DefaultWeights.ToArray(),
+                AppStrings.Get("action.fsrs_reset"));
+            _statusBanner.Value = AppStrings.Get("action.fsrs_reset");
+            _workflowVersion.Value++;
+        });
     }
 
     private async Task CapturePhotoForCourseAsync()
     {
         if (_runtime is null || !_runtime.MediaCapture.IsCameraCaptureAvailable)
         {
-            _statusBanner.Value = AppStrings.Get("action.camera_unavailable");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.camera_unavailable"));
             return;
         }
 
-        var photoPath = await _runtime.MediaCapture.CapturePhotoAsync(AppStrings.Get("new_course.capture_photo")).ConfigureAwait(false);
+        var photoPath = await _runtime.MediaCapture.CapturePhotoAsync(AppStrings.Get("new_course.capture_photo"));
         if (string.IsNullOrWhiteSpace(photoPath))
         {
-            _statusBanner.Value = AppStrings.Get("action.cancelled");
-            _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
             return;
         }
 
-        _statusBanner.Value = AppStrings.Format("action.saved", Path.GetFileName(photoPath));
-        NavigateTo(TabIngestReview);
-        _workflowVersion.Value++;
+        DispatchUi(() =>
+        {
+            _statusBanner.Value = AppStrings.Format("action.saved", Path.GetFileName(photoPath));
+            NavigateTo(TabIngestReview);
+            _workflowVersion.Value++;
+        });
     }
 }

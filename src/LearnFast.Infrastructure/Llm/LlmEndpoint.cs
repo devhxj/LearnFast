@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
+using LearnFast.Core.Security;
 
 namespace LearnFast.Infrastructure.Llm;
 
@@ -24,7 +24,7 @@ public enum EnhancerEndpointKind
 }
 
 /// <summary>
-/// 构造文本与增强模型请求地址，并执行在线公网 HTTPS 与基础 SSRF 防护。
+/// 构造文本与增强模型请求地址，并委托 <see cref="PublicNetworkAddressPolicy"/> 执行在线公网 HTTPS 与统一 SSRF 防护。
 /// </summary>
 public static class LlmEndpoint
 {
@@ -75,7 +75,7 @@ public static class LlmEndpoint
         return new UriBuilder(root) { Path = path + suffix }.Uri;
     }
 
-    /// <summary>校验在线端点：仅允许公网 HTTPS，禁止凭据内嵌、回环、私网与常见云元数据地址。</summary>
+    /// <summary>校验在线端点：仅允许公网 HTTPS，禁止凭据内嵌、回环、私网、CGNAT、云元数据与保留地址。</summary>
     public static Uri ValidatePublicHttpsUri(string rawUrl)
     {
         if (!Uri.TryCreate(rawUrl?.Trim(), UriKind.Absolute, out var uri))
@@ -93,16 +93,9 @@ public static class LlmEndpoint
             throw new InvalidOperationException("禁止在地址中内嵌用户名或密码。");
         }
 
-        var host = uri.Host;
-        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+        if (PublicNetworkAddressPolicy.IsDisallowedHostOrIp(uri.DnsSafeHost))
         {
-            throw new InvalidOperationException($"在线端点禁止指向本地主机: {host}");
-        }
-
-        if (IPAddress.TryParse(host, out var ip) && IsDisallowedAddress(ip))
-        {
-            throw new InvalidOperationException($"在线端点禁止指向回环、私网或链路本地地址: {ip}");
+            throw new InvalidOperationException($"在线端点禁止指向本地主机、回环、私网或保留地址: {uri.Host}");
         }
 
         return uri;
@@ -122,31 +115,8 @@ public static class LlmEndpoint
         }
     }
 
-    public static bool IsDisallowedAddress(IPAddress ip)
-    {
-        if (IPAddress.IsLoopback(ip) || IPAddress.Any.Equals(ip) || IPAddress.IPv6Any.Equals(ip))
-        {
-            return true;
-        }
-
-        if (ip.IsIPv4MappedToIPv6)
-        {
-            ip = ip.MapToIPv4();
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = ip.GetAddressBytes();
-            return b[0] == 10
-                || b[0] == 127
-                || b[0] == 0
-                || (b[0] == 169 && b[1] == 254)
-                || (b[0] == 172 && b[1] is >= 16 and <= 31)
-                || (b[0] == 192 && b[1] == 168);
-        }
-
-        return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal;
-    }
+    public static bool IsDisallowedAddress(IPAddress ip) =>
+        PublicNetworkAddressPolicy.IsDisallowedAddress(ip);
 }
 
 /// <summary>
@@ -154,8 +124,10 @@ public static class LlmEndpoint
 /// </summary>
 public sealed class ProviderRuntimeMemory
 {
+    private const int MaxSignedReasoningEntries = 512;
     private readonly ConcurrentDictionary<string, HashSet<string>> _rejectedParams = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _signedReasoningTokens = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<string> _signedReasoningOrder = new();
 
     public void MarkParameterRejected(string providerKey, string parameterName)
     {
@@ -179,6 +151,21 @@ public sealed class ProviderRuntimeMemory
         }
     }
 
-    public void SaveSignedReasoning(string callId, string signature) => _signedReasoningTokens[callId] = signature;
+    public void SaveSignedReasoning(string callId, string signature)
+    {
+        if (_signedReasoningTokens.TryAdd(callId, signature))
+        {
+            _signedReasoningOrder.Enqueue(callId);
+            while (_signedReasoningTokens.Count > MaxSignedReasoningEntries && _signedReasoningOrder.TryDequeue(out var oldest))
+            {
+                _signedReasoningTokens.TryRemove(oldest, out _);
+            }
+        }
+        else
+        {
+            _signedReasoningTokens[callId] = signature;
+        }
+    }
+
     public bool TryGetSignedReasoning(string callId, out string? signature) => _signedReasoningTokens.TryGetValue(callId, out signature);
 }

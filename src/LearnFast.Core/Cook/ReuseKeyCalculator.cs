@@ -31,7 +31,7 @@ public static class ReuseKeyCalculator
         ArgumentNullException.ThrowIfNull(capabilities);
         ArgumentNullException.ThrowIfNull(inputHashes);
 
-        var capFlags = $"tools={(capabilities.SupportsTools ? 1 : 0)},so={(capabilities.SupportsStructuredOutput ? 1 : 0)},emb={(capabilities.EmbeddingAvailable ? 1 : 0)},rr={(capabilities.RerankAvailable ? 1 : 0)},vis={(capabilities.VisionAvailable ? 1 : 0)},ctx={capabilities.ContextWindowTokens}";
+        var capFlags = $"tools={(capabilities.SupportsTools ? 1 : 0)},so={(capabilities.SupportsStructuredOutput ? 1 : 0)},emb={(capabilities.EmbeddingAvailable ? 1 : 0)},rr={(capabilities.RerankAvailable ? 1 : 0)},vis={(capabilities.VisionAvailable ? 1 : 0)},img={(capabilities.ImageGenerationAvailable ? 1 : 0)},ctx={capabilities.ContextWindowTokens}";
         var sortedInputs = string.Join(',', inputHashes.OrderBy(h => h, StringComparer.Ordinal));
         var canonical = string.Join('|',
             algorithmVersion,
@@ -55,7 +55,7 @@ public static class ReuseKeyCalculator
         sources
             .SelectMany(s => s.Pages
                 .Where(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed)
-                .Select(p => $"{s.SourceId}:p{p.PageNumber}:{s.RawSha256}:{ComputeTextSha256(p.Text)}"))
+                .Select(p => $"{s.SourceId}:p{p.PageNumber}:{s.RawSha256}:{ComputeTextSha256(LearnFast.Core.Chunking.DocumentChunker.BuildConfirmedPageText(p))}"))
             .OrderBy(h => h, StringComparer.Ordinal)
             .ToList();
 

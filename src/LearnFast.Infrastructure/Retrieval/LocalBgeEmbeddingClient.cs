@@ -45,12 +45,12 @@ public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
             return Task.FromResult<EmbeddingBatchResult?>(null);
         }
 
-        EnsureLoaded(options.LocalModelDir!);
         var maxLen = Math.Clamp(options.MaxSequenceLength, 16, 512);
         var vectors = new List<float[]>(inputs.Count);
 
         lock (_sync)
         {
+            EnsureLoadedLocked(options.LocalModelDir!);
             var session = _session!;
             var tokenizer = _tokenizer!;
             var hasTokenTypeIds = session.InputMetadata.ContainsKey("token_type_ids");
@@ -130,25 +130,35 @@ public sealed class LocalBgeEmbeddingClient : IEmbeddingClient, IDisposable
         }
     }
 
-    private void EnsureLoaded(string modelDir)
+    private void EnsureLoadedLocked(string modelDir)
     {
-        lock (_sync)
+        if (_session is not null && string.Equals(_loadedModelDir, modelDir, StringComparison.OrdinalIgnoreCase))
         {
-            if (_session is not null && string.Equals(_loadedModelDir, modelDir, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
+            return;
+        }
 
-            _session?.Dispose();
-            var sessionOptions = new SessionOptions();
-            if (Environment.ProcessorCount > 12)
-            {
-                sessionOptions.IntraOpNumThreads = 6;
-            }
+        _session?.Dispose();
+        _session = null;
+        _tokenizer = null;
+        _loadedModelDir = null;
 
-            _session = new InferenceSession(Path.Combine(modelDir, "model.onnx"), sessionOptions);
+        using var sessionOptions = new SessionOptions();
+        if (Environment.ProcessorCount > 12)
+        {
+            sessionOptions.IntraOpNumThreads = 6;
+        }
+
+        var newSession = new InferenceSession(Path.Combine(modelDir, "model.onnx"), sessionOptions);
+        try
+        {
             _tokenizer = BertTokenizer.Create(Path.Combine(modelDir, "vocab.txt"));
+            _session = newSession;
             _loadedModelDir = modelDir;
+        }
+        catch
+        {
+            newSession.Dispose();
+            throw;
         }
     }
 
@@ -186,7 +196,7 @@ public sealed class HybridEmbeddingClient : IEmbeddingClient, IDisposable
         _local = local ?? new LocalBgeEmbeddingClient();
         if (httpClient is null)
         {
-            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _http = SafeHttpClientFactory.CreatePublicHttpsClient();
             _ownsHttp = true;
         }
         else
@@ -253,33 +263,50 @@ public sealed class HybridEmbeddingClient : IEmbeddingClient, IDisposable
             InfrastructureJsonContext.Default.OpenAiEmbeddingRequest);
         req.Content = new StringContent(body, Encoding.UTF8, "application/json");
 
-        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
+        try
         {
-            return null;
-        }
-
-        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        var parsed = await JsonSerializer.DeserializeAsync(
-            stream,
-            InfrastructureJsonContext.Default.OpenAiEmbeddingResponse,
-            cancellationToken).ConfigureAwait(false);
-        if (parsed?.Data is null || parsed.Data.Count == 0)
-        {
-            return null;
-        }
-
-        var ordered = parsed.Data.OrderBy(d => d.Index).Select(d => d.Embedding).ToList();
-        if (options.Normalize)
-        {
-            foreach (var vec in ordered)
+            using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
             {
-                LocalBgeEmbeddingClient.NormalizeL2(vec);
+                return null;
             }
-        }
 
-        var dim = ordered[0].Length;
-        return new EmbeddingBatchResult(parsed.Model ?? options.Model, dim, ordered);
+            await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            var parsed = await JsonSerializer.DeserializeAsync(
+                stream,
+                InfrastructureJsonContext.Default.OpenAiEmbeddingResponse,
+                cancellationToken).ConfigureAwait(false);
+            if (parsed?.Data is null || parsed.Data.Count == 0)
+            {
+                return null;
+            }
+
+            var ordered = parsed.Data.OrderBy(d => d.Index).Select(d => d.Embedding).ToList();
+            var dim = ordered[0].Length;
+            if (dim == 0 || ordered.Any(v => v.Length != dim))
+            {
+                return null;
+            }
+
+            if (options.Normalize)
+            {
+                foreach (var vec in ordered)
+                {
+                    LocalBgeEmbeddingClient.NormalizeL2(vec);
+                }
+            }
+
+            return new EmbeddingBatchResult(parsed.Model ?? options.Model, dim, ordered);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // 在线嵌入不可用或报文异常时返回 null，由上层无缝降级为纯词法检索。
+            return null;
+        }
     }
 
     public void Dispose()

@@ -32,22 +32,23 @@ public static class CookPipelineWorkflow
             .Build();
     }
 
+    private static readonly JsonSerializerOptions CachedCheckpointJsonOptions = CreateCheckpointJsonOptions();
+
     public static CookSmokeWorkflow.CheckpointScope CreateCheckpointScope(DirectoryInfo checkpointDirectory)
     {
         ArgumentNullException.ThrowIfNull(checkpointDirectory);
         checkpointDirectory.Create();
 
-        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web)
-        {
-            TypeInfoResolverChain =
-            {
-                AgentToolJsonContext.Default,
-                LearnFast.Contracts.Serialization.ContractsJsonContext.Default
-            }
-        };
-
         var store = new FileSystemJsonCheckpointStore(checkpointDirectory);
-        return new CookSmokeWorkflow.CheckpointScope(CheckpointManager.CreateJson(store, jsonOptions), store);
+        return new CookSmokeWorkflow.CheckpointScope(CheckpointManager.CreateJson(store, CachedCheckpointJsonOptions), store);
+    }
+
+    private static JsonSerializerOptions CreateCheckpointJsonOptions()
+    {
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        jsonOptions.TypeInfoResolverChain.Add(AgentToolJsonContext.Default);
+        jsonOptions.TypeInfoResolverChain.Add(LearnFast.Contracts.Serialization.ContractsJsonContext.Default);
+        return jsonOptions;
     }
 
     private sealed class PlanGateExecutor() : Executor<CookOutlinePayload, CookOutlinePayload>("cook_plan_gate")

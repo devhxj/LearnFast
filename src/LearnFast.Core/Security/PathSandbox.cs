@@ -1,10 +1,19 @@
+using System.Collections.Frozen;
+
 namespace LearnFast.Core.Security;
 
 /// <summary>
-/// 课程包目录路径沙箱：拒绝绝对路径、盘符、父级穿越与指向目录外的路径。
+/// 课程包目录路径沙箱：拒绝绝对路径、盘符、父级穿越、非法标识符及目录链路上的任何符号链接/重解析点。
 /// </summary>
 public static class PathSandbox
 {
+    private static readonly FrozenSet<string> WindowsReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
     public static string ResolveSafePath(string rootDirectory, string relativePath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
@@ -16,35 +25,51 @@ public static class PathSandbox
         if (Path.IsPathRooted(relativePath)
             || relativePath.StartsWith('/')
             || relativePath.StartsWith('\\')
-            || relativePath.Contains(':'))
+            || relativePath.Contains(':')
+            || relativePath.Contains('\0'))
         {
             throw new InvalidOperationException($"禁止使用绝对路径或驱动器路径: {relativePath}");
         }
 
         var normalizedRelative = relativePath.Replace('\\', '/');
-        if (normalizedRelative.Split('/').Any(seg => seg is ".." or ""))
+        foreach (var seg in normalizedRelative.Split('/'))
         {
-            throw new InvalidOperationException($"禁止路径穿越或非法空段: {relativePath}");
+            if (seg is "" or "." or "..")
+            {
+                throw new InvalidOperationException($"禁止路径穿越或非法路径段: {relativePath}");
+            }
         }
 
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var fullRoot = Path.GetFullPath(rootDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var fullCandidate = Path.GetFullPath(Path.Combine(fullRoot, normalizedRelative.Replace('/', Path.DirectorySeparatorChar)));
 
         var rootPrefix = fullRoot + Path.DirectorySeparatorChar;
-        if (!fullCandidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(fullCandidate, fullRoot, StringComparison.OrdinalIgnoreCase))
+        if (!fullCandidate.StartsWith(rootPrefix, pathComparison))
         {
             throw new InvalidOperationException($"解析路径越界: {relativePath}");
         }
 
-        // 若目标已存在且为重解析点（符号链接/联接点），拒绝访问。
-        if (File.Exists(fullCandidate) || Directory.Exists(fullCandidate))
+        // 逐级检查从目标到根目录之间的每一层已存在目录/文件，防止经中间符号链接目录读写目录外路径。
+        var probe = fullCandidate;
+        while (!string.IsNullOrEmpty(probe) && probe.Length > fullRoot.Length)
         {
-            var attrs = File.GetAttributes(fullCandidate);
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            if (File.Exists(probe) || Directory.Exists(probe))
             {
-                throw new InvalidOperationException($"禁止访问符号链接或重解析点: {relativePath}");
+                var attrs = File.GetAttributes(probe);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new InvalidOperationException($"禁止访问符号链接或重解析点: {relativePath}");
+                }
             }
+
+            var parent = Path.GetDirectoryName(probe);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, probe, pathComparison))
+            {
+                break;
+            }
+
+            probe = parent;
         }
 
         return fullCandidate;
@@ -53,12 +78,42 @@ public static class PathSandbox
     public static void ValidateSafeIdentifier(string id, string parameterName)
     {
         if (string.IsNullOrWhiteSpace(id)
+            || id is "." or ".."
             || id.Contains('/')
             || id.Contains('\\')
             || id.Contains("..", StringComparison.Ordinal)
-            || id.Contains(':'))
+            || id.Contains(':')
+            || id.EndsWith('.')
+            || id.EndsWith(' ')
+            || id.StartsWith(' ')
+            || ContainsControlOrIllegalFileNameChar(id))
         {
             throw new ArgumentException($"标识包含非法路径字符: {id}", parameterName);
         }
+
+        var baseName = id;
+        var dotIdx = baseName.IndexOf('.');
+        if (dotIdx >= 0)
+        {
+            baseName = baseName[..dotIdx];
+        }
+
+        if (WindowsReservedDeviceNames.Contains(baseName))
+        {
+            throw new ArgumentException($"标识不能使用系统保留设备名: {id}", parameterName);
+        }
+    }
+
+    private static bool ContainsControlOrIllegalFileNameChar(string id)
+    {
+        foreach (var ch in id)
+        {
+            if (ch < 0x20 || ch is '<' or '>' or '"' or '|' or '?' or '*')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

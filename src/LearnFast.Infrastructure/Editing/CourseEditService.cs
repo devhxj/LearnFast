@@ -162,37 +162,47 @@ public sealed class CourseEditService : ICourseEditService
                 continue;
             }
 
-            if (item.RelativePath.StartsWith("topics/", StringComparison.OrdinalIgnoreCase))
+            try
             {
-                var proposedTopic = JsonSerializer.Deserialize(item.ProposedText, ContractsJsonContext.Default.TopicFilePayload);
-                if (proposedTopic is null)
+                if (item.RelativePath.StartsWith("topics/", StringComparison.OrdinalIgnoreCase))
                 {
-                    updatedItems.Add(item with { Status = "failed", ErrorMessage = "主题 JSON 解析失败。" });
-                    continue;
-                }
+                    var proposedTopic = JsonSerializer.Deserialize(item.ProposedText, ContractsJsonContext.Default.TopicFilePayload);
+                    if (proposedTopic is null)
+                    {
+                        updatedItems.Add(item with { Status = "failed", ErrorMessage = "主题 JSON 解析失败。" });
+                        continue;
+                    }
 
-                // 再次运行答案自检守住不变量 4。
-                var badExercise = proposedTopic.Exercises
-                    .Select(ex => (ex.Id, Check: _gradingEngine.SelfCheckAnswerKey(ex)))
-                    .FirstOrDefault(r => r.Check.Outcome != LearnFastDomainConstants.GradingOutcomes.Correct);
-                if (badExercise.Id is not null)
+                    // 再次运行答案自检守住不变量 4。
+                    var badExercise = proposedTopic.Exercises
+                        .Select(ex => (ex.Id, Check: _gradingEngine.SelfCheckAnswerKey(ex)))
+                        .FirstOrDefault(r => r.Check.Outcome != LearnFastDomainConstants.GradingOutcomes.Correct);
+                    if (badExercise.Id is not null)
+                    {
+                        updatedItems.Add(item with { Status = "failed", ErrorMessage = $"题目 {badExercise.Id} 答案自检未通过：{badExercise.Check.Feedback}" });
+                        continue;
+                    }
+
+                    await _courseRepository.SaveTopicAsync(courseId, proposedTopic, item.BaselineHash, cancellationToken).ConfigureAwait(false);
+                }
+                else if (string.Equals(item.RelativePath, "course.json", StringComparison.OrdinalIgnoreCase))
                 {
-                    updatedItems.Add(item with { Status = "failed", ErrorMessage = $"题目 {badExercise.Id} 答案自检未通过：{badExercise.Check.Feedback}" });
-                    continue;
-                }
+                    var proposedManifest = JsonSerializer.Deserialize(item.ProposedText, ContractsJsonContext.Default.CourseManifestPayload);
+                    if (proposedManifest is null)
+                    {
+                        updatedItems.Add(item with { Status = "failed", ErrorMessage = "课程清单 JSON 解析失败。" });
+                        continue;
+                    }
 
-                await _courseRepository.SaveTopicAsync(courseId, proposedTopic, item.BaselineHash, cancellationToken).ConfigureAwait(false);
+                    await _courseRepository.SaveManifestAsync(proposedManifest, item.BaselineHash, cancellationToken).ConfigureAwait(false);
+                }
             }
-            else if (string.Equals(item.RelativePath, "course.json", StringComparison.OrdinalIgnoreCase))
+            catch (BaselineHashMismatchException)
             {
-                var proposedManifest = JsonSerializer.Deserialize(item.ProposedText, ContractsJsonContext.Default.CourseManifestPayload);
-                if (proposedManifest is null)
-                {
-                    updatedItems.Add(item with { Status = "failed", ErrorMessage = "课程清单 JSON 解析失败。" });
-                    continue;
-                }
-
-                await _courseRepository.SaveManifestAsync(proposedManifest, item.BaselineHash, cancellationToken).ConfigureAwait(false);
+                // 处理 TOCTOU 并发冲突：持久化 conflicted 状态而非中断整个计划。
+                updatedItems.Add(item with { Status = "conflicted", ErrorMessage = "保存期间文件已被外部修改（基线哈希冲突），已拒绝覆盖。" });
+                anyConflicted = true;
+                continue;
             }
 
             updatedItems.Add(item with { Status = "applied", ErrorMessage = null });
@@ -373,17 +383,11 @@ public sealed class CourseEditService : ICourseEditService
 
             var absPath = ResolveAllowedCourseTarget(courseDir, f.RelativePath);
             var bytes = System.Text.Encoding.UTF8.GetBytes(f.TargetMergedText);
-            var tmp = $"{absPath}.{Guid.NewGuid():N}.tmp";
-            var bak = absPath + ".bak";
-            await File.WriteAllBytesAsync(tmp, bytes, cancellationToken).ConfigureAwait(false);
-            if (File.Exists(absPath))
-            {
-                File.Replace(tmp, absPath, bak, ignoreMetadataErrors: true);
-            }
-            else
-            {
-                File.Move(tmp, absPath);
-            }
+            await AtomicJsonStore.WriteBytesAtomicAsync(
+                absPath,
+                bytes,
+                LearnFastDomainConstants.CurrentCourseSchemaVersion,
+                cancellationToken).ConfigureAwait(false);
 
             var applied = f with { Applied = true };
             updatedFiles.Add(applied);
@@ -460,6 +464,13 @@ public sealed class CourseEditService : ICourseEditService
         {
             var nextIndex = topic.Exercises.Count + 1;
             var newId = $"e_{planId}_{nextIndex:00}";
+            // 与 BuiltinSampleCourseFactory 一致：用 JsonDocument 直接构造并立即释放，避免反射路径（IL2026/IL3050）与池化缓冲泄漏。
+            JsonElement answerEl;
+            using (var ansDoc = JsonDocument.Parse("60"))
+            {
+                answerEl = ansDoc.RootElement.Clone();
+            }
+
             var added = new ExercisePayload
             {
                 Id = newId,
@@ -467,8 +478,7 @@ public sealed class CourseEditService : ICourseEditService
                 TopicId = topicId,
                 Difficulty = 3,
                 Prompt = $"【增量练习】根据「{instruction.Trim()}」计算 120° 的参考角（单位：度）。",
-                // 与 BuiltinSampleCourseFactory 一致：用 JsonDocument 直接构造，避免 JsonSerializer.SerializeToElement<T> 的反射路径（IL2026/IL3050，NativeAOT 下不可用）。
-                Answer = JsonDocument.Parse("60").RootElement.Clone(),
+                Answer = answerEl,
                 Tolerance = 0.01,
                 Unit = "度",
                 Hints = ["第二象限角的参考角为 180° - θ。"],

@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LearnFast.Contracts;
@@ -10,6 +12,7 @@ using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Capabilities;
 using LearnFast.Core.Cook;
+using LearnFast.Core.Security;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Persistence;
 
@@ -87,13 +90,16 @@ public sealed class CookOrchestrator
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        PathSandbox.ValidateSafeIdentifier(request.CourseId, nameof(request.CourseId));
+        PathSandbox.ValidateSafeIdentifier(request.RunId, nameof(request.RunId));
+
         if (!ActiveCourses.TryAdd(request.CourseId, 0))
         {
             throw new InvalidOperationException($"课程 {request.CourseId} 正在执行做熟运行，同一课程同时只允许一个运行实例。");
         }
 
         var courseDir = _repository.GetCourseDirectory(request.CourseId);
-        var runDir = Path.Combine(courseDir, "runs", request.RunId);
+        var runDir = PathSandbox.ResolveSafePath(courseDir, $"runs/{request.RunId}");
         Directory.CreateDirectory(runDir);
         var runJsonPath = Path.Combine(runDir, "run.json");
         var usageJsonPath = Path.Combine(runDir, "usage.json");
@@ -110,17 +116,22 @@ public sealed class CookOrchestrator
         var stateLock = new object();
 
         void ScheduleEmit<TPayload>(string channel, string kind, string? runKey, TPayload payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo) =>
-            pendingEmits.Add(EmitAsync(channel, kind, runKey, payload, typeInfo));
+            pendingEmits.Add(EmitWithSeqAsync(channel, kind, runKey, _ => payload, typeInfo));
 
-        async Task EmitAsync<TPayload>(string channel, string kind, string? runKey, TPayload payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo)
+        Task EmitAsync<TPayload>(string channel, string kind, string? runKey, TPayload payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo) =>
+            EmitWithSeqAsync(channel, kind, runKey, _ => payload, typeInfo);
+
+        async Task EmitWithSeqAsync<TPayload>(string channel, string kind, string? runKey, Func<long, TPayload> payloadFactory, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo)
         {
-            var seq = Interlocked.Increment(ref eventSeq);
-            var json = JsonSerializer.Serialize(payload, typeInfo);
-            var entry = new CookEventLogEntryPayload(seq, channel, request.RunId, runKey, kind, json, DateTimeOffset.UtcNow.ToString("O"));
-
+            TPayload payload;
             await eventLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
+                // 在同一串行锁内递增序号并落盘，确保 events.jsonl 序号严格单调且无跳号。
+                var seq = Interlocked.Increment(ref eventSeq);
+                payload = payloadFactory(seq);
+                var json = JsonSerializer.Serialize(payload, typeInfo);
+                var entry = new CookEventLogEntryPayload(seq, channel, request.RunId, runKey, kind, json, DateTimeOffset.UtcNow.ToString("O"));
                 await AtomicJsonStore.AppendLineAsync(eventsPath, entry, ContractsJsonContext.Default.CookEventLogEntryPayload, CancellationToken.None).ConfigureAwait(false);
             }
             finally
@@ -284,6 +295,14 @@ public sealed class CookOrchestrator
             var readyTopics = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             var activeWorkers = 0;
 
+            void RecordFatalStop(string endReason, string? pauseReason)
+            {
+                if (Interlocked.CompareExchange(ref fatalEndReason, endReason, null) is null)
+                {
+                    Volatile.Write(ref fatalPauseReason, pauseReason);
+                }
+            }
+
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -304,7 +323,7 @@ public sealed class CookOrchestrator
                     Interlocked.Increment(ref activeWorkers);
                     try
                     {
-                        if (fatalEndReason is not null)
+                        if (Volatile.Read(ref fatalEndReason) is not null)
                         {
                             return;
                         }
@@ -312,8 +331,7 @@ public sealed class CookOrchestrator
                         var guard = CheckGuards(request, initialCaps, budget);
                         if (!guard.Allowed)
                         {
-                            fatalEndReason = "paused";
-                            fatalPauseReason = guard.Reason;
+                            RecordFatalStop("paused", guard.Reason);
                             return;
                         }
 
@@ -334,15 +352,15 @@ public sealed class CookOrchestrator
                                 && string.Equals(prevKey, itemKey, StringComparison.Ordinal)
                                 && unitStatuses.TryGetValue(item.UnitId, out var prevStatus)
                                 && prevStatus == "completed"
-                                && HasReusableArtifact(state, item);
+                                && state.HasReusableArtifact(item.Kind);
                         }
 
                         if (canReuse)
                         {
                             Interlocked.Increment(ref reusedUnits);
-                            if (item.Kind == "exercises" && state.Exercises.Count > 0)
+                            if (item.Kind == "exercises")
                             {
-                                foreach (var ex in state.Exercises)
+                                foreach (var ex in state.GetExercisesSnapshot())
                                 {
                                     if (!state.HasReviewStatus(ex.Id))
                                     {
@@ -370,8 +388,7 @@ public sealed class CookOrchestrator
 
                         if (outcome.EndReason == LearnFastDomainConstants.RunEndReasons.RateLimited)
                         {
-                            fatalEndReason = LearnFastDomainConstants.RunEndReasons.RateLimited;
-                            fatalPauseReason = outcome.ErrorMessage ?? "触发限流停机，等待续跑。";
+                            RecordFatalStop(LearnFastDomainConstants.RunEndReasons.RateLimited, outcome.ErrorMessage ?? "触发限流停机，等待续跑。");
                             return;
                         }
 
@@ -395,12 +412,11 @@ public sealed class CookOrchestrator
                             await _repository.SaveTopicAsync(request.CourseId, state.ToTopicFilePayload(), expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
                         }
 
-                        var progSeq = Interlocked.Increment(ref eventSeq);
-                        await EmitAsync(
+                        await EmitWithSeqAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,
                             "progress",
                             item.UnitId,
-                            new CookProgressEventPayload(request.RunId, progSeq, item.Kind, item.Kind, item.UnitId, item.TopicId, unitFinalStatus),
+                            seq => new CookProgressEventPayload(request.RunId, seq, item.Kind, item.Kind, item.UnitId, item.TopicId, unitFinalStatus),
                             ContractsJsonContext.Default.CookProgressEventPayload).ConfigureAwait(false);
                     }
                     finally
@@ -420,20 +436,20 @@ public sealed class CookOrchestrator
                         await _repository.SaveTopicAsync(request.CourseId, topicPayload, expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
                         readyTopics[tid] = 0;
 
-                        var progSeq = Interlocked.Increment(ref eventSeq);
-                        await EmitAsync(
+                        await EmitWithSeqAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,
                             "topic_ready",
                             tid,
-                            new CookProgressEventPayload(request.RunId, progSeq, "assemble", "topic", tid, tid, "completed", LearnFastDomainConstants.TopicStatuses.Ready),
+                            seq => new CookProgressEventPayload(request.RunId, seq, "assemble", "topic", tid, tid, "completed", LearnFastDomainConstants.TopicStatuses.Ready),
                             ContractsJsonContext.Default.CookProgressEventPayload).ConfigureAwait(false);
                     }
                 }
 
-                if (fatalEndReason is not null)
+                var observedFatalEnd = Volatile.Read(ref fatalEndReason);
+                if (observedFatalEnd is not null)
                 {
                     return await PauseRunAsync(runJsonPath, usageJsonPath, request, outline, reuseKeys, unitStatuses, budget, roleUsage,
-                        fatalEndReason, fatalPauseReason, readyTopics.Count, outline.Topics.Count, reusedUnits, executedUnits).ConfigureAwait(false);
+                        observedFatalEnd, Volatile.Read(ref fatalPauseReason), readyTopics.Count, outline.Topics.Count, reusedUnits, executedUnits).ConfigureAwait(false);
                 }
             }
 
@@ -519,7 +535,7 @@ public sealed class CookOrchestrator
         CancellationToken cancellationToken)
     {
         var session = new DraftSession(request.CourseId, request.RunId);
-        var callbacks = BuildReadCallbacks(request.CourseId, request.Sources);
+        var callbacks = BuildReadCallbacks(request.CourseId, request.Sources, session);
 
         (string roleName, string submitTool, string instructions, string prompt) = item.Kind switch
         {
@@ -650,7 +666,7 @@ public sealed class CookOrchestrator
         }
     }
 
-    private CookReadOnlyToolCallbacks BuildReadCallbacks(string courseId, IReadOnlyList<SourceManifestPayload> sources)
+    private CookReadOnlyToolCallbacks BuildReadCallbacks(string courseId, IReadOnlyList<SourceManifestPayload> sources, DraftSession? session = null)
     {
         var primarySource = sources.FirstOrDefault(s => s.Pages.Any(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed));
         var primaryPage = primarySource?.Pages.FirstOrDefault(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed);
@@ -658,24 +674,42 @@ public sealed class CookOrchestrator
             ? $"cit_{primarySource.SourceId}_p{primaryPage.PageNumber}"
             : "cit_default";
 
+        if (session is not null && primarySource is not null && primaryPage is not null)
+        {
+            var defaultQuote = primaryPage.Text.Length > 100 ? primaryPage.Text[..100] : primaryPage.Text;
+            session.RegisterEvidenceCitations([
+                new KeyValuePair<string, CitationPayload>(
+                    defaultCitationId,
+                    new CitationPayload { SourceId = primarySource.SourceId, Locator = new SourceLocatorPayload { Kind = "page", Page = primaryPage.PageNumber }, Quote = defaultQuote })
+            ]);
+        }
+
         async Task<(string Json, IReadOnlyList<string> Ids)> SearchAsync(string query, CancellationToken ct)
         {
             var hits = await _retrieval.SearchAsync(courseId, query, topK: 8, candidates: 20, ct).ConfigureAwait(false);
             var ids = new List<string>();
+            var evidencePairs = new List<KeyValuePair<string, CitationPayload>>();
             var sb = new StringBuilder();
             foreach (var h in hits)
             {
                 var cid = $"cit_{h.SourceId}_p{h.Locator.Page ?? h.Locator.Slide ?? 1}";
                 ids.Add(cid);
+                var quote = h.Text.Length > 100 ? h.Text[..100] : h.Text;
+                evidencePairs.Add(new KeyValuePair<string, CitationPayload>(cid, new CitationPayload { SourceId = h.SourceId, Locator = h.Locator, Quote = quote }));
                 sb.AppendLine($"[{cid}] {h.Text}");
             }
 
             if (ids.Count == 0 && primarySource is not null && primaryPage is not null)
             {
                 ids.Add(defaultCitationId);
+                var quote = primaryPage.Text.Length > 100 ? primaryPage.Text[..100] : primaryPage.Text;
+                evidencePairs.Add(new KeyValuePair<string, CitationPayload>(
+                    defaultCitationId,
+                    new CitationPayload { SourceId = primarySource.SourceId, Locator = new SourceLocatorPayload { Kind = "page", Page = primaryPage.PageNumber }, Quote = quote }));
                 sb.AppendLine($"[{defaultCitationId}] {primaryPage.Text}");
             }
 
+            session?.RegisterEvidenceCitations(evidencePairs);
             return (ReuseKeyCalculator.WrapUntrustedSourceFence("search_results", sb.ToString()), ids);
         }
 
@@ -689,6 +723,10 @@ public sealed class CookOrchestrator
             }
 
             var cid = $"cit_{src.SourceId}_p{pg.PageNumber}";
+            var quote = pg.Text.Length > 100 ? pg.Text[..100] : pg.Text;
+            session?.RegisterEvidenceCitations([
+                new KeyValuePair<string, CitationPayload>(cid, new CitationPayload { SourceId = src.SourceId, Locator = new SourceLocatorPayload { Kind = "page", Page = pg.PageNumber }, Quote = quote })
+            ]);
             return Task.FromResult<(string, IReadOnlyList<string>)>((pg.Text, [cid]));
         }
 
@@ -706,8 +744,11 @@ public sealed class CookOrchestrator
         sb.AppendLine($"题干：{ex.Prompt}");
         if (ex.Options is { Count: > 0 } opts)
         {
-            // 按题目 ID 确定性打乱选项顺序，防止审题者受默认位置偏差影响。
-            var rng = new Random(StringComparer.Ordinal.GetHashCode(ex.Id));
+            // 按题目 ID 的确定性 SHA-256 种子打乱选项顺序（避免 .NET 进程级随机 String.GetHashCode 破坏跨进程确定性）。
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(Encoding.UTF8.GetBytes(ex.Id), hash);
+            var deterministicSeed = BinaryPrimitives.ReadInt32LittleEndian(hash);
+            var rng = new Random(deterministicSeed);
             var indices = Enumerable.Range(0, opts.Count).OrderBy(_ => rng.Next()).ToList();
             for (var i = 0; i < indices.Count; i++)
             {
@@ -841,6 +882,25 @@ public sealed class CookOrchestrator
             }
         }
 
+        public bool HasReusableArtifact(string kind)
+        {
+            lock (_lock)
+            {
+                return kind switch
+                {
+                    "lesson" => Lessons.Count > 0,
+                    "exercises" => Exercises.Count > 0,
+                    "cards" => Cards.Count > 0,
+                    _ => false
+                };
+            }
+        }
+
+        public IReadOnlyList<ExercisePayload> GetExercisesSnapshot()
+        {
+            lock (_lock) return Exercises.ToList();
+        }
+
         public bool HasReviewStatus(string exerciseId)
         {
             lock (_lock) return _reviewStatus.ContainsKey(exerciseId);
@@ -899,12 +959,20 @@ public sealed class CookOrchestrator
     private sealed class DraftSession(string courseId, string runId) : ICookDraftSession
     {
         private readonly HashSet<string> _allowed = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, CitationPayload> _evidenceCitations = new(StringComparer.Ordinal);
         private readonly object _sync = new();
         private int _rejections;
 
         public string CourseId { get; } = courseId;
         public string RunId { get; } = runId;
-        public IReadOnlySet<string> AllowedEvidenceCitationIds => _allowed;
+        public IReadOnlySet<string> AllowedEvidenceCitationIds
+        {
+            get { lock (_sync) return new HashSet<string>(_allowed, StringComparer.Ordinal); }
+        }
+        public IReadOnlyDictionary<string, CitationPayload>? AllowedEvidenceCitations
+        {
+            get { lock (_sync) return _evidenceCitations.Count > 0 ? new Dictionary<string, CitationPayload>(_evidenceCitations, StringComparer.Ordinal) : null; }
+        }
         public int ValidationRejections => Volatile.Read(ref _rejections);
         public CookOutlinePayload? Outline { get; private set; }
         public CookDraftLessonPayload? LessonDraft { get; private set; }
@@ -920,6 +988,21 @@ public sealed class CookOrchestrator
                 foreach (var id in citationIds)
                 {
                     if (!string.IsNullOrWhiteSpace(id)) _allowed.Add(id);
+                }
+            }
+        }
+
+        public void RegisterEvidenceCitations(IEnumerable<KeyValuePair<string, CitationPayload>> citations)
+        {
+            lock (_sync)
+            {
+                foreach (var (id, payload) in citations)
+                {
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        _allowed.Add(id);
+                        _evidenceCitations.TryAdd(id, payload);
+                    }
                 }
             }
         }

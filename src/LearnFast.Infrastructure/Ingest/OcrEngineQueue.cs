@@ -155,9 +155,23 @@ public sealed class OcrEngineQueue : IDisposable
             return;
         }
 
-        _disposed = true;
-        _engine?.Dispose();
-        _engine = null;
-        _gate.Dispose();
+        // 先获取推理信号量再释放底层原生 OCR 引擎，避免与进行中的 RecognizeBgr24Async 发生竞态释放。
+        _gate.Wait();
+        try
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _engine?.Dispose();
+            _engine = null;
+        }
+        finally
+        {
+            _gate.Release();
+            _gate.Dispose();
+        }
     }
 }

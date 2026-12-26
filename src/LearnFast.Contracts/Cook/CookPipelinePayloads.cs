@@ -111,11 +111,15 @@ public sealed record CookRunRecordPayload
     public Dictionary<string, string> UnitReuseKeys { get; init; } = [];
     public Dictionary<string, string> UnitStatuses { get; init; } = [];
     public CookOutlinePayload? ApprovedOutline { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
 /// <summary>按角色累计的 Token 与费用汇总（<c>runs/&lt;runId&gt;/usage.json</c>）。</summary>
 public sealed record CookRoleUsagePayload(int Calls, long InputTokens, long OutputTokens, long CachedInputTokens);
 
+/// <summary>单次做熟运行的总 Token 与费用汇总（<c>runs/&lt;runId&gt;/usage.json</c>）。</summary>
 public sealed record CookUsageSummaryPayload
 {
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
@@ -127,6 +131,9 @@ public sealed record CookUsageSummaryPayload
     public decimal? KnownCostSpent { get; init; }
     public bool HasUnknownPriceUsage { get; init; }
     public Dictionary<string, CookRoleUsagePayload> ByRole { get; init; } = [];
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
 /// <summary>做熟事件日志条目（<c>runs/&lt;runId&gt;/events.jsonl</c>）。</summary>

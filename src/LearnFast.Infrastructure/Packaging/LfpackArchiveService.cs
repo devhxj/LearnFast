@@ -1,5 +1,8 @@
+using System.Buffers;
+using System.Collections.Frozen;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using LearnFast.Contracts;
 using LearnFast.Contracts.App;
@@ -8,6 +11,7 @@ using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Security;
+using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Persistence;
 
 namespace LearnFast.Infrastructure.Packaging;
@@ -17,19 +21,20 @@ namespace LearnFast.Infrastructure.Packaging;
 /// </summary>
 /// <remarks>
 /// 导出严格按封闭清单打包，不含密钥、模型配置、<c>.git</c>、检索索引与 <c>tts-cache</c>，进度可选，且不传播 <c>origin: "external"</c>；
-/// 导入强校验 <c>schema_version</c>、拒绝路径穿越/符号链接/超限解压/未授权扩展名，强制打上 <c>origin: "external"</c> 并在本机重建索引。
+/// 导入强校验清单与各文件大小上限（防 ZIP 炸弹）、全部 JSON <c>schema_version</c>、全部 <c>.svg</c> 安全子集，拒绝路径穿越/符号链接/重名条目/覆盖已有课程，强制打上 <c>origin: "external"</c> 并原子落盘。
 /// </remarks>
 public sealed class LfpackArchiveService
 {
     public const string ManifestEntryName = "lfpack_manifest.json";
     public const int DefaultMaxEntries = 1000;
+    public const long DefaultMaxManifestBytes = 2L * 1024 * 1024;
     public const long DefaultMaxSingleEntryBytes = 50L * 1024 * 1024;
     public const long DefaultMaxTotalBytes = 200L * 1024 * 1024;
 
-    private static readonly HashSet<string> ForbiddenExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> ForbiddenExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         ".enc", ".dll", ".exe", ".ps1", ".bat", ".cmd", ".sh", ".js", ".vbs", ".tmp", ".bak", ".pdb"
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly ICourseRepository _repository;
     private readonly IRetrievalService? _retrievalService;
@@ -94,24 +99,37 @@ public sealed class LfpackArchiveService
         }
 
         var tmpPath = $"{outputPath}.{Guid.NewGuid():N}.tmp";
-        await using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false))
+        try
         {
-            var manifestEntry = zip.CreateEntry(ManifestEntryName, CompressionLevel.Optimal);
-            await using (var ms = manifestEntry.Open())
+            await using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, useAsync: true))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false))
             {
-                await JsonSerializer.SerializeAsync(ms, packManifest, ContractsJsonContext.Default.LfpackManifestPayload, cancellationToken).ConfigureAwait(false);
+                var manifestEntry = zip.CreateEntry(ManifestEntryName, CompressionLevel.Optimal);
+                await using (var ms = manifestEntry.Open())
+                {
+                    await JsonSerializer.SerializeAsync(ms, packManifest, ContractsJsonContext.Default.LfpackManifestPayload, cancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (var (rel, bytes) in collected)
+                {
+                    var entry = zip.CreateEntry(rel, CompressionLevel.Optimal);
+                    await using var es = entry.Open();
+                    await es.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                }
             }
 
-            foreach (var (rel, bytes) in collected)
+            File.Move(tmpPath, outputPath, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(tmpPath))
             {
-                var entry = zip.CreateEntry(rel, CompressionLevel.Optimal);
-                await using var es = entry.Open();
-                await es.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                try { File.Delete(tmpPath); } catch { }
             }
+
+            throw;
         }
 
-        File.Move(tmpPath, outputPath, overwrite: true);
         return packManifest;
     }
 
@@ -139,38 +157,56 @@ public sealed class LfpackArchiveService
         var manifestEntry = zip.GetEntry(ManifestEntryName)
             ?? throw new InvalidOperationException("课程包缺少封闭清单 lfpack_manifest.json。");
 
-        LfpackManifestPayload packManifest;
-        await using (var ms = manifestEntry.Open())
-        {
-            var parsed = await JsonSerializer.DeserializeAsync(
-                ms,
-                ContractsJsonContext.Default.LfpackManifestPayload,
-                cancellationToken).ConfigureAwait(false);
-            packManifest = parsed ?? throw new InvalidOperationException("课程包清单损坏。");
-        }
+        // 先对清单本身执行限流读取，防止恶意压缩炸弹在反序列化前耗尽内存。
+        var manifestBytes = await ReadWithLimitAsync(manifestEntry, Math.Min(DefaultMaxManifestBytes, maxSingleEntryBytes), cancellationToken).ConfigureAwait(false);
+        var packManifest = JsonSerializer.Deserialize(manifestBytes, ContractsJsonContext.Default.LfpackManifestPayload)
+            ?? throw new InvalidOperationException("课程包清单损坏。");
 
         if (packManifest.SchemaVersion > LearnFastDomainConstants.CurrentCourseSchemaVersion)
         {
             throw new SchemaVersionMismatchException(lfpackPath, packManifest.SchemaVersion, LearnFastDomainConstants.CurrentCourseSchemaVersion);
         }
 
-        var declared = packManifest.Entries.ToDictionary(e => e.RelativePath, StringComparer.OrdinalIgnoreCase);
-        var targetCourseId = !string.IsNullOrWhiteSpace(newCourseId) ? newCourseId : $"{packManifest.CourseId}-imp-{Guid.NewGuid():N}"[..Math.Min(32, packManifest.CourseId.Length + 12)];
+        var declared = new Dictionary<string, LfpackEntryPayload>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in packManifest.Entries)
+        {
+            if (!declared.TryAdd(item.RelativePath, item))
+            {
+                throw new InvalidOperationException($"课程包清单存在重复路径声明：{item.RelativePath}");
+            }
+        }
+
+        var targetCourseId = BuildSafeImportedCourseId(packManifest.CourseId, newCourseId);
         PathSandbox.ValidateSafeIdentifier(targetCourseId, nameof(targetCourseId));
         var targetDir = _repository.GetCourseDirectory(targetCourseId);
+        if (Directory.Exists(targetDir))
+        {
+            throw new InvalidOperationException($"目标课程目录已存在（{targetCourseId}），已拒绝覆盖现有本地课程。");
+        }
 
-        long totalBytesRead = 0;
+        long totalBytesRead = manifestBytes.LongLength;
         var stagedFiles = new List<(string RelPath, byte[] Bytes)>();
+        var seenZipPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var entry in zip.Entries)
         {
             if (string.Equals(entry.FullName, ManifestEntryName, StringComparison.OrdinalIgnoreCase))
             {
+                if (!seenZipPaths.Add(ManifestEntryName))
+                {
+                    throw new InvalidOperationException("课程包包含重复清单条目 lfpack_manifest.json。");
+                }
+
                 continue;
             }
 
             ValidateArchiveEntrySafety(entry);
             var normalized = entry.FullName.Replace('\\', '/');
+            if (!seenZipPaths.Add(normalized))
+            {
+                throw new InvalidOperationException($"课程包包含重复压缩条目：{normalized}");
+            }
+
             if (!declared.TryGetValue(normalized, out var expectedMeta))
             {
                 throw new InvalidOperationException($"课程包包含未在封闭清单声明的文件：{normalized}");
@@ -194,6 +230,23 @@ public sealed class LfpackArchiveService
                 throw new InvalidOperationException($"课程包文件校验和不一致：{normalized}");
             }
 
+            if (normalized.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                var entrySchema = AtomicJsonStore.TryPeekSchemaVersion(bytes);
+                if (entrySchema is { } ver && ver > LearnFastDomainConstants.CurrentCourseSchemaVersion)
+                {
+                    throw new SchemaVersionMismatchException(normalized, ver, LearnFastDomainConstants.CurrentCourseSchemaVersion);
+                }
+            }
+            else if (normalized.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+            {
+                var svgCheck = SvgProfileValidator.Validate(Encoding.UTF8.GetString(bytes));
+                if (!svgCheck.IsValid)
+                {
+                    throw new InvalidOperationException($"课程包包含不安全的 SVG 资源 {normalized}：{svgCheck.Issues[0].Message}");
+                }
+            }
+
             stagedFiles.Add((normalized, bytes));
         }
 
@@ -201,12 +254,6 @@ public sealed class LfpackArchiveService
         if (courseFile.Bytes is null)
         {
             throw new InvalidOperationException("课程包缺少 course.json。");
-        }
-
-        var onDiskSchema = AtomicJsonStore.TryPeekSchemaVersion(courseFile.Bytes);
-        if (onDiskSchema is { } ver && ver > LearnFastDomainConstants.CurrentCourseSchemaVersion)
-        {
-            throw new SchemaVersionMismatchException("course.json", ver, LearnFastDomainConstants.CurrentCourseSchemaVersion);
         }
 
         var rawManifest = JsonSerializer.Deserialize(courseFile.Bytes, ContractsJsonContext.Default.CourseManifestPayload)
@@ -219,22 +266,40 @@ public sealed class LfpackArchiveService
             Origin = LearnFastDomainConstants.CourseOrigins.External
         };
 
-        Directory.CreateDirectory(targetDir);
-        foreach (var (rel, bytes) in stagedFiles)
+        // 先落盘到临时暂存目录再整体原子移入目标课程目录，失败时彻底清理不留半成品目录。
+        var parentRoot = Path.GetDirectoryName(targetDir)!;
+        Directory.CreateDirectory(parentRoot);
+        var stagingDir = Path.Combine(parentRoot, $".staging-{targetCourseId}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stagingDir);
+        try
         {
-            if (string.Equals(rel, "course.json", StringComparison.OrdinalIgnoreCase))
+            foreach (var (rel, bytes) in stagedFiles)
             {
-                continue;
+                if (string.Equals(rel, "course.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var absTarget = PathSandbox.ResolveSafePath(stagingDir, rel);
+                var parent = Path.GetDirectoryName(absTarget);
+                if (!string.IsNullOrEmpty(parent))
+                {
+                    Directory.CreateDirectory(parent);
+                }
+
+                await File.WriteAllBytesAsync(absTarget, bytes, cancellationToken).ConfigureAwait(false);
             }
 
-            var absTarget = PathSandbox.ResolveSafePath(targetDir, rel);
-            var parent = Path.GetDirectoryName(absTarget);
-            if (!string.IsNullOrEmpty(parent))
+            Directory.Move(stagingDir, targetDir);
+        }
+        catch
+        {
+            if (Directory.Exists(stagingDir))
             {
-                Directory.CreateDirectory(parent);
+                try { Directory.Delete(stagingDir, recursive: true); } catch { }
             }
 
-            await File.WriteAllBytesAsync(absTarget, bytes, cancellationToken).ConfigureAwait(false);
+            throw;
         }
 
         await _repository.SaveManifestAsync(importedManifest, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -321,25 +386,50 @@ public sealed class LfpackArchiveService
         }
     }
 
+    private static string BuildSafeImportedCourseId(string? rawCourseId, string? explicitCourseId)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitCourseId))
+        {
+            return explicitCourseId.Trim();
+        }
+
+        // 先截断前缀再拼接随机后缀，确保长 CourseId 绝不会截掉随机段导致与已有本地课程冲突。
+        var cleaned = new string((rawCourseId ?? "course").Where(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_').ToArray());
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            cleaned = "course";
+        }
+
+        var prefix = cleaned.Length > 20 ? cleaned[..20] : cleaned;
+        return $"{prefix}-imp-{Guid.NewGuid():N}"[..(prefix.Length + 13)];
+    }
+
     private static async Task<byte[]> ReadWithLimitAsync(ZipArchiveEntry entry, long maxBytes, CancellationToken ct)
     {
         await using var es = entry.Open();
         using var ms = new MemoryStream();
-        var buffer = new byte[8192];
-        long total = 0;
-        int read;
-        while ((read = await es.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        var buffer = ArrayPool<byte>.Shared.Rent(8192);
+        try
         {
-            total += read;
-            if (total > maxBytes)
+            long total = 0;
+            int read;
+            while ((read = await es.ReadAsync(buffer.AsMemory(0, 8192), ct).ConfigureAwait(false)) > 0)
             {
-                throw new InvalidOperationException($"单个文件解压超过安全上限（{maxBytes} 字节）：{entry.FullName}");
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new InvalidOperationException($"单个文件解压超过安全上限（{maxBytes} 字节）：{entry.FullName}");
+                }
+
+                ms.Write(buffer, 0, read);
             }
 
-            ms.Write(buffer, 0, read);
+            return ms.ToArray();
         }
-
-        return ms.ToArray();
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static string ComputeSha256(byte[] bytes) =>

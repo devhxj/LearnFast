@@ -10,7 +10,7 @@ public sealed record SourceManifestPayload
     public required string SourceId { get; init; }
     public required string Title { get; init; }
     public required string SourceKind { get; init; }
-    public string TrustLevel { get; init; } = "other";
+    public string TrustLevel { get; init; } = LearnFastDomainConstants.TrustLevels.Other;
     public required string RawSha256 { get; init; }
     public string? ConfirmedRawSha256 { get; init; }
     public string? RawFileName { get; init; }
@@ -32,6 +32,9 @@ public sealed record SourcePagePayload
     public IReadOnlyList<OcrLinePayload> Lines { get; init; } = [];
     public IReadOnlyList<FormulaRegionPayload> FormulaRegions { get; init; } = [];
     public IReadOnlyList<FigureRegionPayload> FigureRegions { get; init; } = [];
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
 /// <summary>识别文字行与归一化坐标框。</summary>

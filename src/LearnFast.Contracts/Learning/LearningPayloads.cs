@@ -96,6 +96,9 @@ public sealed record ExamInstancePayload
     public IReadOnlyList<string> FlaggedQuestionIds { get; init; } = [];
     public double? TotalScore { get; init; }
     public Dictionary<string, double>? TopicScores { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
 /// <summary>跨课程今日学习清单输出。</summary>

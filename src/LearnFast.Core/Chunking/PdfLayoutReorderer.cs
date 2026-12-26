@@ -49,14 +49,22 @@ public static partial class PdfLayoutReorderer
             var h = Math.Max(0.004, ch.Y1 - ch.Y0);
             List<RawPdfCharBox>? target = null;
 
-            foreach (var bucket in lineBuckets)
+            // sorted 已按垂直中心升序排列，自末尾向前扫描并在垂直距离超过行高阈值时立即终止。
+            for (var bIdx = lineBuckets.Count - 1; bIdx >= 0; bIdx--)
             {
+                var bucket = lineBuckets[bIdx];
                 var refChar = bucket[^1];
                 var refMidY = 0.5 * (refChar.Y0 + refChar.Y1);
                 var refH = Math.Max(0.004, refChar.Y1 - refChar.Y0);
-                if (Math.Abs(midY - refMidY) <= Math.Max(h, refH) * 0.55)
+                var deltaY = midY - refMidY;
+                if (Math.Abs(deltaY) <= Math.Max(h, refH) * 0.55)
                 {
                     target = bucket;
+                    break;
+                }
+
+                if (deltaY > Math.Max(h, refH) * 2.0)
+                {
                     break;
                 }
             }
@@ -160,17 +168,34 @@ public static partial class PdfLayoutReorderer
         {
             var bodyTop = Math.Min(left.Min(l => l.Y0), right.Min(l => l.Y0));
             var bodyBottom = Math.Max(left.Max(l => l.Y1), right.Max(l => l.Y1));
-            var topSpan = spanning.Where(l => l.Y1 <= bodyTop + 0.02).OrderBy(l => l.Y0).ThenBy(l => l.X0);
-            var midSpan = spanning.Where(l => l.Y1 > bodyTop + 0.02 && l.Y0 < bodyBottom - 0.02).OrderBy(l => l.Y0).ThenBy(l => l.X0);
-            var bottomSpan = spanning.Where(l => l.Y0 >= bodyBottom - 0.02).OrderBy(l => l.Y0).ThenBy(l => l.X0);
+            var topSpan = new List<RawPdfLine>();
+            var midSpan = new List<RawPdfLine>();
+            var bottomSpan = new List<RawPdfLine>();
+
+            // 单遍互斥分类，防止 bodyHeight < 0.04 时 topSpan 与 bottomSpan 同时命中导致同一行重复输出。
+            foreach (var line in spanning)
+            {
+                if (line.Y1 <= bodyTop + 0.02)
+                {
+                    topSpan.Add(line);
+                }
+                else if (line.Y0 >= bodyBottom - 0.02)
+                {
+                    bottomSpan.Add(line);
+                }
+                else
+                {
+                    midSpan.Add(line);
+                }
+            }
 
             var result = new List<RawPdfLine>(lines.Count);
-            result.AddRange(topSpan);
+            result.AddRange(topSpan.OrderBy(l => l.Y0).ThenBy(l => l.X0));
             result.AddRange(left.OrderBy(l => l.Y0).ThenBy(l => l.X0));
             result.AddRange(right.OrderBy(l => l.Y0).ThenBy(l => l.X0));
             // 极少数跨栏公式或插图标题放在主体后保留，不丢失信息。
-            result.AddRange(midSpan);
-            result.AddRange(bottomSpan);
+            result.AddRange(midSpan.OrderBy(l => l.Y0).ThenBy(l => l.X0));
+            result.AddRange(bottomSpan.OrderBy(l => l.Y0).ThenBy(l => l.X0));
             return result;
         }
 

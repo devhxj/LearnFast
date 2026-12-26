@@ -105,7 +105,7 @@ public sealed class StandardChatCompletionClient : IChatClient
 
         if (httpClient is null)
         {
-            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _http = SafeHttpClientFactory.CreatePublicHttpsClient();
             _ownsHttp = true;
         }
         else
@@ -155,6 +155,7 @@ public sealed class StandardChatCompletionClient : IChatClient
 
         var eventName = string.Empty;
         var toolArgsBuffers = new Dictionary<int, (string CallId, string Name, StringBuilder Args)>();
+        var sawLengthFinish = false;
 
         while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
@@ -178,40 +179,68 @@ public sealed class StandardChatCompletionClient : IChatClient
 
             foreach (var update in ParseSseEvent(protocol, eventName, data, config.Model, toolArgsBuffers, _memory))
             {
+                if (update.FinishReason == ChatFinishReason.Length)
+                {
+                    sawLengthFinish = true;
+                }
+
                 yield return update;
             }
         }
 
-        // 若 SSE 结束时有累积未刷出的工具调用参数，统一完整产出（禁止半截执行）。
-        foreach (var (_, (callId, name, argsSb)) in toolArgsBuffers.OrderBy(kv => kv.Key))
+        // 若 SSE 结束时有累积未刷出的工具调用参数，仅在未因长度上限截断时产出（被截断的残缺参数禁止执行）。
+        if (!sawLengthFinish)
         {
-            var dict = ParseJsonObjectToDict(argsSb.ToString());
-            yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent(callId, name, dict)])
+            foreach (var (_, (callId, name, argsSb)) in toolArgsBuffers.OrderBy(kv => kv.Key))
             {
-                FinishReason = ChatFinishReason.ToolCalls,
-                ModelId = config.Model
-            };
+                var dict = ParseJsonObjectToDict(argsSb.ToString());
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent(callId, name, dict)])
+                {
+                    FinishReason = ChatFinishReason.ToolCalls,
+                    ModelId = config.Model
+                };
+            }
         }
     }
 
-    /// <summary>探测当前文本模型是否真实支持工具调用（设置页「检测工具调用」入口复用）。</summary>
+    /// <summary>探测当前文本模型是否真实支持工具调用（设置页「检测工具调用」入口复用，纯静态 Schema，NativeAOT 安全）。</summary>
     public async Task<bool> ProbeToolSupportAsync(CancellationToken cancellationToken = default)
     {
-        var probeTool = AIFunctionFactory.Create(
-            (string ping) => ping,
-            name: "learnfast_probe",
-            description: "Connectivity probe tool. Always call this tool with ping='ok'.");
         var messages = new[] { new ChatMessage(ChatRole.User, "Call learnfast_probe with ping='ok'.") };
-        var opts = new ChatOptions { Tools = [probeTool], MaxOutputTokens = 128 };
+        var opts = new ChatOptions { Tools = [ProbeToolInstance], MaxOutputTokens = 128 };
         try
         {
             var resp = await GetResponseAsync(messages, opts, cancellationToken).ConfigureAwait(false);
             return resp.Messages.SelectMany(m => m.Contents).Any(c => c is FunctionCallContent);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
             return false;
         }
+    }
+
+    private static readonly AIFunction ProbeToolInstance = new StaticProbeFunction();
+
+    private sealed class StaticProbeFunction : AIFunction
+    {
+        private static readonly JsonElement Schema = CreateSchema();
+
+        private static JsonElement CreateSchema()
+        {
+            using var doc = JsonDocument.Parse("""{"type":"object","properties":{"ping":{"type":"string"}},"required":["ping"]}""");
+            return doc.RootElement.Clone();
+        }
+
+        public override string Name => "learnfast_probe";
+        public override string Description => "Connectivity probe tool. Always call this tool with ping='ok'.";
+        public override JsonElement JsonSchema => Schema;
+
+        protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<object?>(arguments.TryGetValue("ping", out var val) ? val?.ToString() : "ok");
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
@@ -274,36 +303,50 @@ public sealed class StandardChatCompletionClient : IChatClient
             return resp;
         }
 
-        var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        var status = resp.StatusCode;
+        string body;
+        HttpStatusCode status;
+        TimeSpan? retryAfter;
+        try
+        {
+            body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            status = resp.StatusCode;
+            retryAfter = ExtractRetryAfter(resp.Headers.RetryAfter);
+        }
+        finally
+        {
+            resp.Dispose();
+        }
 
-        // 若服务端拒收可选参数 reasoning_effort，记住并去参数重试一次。
+        // 若服务端拒收可选参数 reasoning_effort，记住并去参数重试一次（同样遵守配置摘要校验与起点节流）。
         if (status == HttpStatusCode.BadRequest
             && !string.IsNullOrWhiteSpace(config.ReasoningEffort)
             && !_memory.IsParameterRejected(config.ProviderKey, "reasoning_effort")
             && body.Contains("reasoning", StringComparison.OrdinalIgnoreCase))
         {
-            resp.Dispose();
             _memory.MarkParameterRejected(config.ProviderKey, "reasoning_effort");
-            using var retryReq = BuildHttpRequest(config, protocol, messages, options, stream);
+            var latestConfig = VerifyConfigUnchanged();
+            await _pacer.WaitTurnAsync(latestConfig.ProviderKey, cancellationToken).ConfigureAwait(false);
+            using var retryReq = BuildHttpRequest(latestConfig, protocol, messages, options, stream);
             var retryResp = await _http.SendAsync(retryReq, stream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
             if (retryResp.IsSuccessStatusCode)
             {
                 return retryResp;
             }
 
-            body = await retryResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            status = retryResp.StatusCode;
-            retryResp.Dispose();
-        }
-        else
-        {
-            resp.Dispose();
+            try
+            {
+                body = await retryResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                status = retryResp.StatusCode;
+                retryAfter = ExtractRetryAfter(retryResp.Headers.RetryAfter);
+            }
+            finally
+            {
+                retryResp.Dispose();
+            }
         }
 
         if (status == HttpStatusCode.TooManyRequests)
         {
-            var retryAfter = resp.Headers.RetryAfter?.Delta;
             throw new LlmRateLimitException($"供应商限流 (429)：{TruncateForLog(body)}", retryAfter);
         }
 
@@ -315,6 +358,27 @@ public sealed class StandardChatCompletionClient : IChatClient
         }
 
         throw new HttpRequestException($"模型请求失败 ({(int)status})：{TruncateForLog(body)}", null, status);
+    }
+
+    private static TimeSpan? ExtractRetryAfter(RetryConditionHeaderValue? header)
+    {
+        if (header is null)
+        {
+            return null;
+        }
+
+        if (header.Delta is { } delta)
+        {
+            return delta;
+        }
+
+        if (header.Date is { } date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
+        }
+
+        return null;
     }
 
     private HttpRequestMessage BuildHttpRequest(

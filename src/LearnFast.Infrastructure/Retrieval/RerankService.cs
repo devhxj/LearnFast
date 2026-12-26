@@ -27,7 +27,7 @@ public sealed class RerankService : IRerankService, IDisposable
         _config = config;
         if (httpClient is null)
         {
-            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _http = SafeHttpClientFactory.CreatePublicHttpsClient();
             _ownsHttp = true;
         }
         else
@@ -100,9 +100,13 @@ public sealed class RerankService : IRerankService, IDisposable
                 .Select(r => new RerankScoreItem(r.Index, r.RelevanceScore))
                 .ToList();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
-            // 重排失败或超时必须静默回退到 RRF 原序。
+            // 重排失败或自身超时必须静默回退到 RRF 原序。
             return null;
         }
     }

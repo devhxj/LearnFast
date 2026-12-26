@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 
@@ -75,10 +76,10 @@ public sealed record DiagramValidationResult(bool IsValid, IReadOnlyList<string>
 /// </summary>
 public static class DiagramSerializer
 {
-    private static readonly HashSet<string> AllowedTokens = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> AllowedTokens = new HashSet<string>(StringComparer.Ordinal)
     {
         "paper", "card", "ink", "muted_ink", "cinnabar", "indigo", "moss", "ochre"
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     public static DiagramValidationResult Validate(DiagramSpec spec)
     {
@@ -110,9 +111,14 @@ public static class DiagramSerializer
                 errors.Add($"原语[{i}] 填充颜色令牌非法: {p.FillToken}");
             }
 
-            if (p.Opacity is < 0 or > 1 || double.IsNaN(p.Opacity))
+            if (p.Opacity is < 0 or > 1 || !double.IsFinite(p.Opacity))
             {
                 errors.Add($"原语[{i}] 不透明度越界: {p.Opacity}");
+            }
+
+            if (!double.IsFinite(p.StrokeWidth) || p.StrokeWidth <= 0 || p.StrokeWidth > 20)
+            {
+                errors.Add($"原语[{i}] 描边宽度无效: {p.StrokeWidth}");
             }
 
             if (!string.IsNullOrEmpty(p.PartId) && !partIds.Add(p.PartId))
@@ -138,6 +144,11 @@ public static class DiagramSerializer
                     if (r.Width <= 0 || r.Height <= 0)
                     {
                         errors.Add($"原语[{i}] 矩形宽高必须为正数。");
+                    }
+
+                    if (!double.IsFinite(r.Radius) || r.Radius < 0)
+                    {
+                        errors.Add($"原语[{i}] 矩形圆角半径必须为非负有限数。");
                     }
 
                     totalPoints += 4;
@@ -189,9 +200,9 @@ public static class DiagramSerializer
                     totalPoints += pg.Points.Count;
                     break;
                 case AxisPrimitive ax:
-                    if (ax.Step <= 0)
+                    if (ax.Step < 5)
                     {
-                        errors.Add($"原语[{i}] 坐标轴步长必须为正数。");
+                        errors.Add($"原语[{i}] 坐标轴步长不得小于 5（防止网格线元素超限）。");
                     }
 
                     totalPoints += 4;
@@ -281,14 +292,23 @@ public static class DiagramSerializer
     /// <summary>将用户圈画的部件编号列表翻译成供纯文本基线模型理解的文字描述。</summary>
     public static string DescribeSelectedParts(DiagramSpec spec, IEnumerable<string> selectedPartIds)
     {
-        var lookup = spec.Primitives
-            .Where(p => !string.IsNullOrEmpty(p.PartId))
-            .ToDictionary(p => p.PartId!, p => p.Label ?? p.PartId!, StringComparer.Ordinal);
+        var lookup = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var p in spec.Primitives)
+        {
+            if (!string.IsNullOrEmpty(p.PartId))
+            {
+                lookup.TryAdd(p.PartId, p.Label ?? p.PartId);
+            }
+        }
 
-        var descriptions = selectedPartIds
-            .Where(lookup.ContainsKey)
-            .Select(id => $"{lookup[id]} ({id})")
-            .ToList();
+        var descriptions = new List<string>();
+        foreach (var id in selectedPartIds)
+        {
+            if (lookup.TryGetValue(id, out var label))
+            {
+                descriptions.Add($"{label} ({id})");
+            }
+        }
 
         return descriptions.Count == 0
             ? $"图形「{spec.Title}」中未选中命名部件。"

@@ -59,6 +59,7 @@ public sealed class CourseValidator : ICourseValidator
         }
 
         // 1. 课与内容块校验
+        var seenLessonIds = new HashSet<string>(StringComparer.Ordinal);
         for (var l = 0; l < topic.Lessons.Count; l++)
         {
             var lesson = topic.Lessons[l];
@@ -66,6 +67,10 @@ public sealed class CourseValidator : ICourseValidator
             if (string.IsNullOrWhiteSpace(lesson.Id) || string.IsNullOrWhiteSpace(lesson.Title))
             {
                 issues.Add(new CourseValidationIssue(lPath, "missing_lesson_meta", "课编号与标题不能为空。"));
+            }
+            else if (!seenLessonIds.Add(lesson.Id))
+            {
+                issues.Add(new CourseValidationIssue(lPath, "duplicate_lesson_id", $"课编号重复：{lesson.Id}。"));
             }
 
             if (ContainsEmoji(lesson.Title))
@@ -83,8 +88,11 @@ public sealed class CourseValidator : ICourseValidator
             }
         }
 
-        // 2. 练习校验（结构、引用、去重、防泄答案、容差、答案自检）
-        var seenFingerprints = new HashSet<string>(existingExerciseFingerprints ?? new HashSet<string>(), StringComparer.Ordinal);
+        // 2. 练习校验（结构、ID 唯一、引用、去重、防泄答案、容差、答案自检）
+        var seenExerciseIds = new HashSet<string>(StringComparer.Ordinal);
+        var seenFingerprints = existingExerciseFingerprints is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : new HashSet<string>(existingExerciseFingerprints, StringComparer.Ordinal);
         for (var i = 0; i < topic.Exercises.Count; i++)
         {
             var ex = topic.Exercises[i];
@@ -96,9 +104,16 @@ public sealed class CourseValidator : ICourseValidator
                 continue;
             }
 
-            if (ContainsEmoji(ex.Prompt) || ContainsEmoji(ex.Solution))
+            if (!seenExerciseIds.Add(ex.Id))
             {
-                issues.Add(new CourseValidationIssue(ePath, "forbidden_emoji", "题干与解析不允许包含表情符号。"));
+                issues.Add(new CourseValidationIssue(ePath, "duplicate_exercise_id", $"练习编号重复：{ex.Id}。"));
+            }
+
+            if (ContainsEmoji(ex.Prompt) || ContainsEmoji(ex.Solution)
+                || (ex.Options is not null && ex.Options.Any(ContainsEmoji))
+                || ex.Hints.Any(ContainsEmoji))
+            {
+                issues.Add(new CourseValidationIssue(ePath, "forbidden_emoji", "题干、选项、提示与解析不允许包含表情符号。"));
             }
 
             ValidateRefs(manifest, ex.Refs, $"{ePath}.refs", allowedEvidenceCitationIds, issues);
@@ -139,6 +154,7 @@ public sealed class CourseValidator : ICourseValidator
         }
 
         // 3. 闪卡校验
+        var seenCardIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < topic.Cards.Count; i++)
         {
             var card = topic.Cards[i];
@@ -146,6 +162,10 @@ public sealed class CourseValidator : ICourseValidator
             if (string.IsNullOrWhiteSpace(card.Id) || string.IsNullOrWhiteSpace(card.Front) || string.IsNullOrWhiteSpace(card.Back))
             {
                 issues.Add(new CourseValidationIssue(cPath, "missing_card_field", "闪卡编号、正面与背面均不能为空。"));
+            }
+            else if (!seenCardIds.Add(card.Id))
+            {
+                issues.Add(new CourseValidationIssue(cPath, "duplicate_card_id", $"闪卡编号重复：{card.Id}。"));
             }
 
             if (ContainsEmoji(card.Front) || ContainsEmoji(card.Back))
@@ -180,7 +200,10 @@ public sealed class CourseValidator : ICourseValidator
             issues.Add(new CourseValidationIssue(path, "block_too_long", $"内容块文本长度 {textLength} 超过预算 {maxBlockChars}。"));
         }
 
-        if (ContainsEmoji(block.Text) || ContainsEmoji(block.Markdown) || ContainsEmoji(block.Title))
+        if (ContainsEmoji(block.Text) || ContainsEmoji(block.Markdown) || ContainsEmoji(block.Title)
+            || ContainsEmoji(block.Prompt)
+            || (block.Options is not null && block.Options.Any(ContainsEmoji))
+            || (block.Scenes is not null && block.Scenes.Any(s => ContainsEmoji(s.Title) || ContainsEmoji(s.Caption))))
         {
             issues.Add(new CourseValidationIssue(path, "forbidden_emoji", "课程内容块不允许包含表情符号。"));
         }
@@ -198,7 +221,7 @@ public sealed class CourseValidator : ICourseValidator
 
         if (block.Type == LearnFastDomainConstants.BlockTypes.Film)
         {
-            var scenes = (block.Scenes ?? []).Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? "still")).ToList();
+            var scenes = (block.Scenes ?? []).Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? LearnFastDomainConstants.FilmActions.Still)).ToList();
             if (!WatercolorFilmClock.HasUniqueSceneTitles(scenes))
             {
                 issues.Add(new CourseValidationIssue($"{path}.scenes", "invalid_film_scenes", "水彩动画须包含 2–6 幕且各幕标题互不相同。"));

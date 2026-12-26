@@ -50,21 +50,35 @@ public sealed class CookPipelineRoleRunner : ICookDraftExecutor
             return await runner.RunAsync(request, onEvent, cancellationToken).ConfigureAwait(false);
         }
 
-        // 无工具调用模型回退路径：宿主预检检索证据包 + 最多 3 轮单次 JSON 修复循环。
-        var (evidenceJson, citationIds) = await readCallbacks.SearchSourcesAsync("核心概念", cancellationToken).ConfigureAwait(false);
-        session.AllowCitations(citationIds);
+        // 无工具调用模型回退路径：宿主预检检索证据包（包进防注入围栏）+ 最多 3 轮带完整证据与超时守卫的 JSON 修复循环。
+        using var timeoutCts = new CancellationTokenSource(request.Timeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
-        var guarded = new GuardedChatClient(_chatClientFactory(), request.Capabilities.ContextWindowTokens);
+        string evidenceBlock;
+        if (!string.IsNullOrWhiteSpace(readCallbacks.PrepackedEvidenceText))
+        {
+            evidenceBlock = readCallbacks.PrepackedEvidenceText;
+        }
+        else
+        {
+            var searchQuery = request.UserPrompt.Length > 64 ? request.UserPrompt[..64] : request.UserPrompt;
+            var (evidenceJson, citationIds) = await readCallbacks.SearchSourcesAsync(searchQuery, linkedCts.Token).ConfigureAwait(false);
+            session.AllowCitations(citationIds);
+            evidenceBlock = LearnFast.Core.Cook.ReuseKeyCalculator.WrapUntrustedSourceFence("prepacked_sources", evidenceJson);
+        }
+
+        using var guarded = new GuardedChatClient(_chatClientFactory(), request.Capabilities.ContextWindowTokens);
         var sequence = 0L;
         string? lastFeedback = null;
+        string? lastRejectedDraft = null;
         var finalText = string.Empty;
 
         for (var round = 1; round <= DefaultMaxRepairRounds; round++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            linkedCts.Token.ThrowIfCancellationRequested();
             var prompt = lastFeedback is null
-                ? $"{request.UserPrompt}\n\n预打包证据：\n{readCallbacks.PrepackedEvidenceText ?? evidenceJson}\n\n请直接输出包含完整 JSON 的 ```json 代码块，不调用工具。"
-                : $"{request.UserPrompt}\n\n上一轮提交未通过宿主校验，请修正后重新输出完整 JSON 代码块：\n{lastFeedback}";
+                ? $"{request.UserPrompt}\n\n预打包证据：\n{evidenceBlock}\n\n请直接输出包含完整 JSON 的 ```json 代码块，不调用工具。"
+                : $"{request.UserPrompt}\n\n预打包证据：\n{evidenceBlock}\n\n上一轮提交未通过宿主校验：\n{lastFeedback}\n\n上一轮出错草稿片段：\n{lastRejectedDraft}\n\n请修正后重新输出完整 JSON 代码块。";
 
             var messages = new[]
             {
@@ -74,10 +88,11 @@ public sealed class CookPipelineRoleRunner : ICookDraftExecutor
 
             try
             {
-                var resp = await guarded.GetResponseAsync(messages, new ChatOptions { MaxOutputTokens = request.MaxOutputTokens }, cancellationToken).ConfigureAwait(false);
+                var resp = await guarded.GetResponseAsync(messages, new ChatOptions { MaxOutputTokens = request.MaxOutputTokens }, linkedCts.Token).ConfigureAwait(false);
                 if (resp.FinishReason == ChatFinishReason.Length)
                 {
                     lastFeedback = "输出被长度上限截断，请缩短后重新输出完整 JSON。";
+                    lastRejectedDraft = null;
                     session.RecordValidationRejection();
                     continue;
                 }
@@ -85,9 +100,9 @@ public sealed class CookPipelineRoleRunner : ICookDraftExecutor
                 finalText = resp.Text ?? string.Empty;
                 onEvent?.Invoke(new CookAgentEventPayload(request.RunId, request.RunKey, Interlocked.Increment(ref sequence), "text", finalText));
 
-                var extracted = ExtractJsonBlock(finalText);
-                var validationReply = CookToolRegistry.ValidateAndAcceptSubmission(submitToolName, extracted, session, _validator, _baseManifest);
-                if (validationReply.Contains("\"accepted\":true", StringComparison.OrdinalIgnoreCase))
+                var extracted = AgentToolHelpers.ExtractJsonBlock(finalText, fallbackToBraces: true);
+                var (accepted, validationReply) = CookToolRegistry.ValidateAndAcceptSubmissionCore(submitToolName, extracted, session, _validator, _baseManifest);
+                if (accepted)
                 {
                     onEvent?.Invoke(new CookAgentEventPayload(request.RunId, request.RunKey, Interlocked.Increment(ref sequence), "end", LearnFastDomainConstants.RunEndReasons.Completed, EndReason: LearnFastDomainConstants.RunEndReasons.Completed));
                     return new AgentRunOutcome
@@ -105,6 +120,20 @@ public sealed class CookPipelineRoleRunner : ICookDraftExecutor
                 }
 
                 lastFeedback = validationReply;
+                lastRejectedDraft = extracted.Length > 1200 ? extracted[..1200] + "…" : extracted;
+            }
+            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                return new AgentRunOutcome
+                {
+                    RunId = request.RunId,
+                    RunKey = request.RunKey,
+                    EndReason = LearnFastDomainConstants.RunEndReasons.Timeout,
+                    IterationsUsed = round,
+                    InputTokens = guarded.InputTokens,
+                    OutputTokens = guarded.OutputTokens,
+                    CachedInputTokens = guarded.CachedInputTokens
+                };
             }
             catch (OperationCanceledException)
             {
@@ -147,25 +176,5 @@ public sealed class CookPipelineRoleRunner : ICookDraftExecutor
             CachedInputTokens = guarded.CachedInputTokens,
             ErrorMessage = lastFeedback
         };
-    }
-
-    private static string ExtractJsonBlock(string text)
-    {
-        var start = text.IndexOf("```json", StringComparison.OrdinalIgnoreCase);
-        if (start >= 0)
-        {
-            start += 7;
-            var end = text.IndexOf("```", start, StringComparison.Ordinal);
-            if (end > start)
-            {
-                return text[start..end].Trim();
-            }
-        }
-
-        var firstBrace = text.IndexOf('{');
-        var lastBrace = text.LastIndexOf('}');
-        return firstBrace >= 0 && lastBrace > firstBrace
-            ? text[firstBrace..(lastBrace + 1)]
-            : text.Trim();
     }
 }

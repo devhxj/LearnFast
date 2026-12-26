@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -44,7 +45,7 @@ public sealed class FileSnapshotCourseHistoryService : ICourseGitService, ICours
         "tts-cache/"
     ];
 
-    private static readonly HashSet<string> IgnoredFiles = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> IgnoredFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "index.sqlite",
         "index.sqlite-wal",
@@ -52,12 +53,12 @@ public sealed class FileSnapshotCourseHistoryService : ICourseGitService, ICours
         "progress.json",
         "reviews.json",
         "reviews.jsonl"
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> IgnoredExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> IgnoredExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         ".enc", ".tmp", ".bak"
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public bool HasRepository(string courseDirectory) =>
         File.Exists(Path.Combine(courseDirectory, SnapshotDirName, ManifestFileName));
@@ -67,61 +68,82 @@ public sealed class FileSnapshotCourseHistoryService : ICourseGitService, ICours
         ArgumentException.ThrowIfNullOrWhiteSpace(courseDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
-        Directory.CreateDirectory(courseDirectory);
-        var snapDir = Path.Combine(courseDirectory, SnapshotDirName);
-        var objectsDir = Path.Combine(snapDir, ObjectsDirName);
-        Directory.CreateDirectory(objectsDir);
-
-        var manifest = LoadManifest(courseDirectory);
-        var prev = manifest.Commits.Count > 0 ? manifest.Commits[^1] : null;
-
-        var currentBlobs = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var file in Directory.EnumerateFiles(courseDirectory, "*", SearchOption.AllDirectories)
-            .OrderBy(f => f, StringComparer.Ordinal))
+        // 按课程目录串行化并发快照提交，避免丢失提交或 File.Move 冲突。
+        var courseGate = AtomicJsonStore.GetPathGate(Path.Combine(courseDirectory, SnapshotDirName));
+        courseGate.Wait();
+        try
         {
-            var rel = Path.GetRelativePath(courseDirectory, file).Replace('\\', '/');
-            if (IsIgnored(rel))
+            Directory.CreateDirectory(courseDirectory);
+            var snapDir = Path.Combine(courseDirectory, SnapshotDirName);
+            var objectsDir = Path.Combine(snapDir, ObjectsDirName);
+            Directory.CreateDirectory(objectsDir);
+
+            var manifest = LoadManifest(courseDirectory);
+            var prev = manifest.Commits.Count > 0 ? manifest.Commits[^1] : null;
+
+            var currentBlobs = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var file in Directory.EnumerateFiles(courseDirectory, "*", SearchOption.AllDirectories)
+                .OrderBy(f => f, StringComparer.Ordinal))
             {
-                continue;
+                var rel = Path.GetRelativePath(courseDirectory, file).Replace('\\', '/');
+                if (IsIgnored(rel))
+                {
+                    continue;
+                }
+
+                // 流式哈希，避免为大型 PDF/音视频资源一次性分配整文件字节数组。
+                string blobSha;
+                using (var srcStream = File.OpenRead(file))
+                {
+                    blobSha = Convert.ToHexStringLower(SHA256.HashData(srcStream));
+                }
+
+                var objPath = Path.Combine(objectsDir, blobSha);
+                if (!File.Exists(objPath))
+                {
+                    var tmp = $"{objPath}.{Guid.NewGuid():N}.tmp";
+                    try
+                    {
+                        File.Copy(file, tmp, overwrite: false);
+                        File.Move(tmp, objPath, overwrite: true);
+                    }
+                    catch
+                    {
+                        if (File.Exists(tmp))
+                        {
+                            try { File.Delete(tmp); } catch { }
+                        }
+
+                        throw;
+                    }
+                }
+
+                currentBlobs[rel] = blobSha;
             }
 
-            var bytes = File.ReadAllBytes(file);
-            var blobSha = Convert.ToHexStringLower(SHA256.HashData(bytes));
-            var objPath = Path.Combine(objectsDir, blobSha);
-            if (!File.Exists(objPath))
+            if (prev is not null && BlobsEqual(prev.FileBlobs, currentBlobs))
             {
-                var tmp = $"{objPath}.{Guid.NewGuid():N}.tmp";
-                File.WriteAllBytes(tmp, bytes);
-                File.Move(tmp, objPath, overwrite: true);
+                return prev.Sha;
             }
 
-            currentBlobs[rel] = blobSha;
-        }
+            var committedAt = DateTimeOffset.UtcNow;
+            var treeCanonical = string.Join('\n', currentBlobs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}:{kv.Value}"));
+            var commitSeed = $"{prev?.Sha ?? "root"}\n{authorName}\n{message}\n{committedAt:O}\n{treeCanonical}";
+            var sha = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(commitSeed)));
 
-        if (prev is not null && BlobsEqual(prev.FileBlobs, currentBlobs))
+            var commit = new FileSnapshotCommitRecord(sha, message, authorName, committedAt, prev?.Sha, currentBlobs);
+            var nextCommits = new List<FileSnapshotCommitRecord>(manifest.Commits.Count + 1);
+            nextCommits.AddRange(manifest.Commits);
+            nextCommits.Add(commit);
+
+            var manifestPath = Path.Combine(snapDir, ManifestFileName);
+            WriteManifestAtomicSync(manifestPath, new FileSnapshotHistoryManifest(nextCommits));
+            return sha;
+        }
+        finally
         {
-            return prev.Sha;
+            courseGate.Release();
         }
-
-        var committedAt = DateTimeOffset.UtcNow;
-        var treeCanonical = string.Join('\n', currentBlobs.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}:{kv.Value}"));
-        var commitSeed = $"{prev?.Sha ?? "root"}\n{authorName}\n{message}\n{committedAt:O}\n{treeCanonical}";
-        var sha = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(commitSeed)));
-
-        var commit = new FileSnapshotCommitRecord(sha, message, authorName, committedAt, prev?.Sha, currentBlobs);
-        var nextCommits = new List<FileSnapshotCommitRecord>(manifest.Commits.Count + 1);
-        nextCommits.AddRange(manifest.Commits);
-        nextCommits.Add(commit);
-
-        var manifestPath = Path.Combine(snapDir, ManifestFileName);
-        AtomicJsonStore.WriteAsync(
-            manifestPath,
-            new FileSnapshotHistoryManifest(nextCommits),
-            InfrastructureJsonContext.Default.FileSnapshotHistoryManifest,
-            1,
-            1).GetAwaiter().GetResult();
-
-        return sha;
     }
 
     public IReadOnlyList<CourseCommitSummaryPayload> ListCommits(string courseDirectory, int maxCount = 30)
@@ -190,7 +212,7 @@ public sealed class FileSnapshotCourseHistoryService : ICourseGitService, ICours
         }
 
         var limited = diffLines.Count > maxLines
-            ? [.. diffLines.Take(maxLines), "... (diff truncated)"]
+            ? [.. diffLines.Take(maxLines), "... (差异已截断)"]
             : diffLines;
 
         return new CourseCommitDiffPayload(commit.Sha, commit.Message, limited);
@@ -199,14 +221,74 @@ public sealed class FileSnapshotCourseHistoryService : ICourseGitService, ICours
     private static FileSnapshotHistoryManifest LoadManifest(string courseDirectory)
     {
         var path = Path.Combine(courseDirectory, SnapshotDirName, ManifestFileName);
-        if (!File.Exists(path))
+        if (TryDeserializeManifest(path, out var manifest))
         {
-            return new FileSnapshotHistoryManifest([]);
+            return manifest;
         }
 
-        var json = File.ReadAllText(path, Encoding.UTF8);
-        return JsonSerializer.Deserialize(json, InfrastructureJsonContext.Default.FileSnapshotHistoryManifest)
-            ?? new FileSnapshotHistoryManifest([]);
+        if (TryDeserializeManifest(path + ".bak", out var backupManifest))
+        {
+            return backupManifest;
+        }
+
+        return new FileSnapshotHistoryManifest([]);
+    }
+
+    private static bool TryDeserializeManifest(string path, out FileSnapshotHistoryManifest manifest)
+    {
+        manifest = new FileSnapshotHistoryManifest([]);
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var json = File.ReadAllText(path, Encoding.UTF8);
+            var parsed = JsonSerializer.Deserialize(json, InfrastructureJsonContext.Default.FileSnapshotHistoryManifest);
+            if (parsed is not null)
+            {
+                manifest = parsed;
+                return true;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return false;
+    }
+
+    private static void WriteManifestAtomicSync(string manifestPath, FileSnapshotHistoryManifest manifest)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, InfrastructureJsonContext.Default.FileSnapshotHistoryManifest);
+        var tmp = $"{manifestPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes);
+                fs.Flush(flushToDisk: true);
+            }
+
+            if (File.Exists(manifestPath))
+            {
+                File.Replace(tmp, manifestPath, manifestPath + ".bak", ignoreMetadataErrors: true);
+            }
+            else
+            {
+                File.Move(tmp, manifestPath);
+            }
+        }
+        catch
+        {
+            if (File.Exists(tmp))
+            {
+                try { File.Delete(tmp); } catch { }
+            }
+
+            throw;
+        }
     }
 
     private static string ReadBlobText(string objectsDir, string blobSha)

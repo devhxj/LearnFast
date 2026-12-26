@@ -51,7 +51,7 @@ public static class DocumentChunker
 
             foreach (var page in confirmedPages)
             {
-                var normalizedText = NormalizeLineEndings(page.Text);
+                var normalizedText = BuildConfirmedPageText(page);
                 if (string.IsNullOrWhiteSpace(normalizedText))
                 {
                     continue;
@@ -66,10 +66,11 @@ public static class DocumentChunker
 
                 var locator = BuildLocator(source.SourceKind, page);
                 var locatorJson = JsonSerializer.Serialize(locator, ContractsJsonContext.Default.SourceLocatorPayload);
-                var pageOrSegment = source.SourceKind == LearnFastDomainConstants.SourceKinds.Subtitle
+                var isTimeBased = source.SourceKind is LearnFastDomainConstants.SourceKinds.Subtitle or LearnFastDomainConstants.SourceKinds.Audio;
+                var pageOrSegment = isTimeBased
                     ? $"seg-{page.PageNumber:D4}"
                     : $"p{page.PageNumber:D4}";
-                var headingPath = $"{source.Title} / {(source.SourceKind == LearnFastDomainConstants.SourceKinds.Pptx ? $"幻灯片 {page.PageNumber}" : $"第 {page.PageNumber} 页")}";
+                var headingPath = $"{source.Title} / {(source.SourceKind == LearnFastDomainConstants.SourceKinds.Pptx ? $"幻灯片 {page.PageNumber}" : isTimeBased ? $"片段 {page.PageNumber}" : $"第 {page.PageNumber} 页")}";
 
                 var parts = SplitIntoParagraphChunks(normalizedText, maxChunkChars);
                 for (var i = 0; i < parts.Count; i++)
@@ -141,10 +142,10 @@ public static class DocumentChunker
                 }
             }
 
-            var slice = paragraph.Substring(start, len).Trim();
-            if (slice.Length > 0)
+            var sliceSpan = paragraph.AsSpan(start, len).Trim();
+            if (!sliceSpan.IsEmpty)
             {
-                yield return slice;
+                yield return sliceSpan.ToString();
             }
 
             start += len;
@@ -177,7 +178,7 @@ public static class DocumentChunker
     private static SourceLocatorPayload BuildLocator(string sourceKind, SourcePagePayload page) => sourceKind switch
     {
         LearnFastDomainConstants.SourceKinds.Pptx => new SourceLocatorPayload { Kind = "slide", Slide = page.PageNumber },
-        LearnFastDomainConstants.SourceKinds.Subtitle => new SourceLocatorPayload
+        LearnFastDomainConstants.SourceKinds.Subtitle or LearnFastDomainConstants.SourceKinds.Audio => new SourceLocatorPayload
         {
             Kind = "time",
             Start = page.StartSeconds,
@@ -185,6 +186,45 @@ public static class DocumentChunker
         },
         _ => new SourceLocatorPayload { Kind = "page", Page = page.PageNumber }
     };
+
+    /// <summary>拼合页面正文与用户在读取检查中修订的公式/图示标注，确保修订进入索引与指纹。</summary>
+    public static string BuildConfirmedPageText(SourcePagePayload page)
+    {
+        var baseText = NormalizeLineEndings(page.Text);
+        var hasFormulas = page.FormulaRegions is { Count: > 0 };
+        var hasFigures = page.FigureRegions is { Count: > 0 };
+        if (!hasFormulas && !hasFigures)
+        {
+            return baseText;
+        }
+
+        var sb = new StringBuilder(baseText);
+        if (hasFormulas)
+        {
+            foreach (var f in page.FormulaRegions)
+            {
+                if (!string.IsNullOrWhiteSpace(f.Latex))
+                {
+                    if (sb.Length > 0) sb.Append('\n');
+                    sb.Append(f.Latex.Trim());
+                }
+            }
+        }
+
+        if (hasFigures)
+        {
+            foreach (var fig in page.FigureRegions)
+            {
+                if (!string.IsNullOrWhiteSpace(fig.Caption))
+                {
+                    if (sb.Length > 0) sb.Append('\n');
+                    sb.Append(fig.Caption.Trim());
+                }
+            }
+        }
+
+        return sb.ToString();
+    }
 
     private static string NormalizeLineEndings(string text) =>
         text.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');

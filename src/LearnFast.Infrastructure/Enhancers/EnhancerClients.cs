@@ -1,5 +1,6 @@
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using LearnFast.Contracts.App;
 using LearnFast.Infrastructure.Llm;
@@ -7,7 +8,7 @@ using LearnFast.Infrastructure.Llm;
 namespace LearnFast.Infrastructure.Enhancers;
 
 /// <summary>
-/// 增强模型（视觉理解、图像生成）统一接入服务（二期 M2.4，独立开关 + 显式同意 + 公网 HTTPS / 禁重定向校验）。
+/// 增强模型（视觉理解、图像生成）统一接入服务（二期 M2.4，独立开关 + 显式同意 + 公网 HTTPS / 禁重定向 / 解析 IP SSRF 防护）。
 /// </summary>
 /// <remarks>
 /// 遵循不变量 1 与 7：未开启、未同意隐私说明或端点不合法时自动返回 <c>null</c>，
@@ -15,6 +16,11 @@ namespace LearnFast.Infrastructure.Enhancers;
 /// </remarks>
 public sealed class EnhancerClients : IDisposable
 {
+    private static readonly FrozenSet<string> AllowedImageMimeTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/png", "image/jpeg", "image/webp"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
     private readonly Func<EnhancersConfigPayload> _configProvider;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -25,7 +31,7 @@ public sealed class EnhancerClients : IDisposable
         _configProvider = configProvider;
         if (httpClient is null)
         {
-            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _http = SafeHttpClientFactory.CreatePublicHttpsClient();
             _ownsHttp = true;
         }
         else
@@ -55,28 +61,42 @@ public sealed class EnhancerClients : IDisposable
             return null;
         }
 
+        var safeMime = AllowedImageMimeTypes.Contains(mimeType?.Trim() ?? string.Empty)
+            ? mimeType!.Trim().ToLowerInvariant()
+            : throw new ArgumentException($"不支持的图片 MIME 类型：{mimeType}", nameof(mimeType));
+
         var url = LlmEndpoint.BuildEnhancerUri(card.Endpoint!, EnhancerEndpointKind.Vision);
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", card.ApiKey);
 
-        var b64 = Convert.ToBase64String(imageBytes);
-        var model = JsonEncodedText.Encode(card.Model!).Value;
-        var instr = JsonEncodedText.Encode(instruction).Value;
-        var body = $$"""
-            {
-              "model": "{{model}}",
-              "messages": [
-                {
-                  "role": "user",
-                  "content": [
-                    { "type": "text", "text": "{{instr}}" },
-                    { "type": "image_url", "image_url": { "url": "data:{{mimeType}};base64,{{b64}}" } }
-                  ]
-                }
-              ]
-            }
-            """;
-        req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        var dataUri = $"data:{safeMime};base64,{Convert.ToBase64String(imageBytes)}";
+        var payloadBuffer = new ArrayBufferWriter<byte>(512 + dataUri.Length);
+        using (var w = new Utf8JsonWriter(payloadBuffer))
+        {
+            w.WriteStartObject();
+            w.WriteString("model", card.Model!);
+            w.WriteStartArray("messages");
+            w.WriteStartObject();
+            w.WriteString("role", "user");
+            w.WriteStartArray("content");
+            w.WriteStartObject();
+            w.WriteString("type", "text");
+            w.WriteString("text", instruction ?? string.Empty);
+            w.WriteEndObject();
+            w.WriteStartObject();
+            w.WriteString("type", "image_url");
+            w.WriteStartObject("image_url");
+            w.WriteString("url", dataUri);
+            w.WriteEndObject();
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+
+        req.Content = new ByteArrayContent(payloadBuffer.WrittenSpan.ToArray());
+        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
         using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
@@ -84,14 +104,22 @@ public sealed class EnhancerClients : IDisposable
             return null;
         }
 
-        var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.TryGetProperty("choices", out var choices)
-            && choices.GetArrayLength() > 0
-            && choices[0].TryGetProperty("message", out var msg)
-            && msg.TryGetProperty("content", out var content))
+        try
         {
-            return content.GetString();
+            var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("choices", out var choices)
+                && choices.ValueKind == JsonValueKind.Array
+                && choices.GetArrayLength() > 0
+                && choices[0].TryGetProperty("message", out var msg)
+                && msg.TryGetProperty("content", out var content))
+            {
+                return content.GetString();
+            }
+        }
+        catch (JsonException)
+        {
+            return null;
         }
 
         return null;
@@ -109,10 +137,19 @@ public sealed class EnhancerClients : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", card.ApiKey);
 
-        var model = JsonEncodedText.Encode(card.Model!).Value;
-        var safePrompt = JsonEncodedText.Encode(prompt).Value;
-        var body = $$"""{"model":"{{model}}","prompt":"{{safePrompt}}","response_format":"b64_json","size":"512x512"}""";
-        req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        var payloadBuffer = new ArrayBufferWriter<byte>(256);
+        using (var w = new Utf8JsonWriter(payloadBuffer))
+        {
+            w.WriteStartObject();
+            w.WriteString("model", card.Model!);
+            w.WriteString("prompt", prompt ?? string.Empty);
+            w.WriteString("response_format", "b64_json");
+            w.WriteString("size", "512x512");
+            w.WriteEndObject();
+        }
+
+        req.Content = new ByteArrayContent(payloadBuffer.WrittenSpan.ToArray());
+        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
         using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
@@ -120,14 +157,22 @@ public sealed class EnhancerClients : IDisposable
             return null;
         }
 
-        var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.TryGetProperty("data", out var data)
-            && data.GetArrayLength() > 0
-            && data[0].TryGetProperty("b64_json", out var b64))
+        try
         {
-            var str = b64.GetString();
-            return string.IsNullOrWhiteSpace(str) ? null : Convert.FromBase64String(str);
+            var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("data", out var data)
+                && data.ValueKind == JsonValueKind.Array
+                && data.GetArrayLength() > 0
+                && data[0].TryGetProperty("b64_json", out var b64))
+            {
+                var str = b64.GetString();
+                return string.IsNullOrWhiteSpace(str) ? null : Convert.FromBase64String(str);
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            return null;
         }
 
         return null;

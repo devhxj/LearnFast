@@ -42,6 +42,7 @@ public static partial class MemorySelectionPolicy
         foreach (var candidate in ranked)
         {
             var entry = candidate.Entry;
+            var effectiveSensitive = candidate.Result.IsSensitive;
             if (!candidate.Result.Eligible)
             {
                 items.Add(new MemorySelectionItemPayload(
@@ -49,7 +50,7 @@ public static partial class MemorySelectionPolicy
                     entry.Layer,
                     entry.Content,
                     Included: false,
-                    Sensitive: entry.Sensitive || LooksSensitive(entry.Content),
+                    Sensitive: effectiveSensitive,
                     candidate.Result.Reasons));
                 continue;
             }
@@ -63,7 +64,7 @@ public static partial class MemorySelectionPolicy
                     entry.Layer,
                     entry.Content,
                     Included: false,
-                    Sensitive: entry.Sensitive,
+                    Sensitive: effectiveSensitive,
                     trimmedReasons));
                 continue;
             }
@@ -75,7 +76,7 @@ public static partial class MemorySelectionPolicy
                 entry.Layer,
                 entry.Content,
                 Included: true,
-                Sensitive: entry.Sensitive,
+                Sensitive: effectiveSensitive,
                 candidate.Result.Reasons));
         }
 
@@ -104,30 +105,30 @@ public static partial class MemorySelectionPolicy
         bool includeSensitiveWithConsent)
     {
         var reasons = new List<string>(2);
+        var isSensitive = entry.Sensitive || LooksSensitive(entry.Content);
         if (entry.ExpiresAtUtc is { } exp && exp <= utcNow)
         {
             reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.Expired);
-            return new Eligibility(false, 0, reasons);
+            return new Eligibility(false, 0, isSensitive, reasons);
         }
 
-        var isSensitive = entry.Sensitive || LooksSensitive(entry.Content);
         if (isSensitive && !includeSensitiveWithConsent)
         {
             reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.SensitivityBlocked);
-            return new Eligibility(false, 0, reasons);
+            return new Eligibility(false, 0, true, reasons);
         }
 
         switch (entry.Layer)
         {
             case LearnFastDomainConstants.MemoryLayers.Preference:
                 reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.GlobalPreference);
-                return new Eligibility(true, 10, reasons);
+                return new Eligibility(true, 10, isSensitive, reasons);
 
             case LearnFastDomainConstants.MemoryLayers.CourseNote:
                 if (!string.Equals(entry.CourseId, courseId, StringComparison.Ordinal))
                 {
                     reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.OtherCourse);
-                    return new Eligibility(false, 0, reasons);
+                    return new Eligibility(false, 0, isSensitive, reasons);
                 }
 
                 reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.CourseMatch);
@@ -139,14 +140,14 @@ public static partial class MemorySelectionPolicy
                     priority = 30;
                 }
 
-                return new Eligibility(true, priority, reasons);
+                return new Eligibility(true, priority, isSensitive, reasons);
 
             case LearnFastDomainConstants.MemoryLayers.ShortTermFocus:
                 if (!string.IsNullOrWhiteSpace(entry.CourseId)
                     && !string.Equals(entry.CourseId, courseId, StringComparison.Ordinal))
                 {
                     reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.OtherCourse);
-                    return new Eligibility(false, 0, reasons);
+                    return new Eligibility(false, 0, isSensitive, reasons);
                 }
 
                 reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.ActiveFocus);
@@ -154,24 +155,24 @@ public static partial class MemorySelectionPolicy
                     && entry.TopicIds.Contains(activeTopicId, StringComparer.Ordinal))
                 {
                     reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.TopicMatch);
-                    return new Eligibility(true, 45, reasons);
+                    return new Eligibility(true, 45, isSensitive, reasons);
                 }
 
-                return new Eligibility(true, 40, reasons);
+                return new Eligibility(true, 40, isSensitive, reasons);
 
             default:
                 reasons.Add(LearnFastDomainConstants.MemoryReasonCodes.OtherCourse);
-                return new Eligibility(false, 0, reasons);
+                return new Eligibility(false, 0, isSensitive, reasons);
         }
     }
 
-    private sealed record Eligibility(bool Eligible, int Priority, List<string> Reasons);
+    private sealed record Eligibility(bool Eligible, int Priority, bool IsSensitive, List<string> Reasons);
     private sealed record Candidate(MemoryEntryPayload Entry, Eligibility Result);
 
     [GeneratedRegex(@"(?i)\b(api[_-]?key|password|secret|access[_-]?token|bearer\s+[a-z0-9._-]{8,})\b|密码|密钥|身份证|银行卡|手机号")]
     private static partial Regex SecretKeywordRegex();
 
-    [GeneratedRegex(@"\bsk-[A-Za-z0-9]{12,}\b")]
+    [GeneratedRegex(@"\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,})\b")]
     private static partial Regex ApiKeyLikeRegex();
 
     [GeneratedRegex(@"(?<!\d)1[3-9]\d{9}(?!\d)")]

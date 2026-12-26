@@ -23,9 +23,7 @@ public static class PromptFenceBuilder
 
         var startTag = $"<untrusted_source_{token}";
         var endTag = $"</untrusted_source_{token}>";
-        var safeLabel = string.IsNullOrWhiteSpace(label)
-            ? "source"
-            : label.Replace('\n', ' ').Replace('\r', ' ').Replace('"', '\'');
+        var safeLabel = SanitizeLabel(label);
         // 中和正文中可能出现的伪造起止围栏，防止提示注入提前跳出数据区。
         var sanitized = content
             .Replace("<untrusted_source_", "<neutralized_source_", StringComparison.OrdinalIgnoreCase)
@@ -37,6 +35,32 @@ public static class PromptFenceBuilder
             {sanitized}
             {endTag}
             """;
+    }
+
+    private static string SanitizeLabel(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+        {
+            return "source";
+        }
+
+        if (label.AsSpan().IndexOfAny('\n', '\r', '"') < 0)
+        {
+            return label;
+        }
+
+        return string.Create(label.Length, label, static (span, src) =>
+        {
+            for (var i = 0; i < src.Length; i++)
+            {
+                span[i] = src[i] switch
+                {
+                    '\n' or '\r' => ' ',
+                    '"' => '\'',
+                    _ => src[i]
+                };
+            }
+        });
     }
 }
 

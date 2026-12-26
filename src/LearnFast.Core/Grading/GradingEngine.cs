@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -9,14 +10,14 @@ using LearnFast.Core.Abstractions;
 namespace LearnFast.Core.Grading;
 
 /// <summary>
-/// 一期六种题型的本地五态判分器（纯逻辑，永不抛异常，得分恒在 <c>[0, 1]</c>）。
+/// 全部 11 种受支持题型的本地五态判分器（纯逻辑，永不抛异常，得分恒在 <c>[0, 1]</c>）。
 /// </summary>
 public sealed partial class GradingEngine : IGradingEngine
 {
-    private static readonly HashSet<string> LeadingArticles = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> LeadingArticles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "a", "an", "the", "el", "la", "los", "las", "un", "una", "le", "les", "der", "die", "das"
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public GradingResult Grade(ExercisePayload exercise, string? studentResponse, bool usedHint = false)
     {
@@ -51,37 +52,121 @@ public sealed partial class GradingEngine : IGradingEngine
 
     public GradingResult SelfCheckAnswerKey(ExercisePayload exercise)
     {
-        if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded)
+        try
         {
-            if (exercise.RubricCriteria is not { Count: > 0 } || exercise.RubricCriteria.Any(c => c.MaxPoints <= 0))
+            if (exercise is null)
             {
-                return FormatError("invalid_rubric", "开放题必须配置至少一项正分值的评分细则。");
+                return FormatError("null_exercise", "题目数据无效。");
             }
 
-            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "开放题评分细则有效。");
+            if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded)
+            {
+                if (exercise.RubricCriteria is not { Count: > 0 } || exercise.RubricCriteria.Any(c => !double.IsFinite(c.MaxPoints) || c.MaxPoints <= 0))
+                {
+                    return FormatError("invalid_rubric", "开放题必须配置至少一项正分值的评分细则。");
+                }
+
+                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "开放题评分细则有效。");
+            }
+
+            // 短答题按 05 契约可只填 AcceptedAnswers，无需强制 Answer 字段非空。
+            if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.ShortAnswer
+                && exercise.AcceptedAnswers is { Count: > 0 })
+            {
+                var firstAccepted = exercise.AcceptedAnswers.FirstOrDefault(a => !string.IsNullOrWhiteSpace(a));
+                if (!string.IsNullOrWhiteSpace(firstAccepted))
+                {
+                    return Grade(exercise, firstAccepted);
+                }
+            }
+
+            if (exercise.Answer is not { } ans)
+            {
+                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "missing_answer", "缺少标准答案。");
+            }
+
+            string? rawKey;
+            switch (exercise.Type)
+            {
+                case LearnFastDomainConstants.ExerciseTypes.SingleChoice when ans.ValueKind == JsonValueKind.Number && ans.TryGetInt32(out var singleIdx):
+                    rawKey = singleIdx.ToString(CultureInfo.InvariantCulture);
+                    break;
+                case LearnFastDomainConstants.ExerciseTypes.MultiChoice when ans.ValueKind == JsonValueKind.Array:
+                {
+                    var items = new List<string>();
+                    foreach (var elem in ans.EnumerateArray())
+                    {
+                        if (elem.ValueKind != JsonValueKind.Number || !elem.TryGetInt32(out var idx))
+                        {
+                            return FormatError("invalid_answer_key", "多选答案数组必须全为整数索引。");
+                        }
+
+                        items.Add(idx.ToString(CultureInfo.InvariantCulture));
+                    }
+
+                    rawKey = string.Join(',', items);
+                    break;
+                }
+                case LearnFastDomainConstants.ExerciseTypes.TrueFalse when ans.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                    rawKey = ans.GetBoolean() ? "true" : "false";
+                    break;
+                case LearnFastDomainConstants.ExerciseTypes.ShortAnswer:
+                    rawKey = ans.ValueKind == JsonValueKind.String ? ans.GetString() : null;
+                    break;
+                case LearnFastDomainConstants.ExerciseTypes.Numeric:
+                    rawKey = $"{ans.GetRawText().Trim('"')}{(string.IsNullOrWhiteSpace(exercise.Unit) ? "" : " " + exercise.Unit)}";
+                    break;
+                case LearnFastDomainConstants.ExerciseTypes.Expression when ans.ValueKind == JsonValueKind.String:
+                    rawKey = ans.GetString();
+                    break;
+                case LearnFastDomainConstants.ExerciseTypes.Ordering when ans.ValueKind == JsonValueKind.Array:
+                {
+                    var items = new List<string>();
+                    foreach (var elem in ans.EnumerateArray())
+                    {
+                        if (elem.ValueKind != JsonValueKind.Number || !elem.TryGetInt32(out var idx))
+                        {
+                            return FormatError("invalid_answer_key", "排序答案数组必须全为整数索引。");
+                        }
+
+                        items.Add(idx.ToString(CultureInfo.InvariantCulture));
+                    }
+
+                    rawKey = string.Join(',', items);
+                    break;
+                }
+                case LearnFastDomainConstants.ExerciseTypes.Matching when ans.ValueKind == JsonValueKind.Object:
+                case LearnFastDomainConstants.ExerciseTypes.DiagramLabeling when ans.ValueKind == JsonValueKind.Object:
+                    // 直接使用原始 JSON 对象文本，避免值内含逗号或冒号时被拼接分隔符拆坏。
+                    rawKey = ans.GetRawText();
+                    break;
+                case LearnFastDomainConstants.ExerciseTypes.CurvePrediction when ans.ValueKind == JsonValueKind.Array:
+                {
+                    var items = new List<string>();
+                    foreach (var elem in ans.EnumerateArray())
+                    {
+                        if (elem.ValueKind != JsonValueKind.Number || !elem.TryGetDouble(out var d) || !double.IsFinite(d))
+                        {
+                            return FormatError("invalid_answer_key", "曲线预测答案数组必须全为有限数值。");
+                        }
+
+                        items.Add(d.ToString("G15", CultureInfo.InvariantCulture));
+                    }
+
+                    rawKey = string.Join(',', items);
+                    break;
+                }
+                default:
+                    rawKey = ans.ToString();
+                    break;
+            }
+
+            return Grade(exercise, rawKey);
         }
-
-        if (exercise.Answer is not { } ans)
+        catch (Exception ex)
         {
-            return new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "missing_answer", "缺少标准答案。");
+            return FormatError("invalid_answer_key", $"标准答案自检异常：{ex.Message}");
         }
-
-        var rawKey = exercise.Type switch
-        {
-            LearnFastDomainConstants.ExerciseTypes.SingleChoice when ans.ValueKind == JsonValueKind.Number => ans.GetInt32().ToString(CultureInfo.InvariantCulture),
-            LearnFastDomainConstants.ExerciseTypes.MultiChoice when ans.ValueKind == JsonValueKind.Array => string.Join(',', ans.EnumerateArray().Select(e => e.GetInt32())),
-            LearnFastDomainConstants.ExerciseTypes.TrueFalse when ans.ValueKind is JsonValueKind.True or JsonValueKind.False => ans.GetBoolean() ? "true" : "false",
-            LearnFastDomainConstants.ExerciseTypes.ShortAnswer => exercise.AcceptedAnswers?.FirstOrDefault() ?? (ans.ValueKind == JsonValueKind.String ? ans.GetString() : null),
-            LearnFastDomainConstants.ExerciseTypes.Numeric => $"{ans.GetRawText().Trim('"')}{(string.IsNullOrWhiteSpace(exercise.Unit) ? "" : " " + exercise.Unit)}",
-            LearnFastDomainConstants.ExerciseTypes.Expression when ans.ValueKind == JsonValueKind.String => ans.GetString(),
-            LearnFastDomainConstants.ExerciseTypes.Ordering when ans.ValueKind == JsonValueKind.Array => string.Join(',', ans.EnumerateArray().Select(e => e.GetInt32())),
-            LearnFastDomainConstants.ExerciseTypes.Matching when ans.ValueKind == JsonValueKind.Object => string.Join(',', ans.EnumerateObject().Select(p => $"{p.Name}:{p.Value.GetString()}")),
-            LearnFastDomainConstants.ExerciseTypes.DiagramLabeling when ans.ValueKind == JsonValueKind.Object => string.Join(',', ans.EnumerateObject().Select(p => $"{p.Name}:{p.Value.GetString()}")),
-            LearnFastDomainConstants.ExerciseTypes.CurvePrediction when ans.ValueKind == JsonValueKind.Array => string.Join(',', ans.EnumerateArray().Select(e => e.GetDouble().ToString("G15", CultureInfo.InvariantCulture))),
-            _ => ans.ToString()
-        };
-
-        return Grade(exercise, rawKey);
     }
 
     private static GradingResult GradeSingleChoice(ExercisePayload ex, string? input)
@@ -270,9 +355,8 @@ public sealed partial class GradingEngine : IGradingEngine
 
             if (!string.Equals(actualUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
             {
-                if (ex.UnitTable is not null
-                    && ex.UnitTable.TryGetValue(actualUnit, out var actualFactor)
-                    && ex.UnitTable.TryGetValue(expectedUnit, out var expectedFactor)
+                if (TryLookupUnitFactor(ex.UnitTable, actualUnit, out var actualFactor)
+                    && TryLookupUnitFactor(ex.UnitTable, expectedUnit, out var expectedFactor)
                     && expectedFactor != 0)
                 {
                     actualValue = actualValue * actualFactor / expectedFactor;
@@ -285,7 +369,7 @@ public sealed partial class GradingEngine : IGradingEngine
         }
 
         var tol = ex.Tolerance ?? 1e-6;
-        if (MathExpressionEngine.NumbersClose(targetValue, actualValue, tol))
+        if (MathExpressionEngine.NumbersClose(targetValue, actualValue, tol, absoluteTolerance: ex.Tolerance))
         {
             return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "回答正确。");
         }
@@ -463,12 +547,12 @@ public sealed partial class GradingEngine : IGradingEngine
             }
         }
 
-        if (matched == expected.Count)
+        if (matched == expected.Count && actual.Count == expected.Count)
         {
             return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Correct, 1.0, null, "全部图示标注正确。");
         }
 
-        var ratio = (double)matched / expected.Count;
+        var ratio = (double)matched / Math.Max(expected.Count, actual.Count);
         return matched > 0
             ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_labels", $"已正确标注 {matched} / {expected.Count} 个部件。")
             : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_labels", "图示标注不匹配。");
@@ -584,13 +668,38 @@ public sealed partial class GradingEngine : IGradingEngine
         if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var num))
         {
             index = num;
-            return optionCount <= 0 || (index >= 0 && index < optionCount);
+            return index >= 0 && (optionCount <= 0 || index < optionCount);
         }
 
         if (s.Length == 1 && char.IsAsciiLetter(s[0]))
         {
             index = char.ToUpperInvariant(s[0]) - 'A';
-            return optionCount <= 0 || (index >= 0 && index < optionCount);
+            return index >= 0 && (optionCount <= 0 || index < optionCount);
+        }
+
+        return false;
+    }
+
+    private static bool TryLookupUnitFactor(IReadOnlyDictionary<string, double>? table, string unit, out double factor)
+    {
+        factor = 0;
+        if (table is null)
+        {
+            return false;
+        }
+
+        if (table.TryGetValue(unit, out factor))
+        {
+            return true;
+        }
+
+        foreach (var (k, v) in table)
+        {
+            if (string.Equals(k, unit, StringComparison.OrdinalIgnoreCase))
+            {
+                factor = v;
+                return true;
+            }
         }
 
         return false;

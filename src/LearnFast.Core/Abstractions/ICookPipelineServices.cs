@@ -25,6 +25,8 @@ public interface ICookDraftSession
     string CourseId { get; }
     string RunId { get; }
     IReadOnlySet<string> AllowedEvidenceCitationIds { get; }
+    /// <summary>宿主侧已核验的检索引用字典（可选，用于阻止模型覆盖 <c>source_id</c> 与 <c>locator</c>）。</summary>
+    IReadOnlyDictionary<string, CitationPayload>? AllowedEvidenceCitations => null;
     int ValidationRejections { get; }
     CookOutlinePayload? Outline { get; }
     CookDraftLessonPayload? LessonDraft { get; }
@@ -33,6 +35,8 @@ public interface ICookDraftSession
     CookDraftAnswerPayload? AnswerDraft { get; }
     CookDraftVerdictPayload? VerdictDraft { get; }
     void AllowCitations(IEnumerable<string> citationIds);
+    void RegisterEvidenceCitations(IEnumerable<KeyValuePair<string, CitationPayload>> citations) =>
+        AllowCitations(citations.Select(kv => kv.Key));
     void RecordValidationRejection();
     void RecordOutline(CookOutlinePayload outline);
     void RecordLessonDraft(CookDraftLessonPayload lessonDraft);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
@@ -38,6 +39,9 @@ public sealed partial class TtsService : ITtsService, IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
 
+    private int _cacheHits;
+    private int _cacheMisses;
+
     public TtsService(
         Func<EnhancerProviderCardPayload> configProvider,
         string dataDirectory,
@@ -52,7 +56,7 @@ public sealed partial class TtsService : ITtsService, IDisposable
 
         if (httpClient is null)
         {
-            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _http = SafeHttpClientFactory.CreatePublicHttpsClient();
             _ownsHttp = true;
         }
         else
@@ -63,13 +67,13 @@ public sealed partial class TtsService : ITtsService, IDisposable
     }
 
     public string CacheDirectory => _cacheDirectory;
-    public int CacheHits { get; private set; }
-    public int CacheMisses { get; private set; }
+    public int CacheHits => Volatile.Read(ref _cacheHits);
+    public int CacheMisses => Volatile.Read(ref _cacheMisses);
 
     public string ComputeCacheKey(string text, string voice, double speed)
     {
         var cfg = _configProvider();
-        var canonical = $"{cfg.ProviderType.ToLowerInvariant()}|{cfg.Model ?? "default"}|{voice}|{speed:F2}|{text}";
+        var canonical = $"{cfg.ProviderType.ToLowerInvariant()}|{cfg.Model ?? "default"}|{voice}|{speed.ToString("F2", CultureInfo.InvariantCulture)}|{text}";
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
@@ -97,12 +101,12 @@ public sealed partial class TtsService : ITtsService, IDisposable
 
         if (File.Exists(cachePath))
         {
-            CacheHits++;
+            Interlocked.Increment(ref _cacheHits);
             var cached = await File.ReadAllBytesAsync(cachePath, cancellationToken).ConfigureAwait(false);
             return new MemoryStream(cached, writable: false);
         }
 
-        CacheMisses++;
+        Interlocked.Increment(ref _cacheMisses);
         byte[] audioBytes;
 
         if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
@@ -142,8 +146,21 @@ public sealed partial class TtsService : ITtsService, IDisposable
 
         Directory.CreateDirectory(_cacheDirectory);
         var tmp = $"{cachePath}.{Guid.NewGuid():N}.tmp";
-        await File.WriteAllBytesAsync(tmp, audioBytes, cancellationToken).ConfigureAwait(false);
-        File.Move(tmp, cachePath, overwrite: true);
+        try
+        {
+            await File.WriteAllBytesAsync(tmp, audioBytes, cancellationToken).ConfigureAwait(false);
+            File.Move(tmp, cachePath, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(tmp))
+            {
+                try { File.Delete(tmp); } catch { }
+            }
+
+            throw;
+        }
+
         return new MemoryStream(audioBytes, writable: false);
     }
 

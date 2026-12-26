@@ -308,7 +308,8 @@ public sealed class AndroidReadinessAndResponsiveUiTests
             Assert.Equal("0", persistedExam.DraftAnswers[topic.Exercises[0].Id]);
 
             var cleaned = runtime.Lifecycle.OnLowMemory();
-            Assert.Equal(1, cleaned);
+            // 含组合根内置注册的水彩 SVG 缓存清理器 + 测试额外注册的清理器。
+            Assert.True(cleaned >= 2);
             Assert.True(cacheCleared);
 
             runtime.Lifecycle.OnResuming(now.AddMinutes(5));

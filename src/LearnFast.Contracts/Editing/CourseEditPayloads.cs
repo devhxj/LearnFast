@@ -18,7 +18,7 @@ public sealed record CourseEditItemPayload
     public string? ProposedText { get; init; }
     public IReadOnlyList<string> DiffLines { get; init; } = [];
     public bool RequiresConfirm { get; init; } = true;
-    public string Status { get; init; } = "pending";
+    public string Status { get; init; } = LearnFastDomainConstants.ApprovalStatuses.Pending;
     public string? ErrorMessage { get; init; }
 }
 
@@ -68,6 +68,9 @@ public sealed record CourseEditUndoRecordPayload
     public string? UndoCommitSha { get; init; }
     public DateTimeOffset StartedAtUtc { get; init; }
     public DateTimeOffset? CompletedAtUtc { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
 /// <summary>撤销事务内单个文件的目标还原快照。</summary>

@@ -146,7 +146,7 @@ public sealed class HybridRetrievalService : IRetrievalService
         }
 
         IReadOnlyList<SearchHit> rawHits;
-        using (var index = CourseSearchIndex.Open(dbPath, embeddingDim, _forceManagedInvertedIndex))
+        using (var index = CourseSearchIndex.Open(dbPath, embeddingDim, _forceManagedInvertedIndex, readOnly: true))
         {
             usedVector = queryEmbedding is not null && index.HasSqliteVec;
             rawHits = index.Search(query, usedVector ? queryEmbedding : null, topK: clampedCandidates, candidates: clampedCandidates);

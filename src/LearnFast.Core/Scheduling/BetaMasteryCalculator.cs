@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Learning;
 using LearnFast.Core.Abstractions;
@@ -25,7 +26,7 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
 
     public BetaMasteryCalculator(double halfLifeDays = DefaultHalfLifeDays)
     {
-        if (halfLifeDays <= 0)
+        if (!double.IsFinite(halfLifeDays) || halfLifeDays <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(halfLifeDays));
         }
@@ -42,7 +43,7 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
         DateTimeOffset utcNow)
     {
         var decayed = ApplyDecay(current, utcNow);
-        var clampedScore = Math.Clamp(score, 0.0, 1.0);
+        var clampedScore = double.IsFinite(score) ? Math.Clamp(score, 0.0, 1.0) : 0.0;
         var diffFactor = 0.7 + Math.Clamp(difficulty, 1, 5) * 0.15;
         var hintFactor = usedHint ? 0.5 : 1.0;
 
@@ -84,10 +85,12 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
     public MasterySummary Summarize(TopicMasteryPayload state, DateTimeOffset utcNow)
     {
         var decayed = ApplyDecay(state, utcNow);
-        var total = decayed.Alpha + decayed.Beta;
-        var mean = total <= 0 ? 0.5 : decayed.Alpha / total;
-        var lower = BetaQuantile(0.10, decayed.Alpha, decayed.Beta);
-        var upper = BetaQuantile(0.90, decayed.Alpha, decayed.Beta);
+        var alpha = double.IsFinite(decayed.Alpha) && decayed.Alpha > 0 ? decayed.Alpha : 1.0;
+        var beta = double.IsFinite(decayed.Beta) && decayed.Beta > 0 ? decayed.Beta : 1.0;
+        var total = alpha + beta;
+        var mean = total <= 0 ? 0.5 : alpha / total;
+        var lower = BetaQuantile(0.10, alpha, beta);
+        var upper = BetaQuantile(0.90, alpha, beta);
         var evidence = Math.Max(0.0, total - 2.0);
 
         var level = evidence < 0.2
@@ -265,10 +268,10 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
     }
 }
 
-/// <summary>错题重现纯逻辑调度器（固定间隔 1、3、7、16、35 天，五阶段答对后移出）。</summary>
+/// <summary>错题重现纯逻辑调度器（单一事实来源：固定间隔 1、3、7、16、35 天，五阶段答对后移出）。</summary>
 public static class MistakeBookScheduler
 {
-    public static readonly int[] IntervalsDays = [1, 3, 7, 16, 35];
+    public static readonly ImmutableArray<int> IntervalsDays = [1, 3, 7, 16, 35];
 
     public static MistakeEntryPayload? ApplyAttempt(
         MistakeEntryPayload? existing,

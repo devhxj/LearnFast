@@ -36,7 +36,7 @@ public static partial class ExerciseTemplateEngine
                 else
                 {
                     var min = spec.Min ?? 1;
-                    var max = Math.Max(min, spec.Max ?? 10);
+                    var max = Math.Clamp(spec.Max ?? 10, min, int.MaxValue - 1);
                     var n = rng.Next(min, max + 1);
                     values[name] = n.ToString(CultureInfo.InvariantCulture);
                     numericValues[name] = n;
@@ -92,17 +92,20 @@ public static partial class ExerciseTemplateEngine
 
     private static string SubstituteVariables(string expr, IReadOnlyDictionary<string, string> values)
     {
+        // 先替换 {{name}} 显式占位符，再做单遍标识符替换（负数值自动括入括号防止 -3^2 按 -(3^2) 求值错误，避免级联二次替换与 $ 反向引用注入）。
+        static string WrapValue(string val) =>
+            val.StartsWith('-') ? $"({val})" : val;
+
         var result = PlaceholderRegex().Replace(expr, m =>
-            values.TryGetValue(m.Groups[1].Value, out var v) ? v : m.Value);
+            values.TryGetValue(m.Groups[1].Value, out var v) ? WrapValue(v) : m.Value);
 
-        foreach (var (name, val) in values.OrderByDescending(kv => kv.Key.Length))
-        {
-            result = Regex.Replace(result, $@"\b{Regex.Escape(name)}\b", val, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        }
-
-        return result;
+        return IdentifierWordRegex().Replace(result, m =>
+            values.TryGetValue(m.Value, out var v) ? WrapValue(v) : m.Value);
     }
 
     [GeneratedRegex(@"\{\{([a-zA-Z0-9_]+)\}\}", RegexOptions.CultureInvariant)]
     private static partial Regex PlaceholderRegex();
+
+    [GeneratedRegex(@"\b[a-zA-Z_][a-zA-Z0-9_]*\b", RegexOptions.CultureInvariant)]
+    private static partial Regex IdentifierWordRegex();
 }

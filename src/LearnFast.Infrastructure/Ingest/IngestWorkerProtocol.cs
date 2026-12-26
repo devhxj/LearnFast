@@ -62,63 +62,91 @@ public static class IngestWorkerHost
     /// <summary>可替换的跨平台 PDF 读取器（默认通过 PDFium 同时支持 Windows <c>pdfium.dll</c> 与 Android <c>libpdfium.so</c>）。</summary>
     public static IPdfDocumentReader PdfReader { get; set; } = new PdfiumDocumentReaderAdapter();
 
-    public static int Run(TextReader input, TextWriter output)
+    public static int Run(TextReader input, TextWriter output) =>
+        Run(input, output, sharedOcrQueue: null);
+
+    internal static int Run(TextReader input, TextWriter output, OcrEngineQueue? sharedOcrQueue)
     {
-        using var ocrQueue = new OcrEngineQueue();
-        while (input.ReadLine() is { } line)
+        // 中文 Windows 下默认控制台代码页为 CP936/GBK；若调用方直接传入 Console.In/Out，切换至无 BOM UTF-8 流，
+        // 避免中文路径与识别结果经子进程管道出现乱码，同时不影响单元测试传入的 StringReader/StringWriter。
+        StreamReader? utf8In = null;
+        StreamWriter? utf8Out = null;
+        var effectiveIn = input;
+        var effectiveOut = output;
+        if (ReferenceEquals(input, Console.In) && ReferenceEquals(output, Console.Out))
         {
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                continue;
-            }
-
-            IngestWorkerRequest? req;
-            try
-            {
-                req = JsonSerializer.Deserialize(line, IngestIpcJsonContext.Default.IngestWorkerRequest);
-            }
-            catch (JsonException ex)
-            {
-                Write(output, new IngestWorkerResponse("", "error", Message: $"invalid_request_json:{ex.Message}"));
-                continue;
-            }
-
-            if (req is null)
-            {
-                continue;
-            }
-
-            switch (req.Kind)
-            {
-                case "hello":
-                    Write(output, new IngestWorkerResponse(req.JobId, "result", Message: "ingest-worker:v1"));
-                    break;
-                case "ping_source":
-                    Write(output, new IngestWorkerResponse(req.JobId, "progress", 1, 2, "reading"));
-                    Write(output, new IngestWorkerResponse(req.JobId, "result", 2, 2, $"ok:{req.Payload}"));
-                    break;
-                case "ingest_source":
-                    HandleIngestSource(req, output, ocrQueue);
-                    break;
-                case "ocr_region":
-                    HandleOcrRegion(req, output, ocrQueue);
-                    break;
-                case "simulate_crash":
-                    // 模拟原生 PDFium/OCR 遇到损坏输入导致子进程崩溃退出。
-                    return 139;
-                case "cancel":
-                    Write(output, new IngestWorkerResponse(req.JobId, "result", Message: "cancelled"));
-                    break;
-                case "shutdown":
-                    Write(output, new IngestWorkerResponse(req.JobId, "result", Message: "bye"));
-                    return 0;
-                default:
-                    Write(output, new IngestWorkerResponse(req.JobId, "error", Message: $"unknown_kind:{req.Kind}"));
-                    break;
-            }
+            var utf8 = new UTF8Encoding(false);
+            utf8In = new StreamReader(Console.OpenStandardInput(), utf8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+            utf8Out = new StreamWriter(Console.OpenStandardOutput(), utf8, bufferSize: 4096, leaveOpen: true) { AutoFlush = true };
+            effectiveIn = utf8In;
+            effectiveOut = utf8Out;
         }
 
-        return 0;
+        OcrEngineQueue? ownedOcr = sharedOcrQueue is null ? new OcrEngineQueue() : null;
+        var ocrQueue = sharedOcrQueue ?? ownedOcr!;
+        try
+        {
+            while (effectiveIn.ReadLine() is { } line)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                IngestWorkerRequest? req;
+                try
+                {
+                    req = JsonSerializer.Deserialize(line, IngestIpcJsonContext.Default.IngestWorkerRequest);
+                }
+                catch (JsonException ex)
+                {
+                    Write(effectiveOut, new IngestWorkerResponse("", "error", Message: $"invalid_request_json:{ex.Message}"));
+                    continue;
+                }
+
+                if (req is null)
+                {
+                    continue;
+                }
+
+                switch (req.Kind)
+                {
+                    case "hello":
+                        Write(effectiveOut, new IngestWorkerResponse(req.JobId, "result", Message: "ingest-worker:v1"));
+                        break;
+                    case "ping_source":
+                        Write(effectiveOut, new IngestWorkerResponse(req.JobId, "progress", 1, 2, "reading"));
+                        Write(effectiveOut, new IngestWorkerResponse(req.JobId, "result", 2, 2, $"ok:{req.Payload}"));
+                        break;
+                    case "ingest_source":
+                        HandleIngestSource(req, effectiveOut, ocrQueue);
+                        break;
+                    case "ocr_region":
+                        HandleOcrRegion(req, effectiveOut, ocrQueue);
+                        break;
+                    case "simulate_crash":
+                        // 模拟原生 PDFium/OCR 遇到损坏输入导致子进程崩溃退出。
+                        return 139;
+                    case "cancel":
+                        Write(effectiveOut, new IngestWorkerResponse(req.JobId, "result", Message: "cancelled"));
+                        break;
+                    case "shutdown":
+                        Write(effectiveOut, new IngestWorkerResponse(req.JobId, "result", Message: "bye"));
+                        return 0;
+                    default:
+                        Write(effectiveOut, new IngestWorkerResponse(req.JobId, "error", Message: $"unknown_kind:{req.Kind}"));
+                        break;
+                }
+            }
+
+            return 0;
+        }
+        finally
+        {
+            ownedOcr?.Dispose();
+            utf8Out?.Dispose();
+            utf8In?.Dispose();
+        }
     }
 
     private static void HandleIngestSource(IngestWorkerRequest req, TextWriter output, OcrEngineQueue ocrQueue)
@@ -373,8 +401,10 @@ public interface IIngestJobRunner
 /// 进程内受控资料读取执行器：供 Android 等受 SELinux/W^X 限制、无法拉起任意子进程可执行文件的平台使用，
 /// 完整复用 <see cref="IngestWorkerHost"/> 的解析、暂存与 JSON-Lines 协议。
 /// </summary>
-public sealed class InProcessIngestJobRunner : IIngestJobRunner
+public sealed class InProcessIngestJobRunner : IIngestJobRunner, IDisposable
 {
+    private readonly OcrEngineQueue _sharedOcrQueue = new();
+
     public async Task<(bool Succeeded, IReadOnlyList<IngestWorkerResponse> Responses, int? ExitCode)> RunSingleJobAsync(
         IngestWorkerRequest request,
         TimeSpan timeout,
@@ -393,7 +423,7 @@ public sealed class InProcessIngestJobRunner : IIngestJobRunner
             {
                 using var reader = new StringReader(inputJson + "\n");
                 using var writer = new StringWriter();
-                var code = IngestWorkerHost.Run(reader, writer);
+                var code = IngestWorkerHost.Run(reader, writer, _sharedOcrQueue);
                 foreach (var line in writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
                 {
                     var trimmed = line.Trim();
@@ -420,6 +450,8 @@ public sealed class InProcessIngestJobRunner : IIngestJobRunner
             return (false, responses, null);
         }
     }
+
+    public void Dispose() => _sharedOcrQueue.Dispose();
 }
 
 /// <summary>
@@ -427,6 +459,7 @@ public sealed class InProcessIngestJobRunner : IIngestJobRunner
 /// </summary>
 public sealed class IngestWorkerClient : IIngestJobRunner
 {
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
     private readonly string _executablePath;
     private readonly string[] _baseArgs;
 
@@ -456,8 +489,9 @@ public sealed class IngestWorkerClient : IIngestJobRunner
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
-            StandardOutputEncoding = new UTF8Encoding(false),
-            StandardErrorEncoding = new UTF8Encoding(false)
+            StandardInputEncoding = Utf8NoBom,
+            StandardOutputEncoding = Utf8NoBom,
+            StandardErrorEncoding = Utf8NoBom
         };
 
         foreach (var arg in _baseArgs)
@@ -475,13 +509,13 @@ public sealed class IngestWorkerClient : IIngestJobRunner
         var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
         var responses = new List<IngestWorkerResponse>();
-        var json = JsonSerializer.Serialize(request, IngestIpcJsonContext.Default.IngestWorkerRequest);
-        await process.StandardInput.WriteLineAsync(json.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
-        await process.StandardInput.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
-        process.StandardInput.Close();
-
         try
         {
+            var json = JsonSerializer.Serialize(request, IngestIpcJsonContext.Default.IngestWorkerRequest);
+            await process.StandardInput.WriteLineAsync(json.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+            await process.StandardInput.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
+            process.StandardInput.Close();
+
             while (await process.StandardOutput.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false) is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line))
@@ -501,22 +535,36 @@ public sealed class IngestWorkerClient : IIngestJobRunner
             }
 
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            _ = await stderrTask.ConfigureAwait(false);
             var ok = process.ExitCode == 0 && responses.Any(r => r.Kind == "result");
             return (ok, responses, process.ExitCode);
         }
         catch (OperationCanceledException)
         {
+            return (false, responses, null);
+        }
+        finally
+        {
+            // 任何异常/取消退出路径均确保清理存活子进程并安全观察 stderr 任务，防止僵尸进程与未观察异常。
             try
             {
-                process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
             }
             catch
             {
                 // 进程可能已退出。
             }
 
-            return (false, responses, null);
+            try
+            {
+                _ = await stderrTask.ConfigureAwait(false);
+            }
+            catch
+            {
+                // 忽略异常退出期间的 stderr 管道关闭错误。
+            }
         }
     }
 }

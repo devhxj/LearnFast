@@ -226,8 +226,14 @@ public static class SmokeTestRunner
 
     private sealed class SmokeEchoTool(Func<string, string> callback) : AIFunction
     {
-        private static readonly JsonElement Schema = JsonDocument.Parse(
-            """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""").RootElement.Clone();
+        private static readonly JsonElement Schema = CreateSchema();
+
+        private static JsonElement CreateSchema()
+        {
+            using var doc = JsonDocument.Parse(
+                """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""");
+            return doc.RootElement.Clone();
+        }
 
         public override string Name => "smoke_lookup";
         public override string Description => "离线冒烟只读工具。";

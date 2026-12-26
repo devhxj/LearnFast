@@ -19,12 +19,31 @@ public static class FsrsParameterFitter
         int minRequiredSamples = DefaultMinRequiredSamples)
     {
         ArgumentNullException.ThrowIfNull(logs);
-        var defaultWeights = (double[])Fsrs6Scheduler.DefaultWeights.Clone();
+        var defaultWeights = Fsrs6Scheduler.DefaultWeights.ToArray();
 
-        // 过滤撤销标记及非复习态（仅取携带前序稳定度与明确复习间隔的日志）。
-        var samples = logs
-            .Where(l => !l.IsUndo
-                && l.Before.LastReviewUtc is not null
+        // 过滤撤销日志及其对应的被撤销原记录：Undo 是在日志尾部追加 IsUndo=true，须按卡片抵消前一条误评记录。
+        var effectiveLogs = new List<ReviewLogEntryPayload>(logs.Count);
+        foreach (var entry in logs)
+        {
+            if (entry.IsUndo)
+            {
+                for (var idx = effectiveLogs.Count - 1; idx >= 0; idx--)
+                {
+                    if (string.Equals(effectiveLogs[idx].CardId, entry.CardId, StringComparison.Ordinal))
+                    {
+                        effectiveLogs.RemoveAt(idx);
+                        break;
+                    }
+                }
+
+                continue;
+            }
+
+            effectiveLogs.Add(entry);
+        }
+
+        var samples = effectiveLogs
+            .Where(l => l.Before.LastReviewUtc is not null
                 && l.Before.Stability > 0
                 && l.Rating is >= 1 and <= 4)
             .Select(l => (
@@ -51,9 +70,10 @@ public static class FsrsParameterFitter
         var bestDecay = defaultWeights[20];
         var bestLoss = lossBefore;
 
-        // 对幂律衰减指数 w[20]（约束于 [0.05, 0.50]）进行确定性粗细两阶段网格搜索，避免梯度发散或平台震荡。
-        for (var cand = 0.05; cand <= 0.50; cand += 0.01)
+        // 使用整数步进避免浮点累加漂移导致跳过上界 0.50。
+        for (var step = 50; step <= 500; step += 10)
         {
+            var cand = step / 1000.0;
             var loss = ComputeLogLoss(samples, cand);
             if (loss < bestLoss)
             {
@@ -62,10 +82,12 @@ public static class FsrsParameterFitter
             }
         }
 
-        var fineStart = Math.Max(0.05, bestDecay - 0.015);
-        var fineEnd = Math.Min(0.50, bestDecay + 0.015);
-        for (var cand = fineStart; cand <= fineEnd; cand += 0.001)
+        var centerMilli = (int)Math.Round(bestDecay * 1000.0);
+        var fineStartMilli = Math.Max(50, centerMilli - 15);
+        var fineEndMilli = Math.Min(500, centerMilli + 15);
+        for (var step = fineStartMilli; step <= fineEndMilli; step++)
         {
+            var cand = step / 1000.0;
             var loss = ComputeLogLoss(samples, cand);
             if (loss < bestLoss)
             {
@@ -74,18 +96,24 @@ public static class FsrsParameterFitter
             }
         }
 
-        var fitted = (double[])Fsrs6Scheduler.DefaultWeights.Clone();
+        var fitted = Fsrs6Scheduler.DefaultWeights.ToArray();
         fitted[20] = Math.Round(bestDecay, 4);
+        var finalLoss = ComputeLogLoss(samples, fitted[20]);
+        if (finalLoss > lossBefore)
+        {
+            fitted[20] = defaultWeights[20];
+            finalLoss = lossBefore;
+        }
 
         return new FsrsFitResultPayload(
             Succeeded: true,
             SampleCount: samples.Count,
             MinRequiredSamples: minRequiredSamples,
             LossBefore: lossBefore,
-            LossAfter: bestLoss,
+            LossAfter: finalLoss,
             UsedDefaultWeights: Math.Abs(fitted[20] - defaultWeights[20]) < 1e-6,
             FittedWeights: fitted,
-            Message: $"已完成 FSRS-6 个人参数拟合（样本 {samples.Count} 条，对数损失 {lossBefore:F4} → {bestLoss:F4}）。");
+            Message: $"已完成 FSRS-6 个人参数拟合（样本 {samples.Count} 条，对数损失 {lossBefore:F4} → {finalLoss:F4}）。");
     }
 
     private static double ComputeLogLoss(List<(double ElapsedDays, double Stability, double Recalled)> samples, double w20)

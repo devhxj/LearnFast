@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using LearnFast.Contracts;
@@ -36,6 +37,7 @@ public sealed class TutorService : ITutorService
     private readonly Func<CapabilityProfile> _capabilityProvider;
     private readonly TimeSpan _approvalTimeout;
 
+    private const int MaxPendingApprovals = 256;
     private readonly Dictionary<string, TutorApprovalRequestPayload> _pendingApprovals = new(StringComparer.Ordinal);
     private readonly Lock _approvalLock = new();
 
@@ -133,7 +135,7 @@ public sealed class TutorService : ITutorService
         };
 
         var execResult = await _roleRunner.RunTurnAsync(roleRequest, callbacks, cancellationToken).ConfigureAwait(false);
-        var approvals = MaterializeApprovals(manifest, execResult.Proposals, execResult.TurnHasUntrustedExternalInput, now);
+        var approvals = await MaterializeApprovalsAsync(manifest, execResult.Proposals, execResult.TurnHasUntrustedExternalInput, now, cancellationToken).ConfigureAwait(false);
 
         var userMsg = new TutorMessagePayload
         {
@@ -391,16 +393,26 @@ public sealed class TutorService : ITutorService
             return new TutorApprovalResolution(false, "invalid_approval", "保存练习审批缺少课程、主题或题目数据。");
         }
 
+        try
+        {
+            PathSandbox.ValidateSafeIdentifier(approval.TopicId, nameof(approval.TopicId));
+        }
+        catch (ArgumentException ex)
+        {
+            return new TutorApprovalResolution(false, "invalid_topic_id", ex.Message);
+        }
+
         var selfCheck = _gradingEngine.SelfCheckAnswerKey(approval.Exercise);
         if (selfCheck.Outcome != LearnFastDomainConstants.GradingOutcomes.Correct)
         {
             return new TutorApprovalResolution(false, "answer_self_check_failed", $"答案自检失败：{selfCheck.Feedback}");
         }
 
-        var topicPath = Path.Combine(_courseRepository.GetCourseDirectory(approval.TargetCourseId), "topics", $"{approval.TopicId}.json");
+        var courseDir = _courseRepository.GetCourseDirectory(approval.TargetCourseId);
+        var topicPath = PathSandbox.ResolveSafePath(courseDir, $"topics/{approval.TopicId}.json");
         if (approval.BaselineHash is not null)
         {
-            var actualHash = ComputeFileHashIfExists(topicPath);
+            var actualHash = await ComputeFileHashIfExistsAsync(topicPath, cancellationToken).ConfigureAwait(false);
             if (!string.Equals(actualHash, approval.BaselineHash, StringComparison.OrdinalIgnoreCase))
             {
                 return new TutorApprovalResolution(false, "baseline_conflict", $"主题文件 {approval.TopicId}.json 已被外部修改，已拒绝覆盖。");
@@ -418,7 +430,6 @@ public sealed class TutorService : ITutorService
         var updated = topic with { Exercises = [.. topic.Exercises, approval.Exercise] };
         await _courseRepository.SaveTopicAsync(approval.TargetCourseId, updated, approval.BaselineHash, cancellationToken).ConfigureAwait(false);
 
-        var courseDir = _courseRepository.GetCourseDirectory(approval.TargetCourseId);
         var sha = _gitService?.CommitCourseSnapshot(courseDir, $"tutor: add exercise {approval.Exercise.Id} to {approval.TopicId}");
         return new TutorApprovalResolution(true, LearnFastDomainConstants.ApprovalStatuses.Approved, $"已保存练习 {approval.Exercise.Id}。", sha);
     }
@@ -443,11 +454,12 @@ public sealed class TutorService : ITutorService
         return new TutorApprovalResolution(true, LearnFastDomainConstants.ApprovalStatuses.Approved, $"已将考试日期更新为 {approval.GoalExamDate}。", sha);
     }
 
-    private List<TutorApprovalRequestPayload> MaterializeApprovals(
+    private async Task<List<TutorApprovalRequestPayload>> MaterializeApprovalsAsync(
         CourseManifestPayload manifest,
         IReadOnlyList<TutorProposalDraft> drafts,
         bool turnWasUntrusted,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         var results = new List<TutorApprovalRequestPayload>(drafts.Count);
         var courseDir = _courseRepository.GetCourseDirectory(manifest.Id);
@@ -469,14 +481,26 @@ public sealed class TutorService : ITutorService
                 reasonCodes.Add(LearnFastDomainConstants.MemoryReasonCodes.SensitivityBlocked);
             }
 
-            string? baselineHash = draft.Kind switch
+            string? baselineHash = null;
+            if (draft.Kind == LearnFastDomainConstants.TutorApprovalKinds.SaveExercise && !string.IsNullOrWhiteSpace(draft.TopicId))
             {
-                LearnFastDomainConstants.TutorApprovalKinds.SaveExercise when !string.IsNullOrWhiteSpace(draft.TopicId)
-                    => ComputeFileHashIfExists(Path.Combine(courseDir, "topics", $"{draft.TopicId}.json")),
-                LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal
-                    => ComputeFileHashIfExists(Path.Combine(courseDir, "course.json")),
-                _ => null
-            };
+                // 严格校验 TopicId 合法性并使用路径沙箱解析，杜绝模型输出 ../ 探测任意 JSON 文件哈希。
+                try
+                {
+                    PathSandbox.ValidateSafeIdentifier(draft.TopicId, nameof(draft.TopicId));
+                    var safeTopicPath = PathSandbox.ResolveSafePath(courseDir, $"topics/{draft.TopicId}.json");
+                    baselineHash = await ComputeFileHashIfExistsAsync(safeTopicPath, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    continue;
+                }
+            }
+            else if (draft.Kind == LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal)
+            {
+                var safeManifestPath = PathSandbox.ResolveSafePath(courseDir, "course.json");
+                baselineHash = await ComputeFileHashIfExistsAsync(safeManifestPath, cancellationToken).ConfigureAwait(false);
+            }
 
             var approval = new TutorApprovalRequestPayload
             {
@@ -503,6 +527,7 @@ public sealed class TutorService : ITutorService
 
             lock (_approvalLock)
             {
+                PruneApprovalsLocked(now);
                 _pendingApprovals[approval.ApprovalId] = approval;
             }
 
@@ -512,12 +537,37 @@ public sealed class TutorService : ITutorService
         return results;
     }
 
+    private void PruneApprovalsLocked(DateTimeOffset now)
+    {
+        if (_pendingApprovals.Count < MaxPendingApprovals)
+        {
+            return;
+        }
+
+        var removable = _pendingApprovals
+            .Where(kv => kv.Value.Status != LearnFastDomainConstants.ApprovalStatuses.Pending || kv.Value.ExpiresAtUtc <= now)
+            .Select(kv => kv.Key)
+            .ToList();
+        foreach (var k in removable)
+        {
+            _pendingApprovals.Remove(k);
+        }
+
+        if (_pendingApprovals.Count >= MaxPendingApprovals)
+        {
+            foreach (var oldKey in _pendingApprovals.OrderBy(kv => kv.Value.CreatedAtUtc).Take(_pendingApprovals.Count - MaxPendingApprovals + 16).Select(kv => kv.Key).ToList())
+            {
+                _pendingApprovals.Remove(oldKey);
+            }
+        }
+    }
+
     private async Task<TutorReadOnlyToolCallbacks> BuildReadCallbacksAsync(
         CourseManifestPayload manifest,
         string courseId,
         CancellationToken cancellationToken)
     {
-        var sourceCache = new Dictionary<string, SourceManifestPayload?>(StringComparer.Ordinal);
+        var sourceCache = new ConcurrentDictionary<string, SourceManifestPayload?>(StringComparer.Ordinal);
 
         async Task<SourceManifestPayload?> GetSourceAsync(string sourceId, CancellationToken ct)
         {
@@ -626,6 +676,14 @@ public sealed class TutorService : ITutorService
         return (PromptFenceBuilder.WrapUntrustedData(sb.ToString(), $"course:{courseId}"), citations, isExternal);
     }
 
-    private static string? ComputeFileHashIfExists(string path) =>
-        File.Exists(path) ? AtomicJsonStore.ComputeNormalizedSha256(File.ReadAllBytes(path)) : null;
+    private static async Task<string?> ComputeFileHashIfExistsAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        return AtomicJsonStore.ComputeNormalizedSha256(bytes);
+    }
 }

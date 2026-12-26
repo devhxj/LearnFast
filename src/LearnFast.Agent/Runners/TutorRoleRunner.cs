@@ -48,7 +48,7 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
         var instructions = BuildSystemInstructions(request);
         var userPrompt = await BuildUserPromptAsync(request, session, readCallbacks, cancellationToken).ConfigureAwait(false);
 
-        var guarded = new GuardedChatClient(_chatClientFactory(), request.Capabilities.ContextWindowTokens);
+        using var guarded = new GuardedChatClient(_chatClientFactory(), request.Capabilities.ContextWindowTokens);
         var useTools = !request.IsSideQuestion && request.Capabilities.SupportsTools;
         var tools = useTools ? TutorToolRegistry.BuildTutorTools(session, readCallbacks, _gradingEngine, isSideQuestion: false) : [];
 
@@ -72,25 +72,35 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
                     },
                     request.MaxIterations);
 
+                var toolMessages = BuildToolHistoryMessages(request, userPrompt);
                 var sb = new StringBuilder();
-                var iterations = 0;
-                await foreach (var update in agent.RunStreamingAsync(userPrompt, cancellationToken: cancellationToken).ConfigureAwait(false))
+                var toolCallRounds = 0;
+                var lastWasToolCall = false;
+                await foreach (var update in agent.RunStreamingAsync(toolMessages, cancellationToken: cancellationToken).ConfigureAwait(false))
                 {
+                    var sawCall = false;
                     foreach (var content in update.Contents)
                     {
                         if (content is TextContent tc && !string.IsNullOrEmpty(tc.Text))
                         {
                             sb.Append(tc.Text);
+                            lastWasToolCall = false;
                         }
                         else if (content is FunctionCallContent)
                         {
-                            iterations++;
+                            sawCall = true;
+                            lastWasToolCall = true;
                         }
+                    }
+
+                    if (sawCall)
+                    {
+                        toolCallRounds++;
                     }
                 }
 
                 replyText = sb.ToString();
-                if (iterations >= request.MaxIterations)
+                if (toolCallRounds >= request.MaxIterations && lastWasToolCall)
                 {
                     endReason = LearnFastDomainConstants.RunEndReasons.MaxIterations;
                 }
@@ -109,6 +119,31 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
                     endReason = LearnFastDomainConstants.RunEndReasons.MaxIterations;
                 }
             }
+
+            // 若模型返回了 ```json 结构化块（常见于无工具回退），在异常保护内直接用强类型 DTO 校验并登记提案。
+            if (!string.IsNullOrWhiteSpace(replyText) && TryExtractStructuredReply(replyText, out var structured))
+            {
+                replyText = structured.ReplyText ?? replyText;
+                explicitCitationIds = structured.CitationIds;
+
+                if (!request.IsSideQuestion)
+                {
+                    if (structured.ExerciseProposal is not null)
+                    {
+                        TutorToolRegistry.AcceptExerciseProposal(structured.ExerciseProposal, session, _gradingEngine);
+                    }
+
+                    if (structured.MemoryProposal is not null)
+                    {
+                        TutorToolRegistry.AcceptMemoryProposal(structured.MemoryProposal, session);
+                    }
+
+                    if (structured.GoalProposal is not null)
+                    {
+                        TutorToolRegistry.AcceptGoalProposal(structured.GoalProposal, session);
+                    }
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -118,38 +153,6 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
         {
             endReason = LearnFastDomainConstants.RunEndReasons.Failed;
             errorMessage = ex.Message;
-        }
-
-        // 若模型返回了 ```json 结构化块（常见于无工具回退），提取文本、引用与提案并经同一校验规则处理。
-        if (!string.IsNullOrWhiteSpace(replyText) && TryExtractStructuredReply(replyText, out var structured))
-        {
-            replyText = structured.ReplyText ?? replyText;
-            explicitCitationIds = structured.CitationIds;
-
-            if (!request.IsSideQuestion)
-            {
-                if (structured.ExerciseProposal is not null)
-                {
-                    TutorToolRegistry.AcceptExerciseProposal(
-                        JsonSerializer.Serialize(structured.ExerciseProposal, AgentToolJsonContext.Default.TutorExerciseProposalDto),
-                        session,
-                        _gradingEngine);
-                }
-
-                if (structured.MemoryProposal is not null)
-                {
-                    TutorToolRegistry.AcceptMemoryProposal(
-                        JsonSerializer.Serialize(structured.MemoryProposal, AgentToolJsonContext.Default.TutorMemoryProposalDto),
-                        session);
-                }
-
-                if (structured.GoalProposal is not null)
-                {
-                    TutorToolRegistry.AcceptGoalProposal(
-                        JsonSerializer.Serialize(structured.GoalProposal, AgentToolJsonContext.Default.TutorGoalProposalDto),
-                        session);
-                }
-            }
         }
 
         var (sanitizedText, verifiedCitations, rejectedCount) = VerifyCitations(
@@ -215,6 +218,11 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
         // 无工具模式预先检索并把证据裹入随机编号围栏（工具模式允许代理自主调用 search_sources / read_course）。
         if (!request.Capabilities.SupportsTools)
         {
+            if (readCallbacks.PrepackedSawUntrusted)
+            {
+                session.TrustState.MarkUntrusted();
+            }
+
             if (readCallbacks.PrepackedCitations is { Count: > 0 })
             {
                 session.RegisterCitations(readCallbacks.PrepackedCitations, usedHybrid: false, sawUntrusted: readCallbacks.PrepackedSawUntrusted);
@@ -257,9 +265,9 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
                hintClause;
     }
 
-    private static List<ChatMessage> BuildFallbackMessages(TutorRoleRequest request, string instructions, string userPrompt)
+    private static List<ChatMessage> BuildToolHistoryMessages(TutorRoleRequest request, string userPrompt)
     {
-        var messages = new List<ChatMessage> { new(ChatRole.System, instructions) };
+        var messages = new List<ChatMessage>();
         if (!request.IsSideQuestion)
         {
             foreach (var h in request.History.TakeLast(6))
@@ -275,10 +283,17 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
         return messages;
     }
 
+    private static List<ChatMessage> BuildFallbackMessages(TutorRoleRequest request, string instructions, string userPrompt)
+    {
+        var messages = new List<ChatMessage> { new(ChatRole.System, instructions) };
+        messages.AddRange(BuildToolHistoryMessages(request, userPrompt));
+        return messages;
+    }
+
     private static bool TryExtractStructuredReply(string text, out TutorStructuredReplyDto dto)
     {
         dto = default!;
-        var json = ExtractJsonBlock(text);
+        var json = AgentToolHelpers.ExtractJsonBlock(text, fallbackToBraces: false);
         if (string.IsNullOrWhiteSpace(json) || !json.TrimStart().StartsWith('{'))
         {
             return false;
@@ -299,22 +314,6 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
         }
 
         return false;
-    }
-
-    private static string ExtractJsonBlock(string text)
-    {
-        var start = text.IndexOf("```json", StringComparison.OrdinalIgnoreCase);
-        if (start >= 0)
-        {
-            start += 7;
-            var end = text.IndexOf("```", start, StringComparison.Ordinal);
-            if (end > start)
-            {
-                return text[start..end].Trim();
-            }
-        }
-
-        return text.Trim();
     }
 
     private static (string SanitizedText, IReadOnlyList<TutorCitationPayload> Verified, int RejectedCount) VerifyCitations(
@@ -362,8 +361,10 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
         return (sanitized, verifiedMap.Values.ToList(), rejected);
     }
 
+    // 仅拦截小写 c + 数字（如 [c01]、[c999]）或显式 ref/cit 编号，避免误杀化学式/连续类记号如 [C4]、[C1]。
     private static bool LooksLikeCitationToken(string id) =>
-        id.Length >= 2 && (id[0] is 'c' or 'C') && char.IsDigit(id[1]);
+        (id.Length >= 2 && id[0] == 'c' && char.IsDigit(id[1]))
+        || (id.Length >= 4 && (id.StartsWith("ref", StringComparison.OrdinalIgnoreCase) || id.StartsWith("cit", StringComparison.OrdinalIgnoreCase)) && char.IsDigit(id[3]));
 
     [GeneratedRegex(@"\[(?<id>[a-zA-Z0-9_:-]{2,32})\]")]
     private static partial Regex CitationMarkerRegex();

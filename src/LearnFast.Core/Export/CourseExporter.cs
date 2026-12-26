@@ -58,6 +58,18 @@ public static class CourseExporter
                         case LearnFastDomainConstants.BlockTypes.Callout:
                             sb.AppendLine($"> **{block.Title}**: {block.Markdown}");
                             break;
+                        case LearnFastDomainConstants.BlockTypes.Diagram:
+                            sb.AppendLine($"_[Diagram: {block.Title ?? block.Kind ?? "diagram"}]_");
+                            break;
+                        case LearnFastDomainConstants.BlockTypes.FunctionPlot:
+                            sb.AppendLine($"_[Function Plot: {block.Title ?? block.Latex ?? "plot"}]_");
+                            break;
+                        case LearnFastDomainConstants.BlockTypes.Ask:
+                            sb.AppendLine($"> **Question**: {block.Prompt}");
+                            break;
+                        case LearnFastDomainConstants.BlockTypes.Film:
+                            sb.AppendLine($"_[Storyboard: {block.Title ?? "film"} ({block.Scenes?.Count ?? 0} scenes)]_");
+                            break;
                     }
 
                     sb.AppendLine();
@@ -216,16 +228,16 @@ public static class CourseExporter
             sb.Append(',');
             sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.Back)));
             sb.Append(',');
-            sb.Append(EscapeCsvField(card.TopicId));
+            sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.TopicId)));
             sb.Append(',');
-            sb.Append(EscapeCsvField(string.Join(';', card.Refs)));
+            sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(string.Join(';', card.Refs))));
             sb.Append("\r\n");
         }
 
         return sb.ToString();
     }
 
-    /// <summary>导出 Anki 兼容 UTF-8 TSV（显式禁 HTML 执行）。</summary>
+    /// <summary>导出 Anki 兼容 UTF-8 TSV（显式禁 HTML 执行，并避免正面首字符 # 被 Anki 当成注释指令）。</summary>
     public static string ExportFlashcardsAnkiTsv(IReadOnlyList<CardPayload> cards)
     {
         ArgumentNullException.ThrowIfNull(cards);
@@ -234,6 +246,11 @@ public static class CourseExporter
         foreach (var card in cards)
         {
             var front = SanitizeTsvField(card.Front);
+            if (front.StartsWith('#'))
+            {
+                front = "\\" + front;
+            }
+
             var back = SanitizeTsvField(card.Back);
             var tag = SanitizeTsvField(card.TopicId);
             sb.Append(front).Append('\t').Append(back).Append('\t').Append(tag).Append('\n');
@@ -284,13 +301,39 @@ public static class CourseExporter
     private static string NeutralizeSpreadsheetFormula(string value)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
-        return value[0] is '=' or '+' or '-' or '@' ? "'" + value : value;
+        var first = value[0];
+        if (first is '=' or '+' or '-' or '@' or '\t' or '\r')
+        {
+            return "'" + value;
+        }
+
+        // 前导空白后紧跟公式触发符也需中和，防止部分表格软件忽略前导空格执行公式。
+        var trimmed = value.AsSpan().TrimStart();
+        if (!trimmed.IsEmpty && trimmed[0] is '=' or '+' or '-' or '@')
+        {
+            return "'" + value;
+        }
+
+        return value;
     }
 
-    private static string UnescapeSpreadsheetNeutralization(string value) =>
-        value.Length >= 2 && value[0] == '\'' && value[1] is '=' or '+' or '-' or '@'
-            ? value[1..]
-            : value;
+    private static string UnescapeSpreadsheetNeutralization(string value)
+    {
+        if (value.Length < 2 || value[0] != '\'')
+        {
+            return value;
+        }
+
+        var rest = value.AsSpan(1);
+        var trimmed = rest.TrimStart();
+        if (rest[0] is '=' or '+' or '-' or '@' or '\t' or '\r'
+            || (!trimmed.IsEmpty && trimmed[0] is '=' or '+' or '-' or '@'))
+        {
+            return value[1..];
+        }
+
+        return value;
+    }
 
     private static string EscapeCsvField(string value)
     {
@@ -339,7 +382,7 @@ public static class CourseExporter
                     field.Append(ch);
                 }
             }
-            else if (ch == '"')
+            else if (ch == '"' && field.Length == 0)
             {
                 inQuotes = true;
             }

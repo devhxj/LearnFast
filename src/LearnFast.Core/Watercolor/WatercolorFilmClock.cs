@@ -118,12 +118,12 @@ public static class WatercolorFilmClock
 
         var (offsetY, scale, rotation, glow) = scenes[sceneIndex].Action switch
         {
-            "rise" => (10.0 * (1.0 - EaseOutCubic(reveal)), 1.0, 0.0, 0.0),
-            "fall" => (-10.0 * (1.0 - EaseOutCubic(reveal)), 1.0, 0.0, 0.0),
-            "grow" => (0.0, 0.65 + 0.35 * EaseOutCubic(reveal), 0.0, 0.0),
-            "spin" => (0.0, 1.0, 360.0 * phase, 0.0),
-            "glow" => (0.0, 1.0, 0.0, 0.35 + 0.65 * Math.Sin(phase * Math.PI)),
-            "flow" => (Math.Sin(phase * Math.PI * 2.0) * 2.5, 1.0, 0.0, 0.1),
+            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Rise => (10.0 * (1.0 - EaseOutCubic(reveal)), 1.0, 0.0, 0.0),
+            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Fall => (-10.0 * (1.0 - EaseOutCubic(reveal)), 1.0, 0.0, 0.0),
+            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Grow => (0.0, 0.65 + 0.35 * EaseOutCubic(reveal), 0.0, 0.0),
+            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Spin => (0.0, 1.0, 360.0 * phase, 0.0),
+            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Glow => (0.0, 1.0, 0.0, 0.35 + 0.65 * Math.Sin(phase * Math.PI)),
+            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Flow => (Math.Sin(phase * Math.PI * 2.0) * 2.5, 1.0, 0.0, 0.1),
             _ => (0.0, 1.0, 0.0, 0.0)
         };
 

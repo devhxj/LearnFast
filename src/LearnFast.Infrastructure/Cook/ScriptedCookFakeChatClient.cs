@@ -213,7 +213,7 @@ public sealed class ScriptedCookFakeChatClient : IChatClient
                         TopicId = topicId,
                         Difficulty = 2,
                         Prompt = $"[{topicId}] 150° 的参考角是多少度？",
-                        Answer = JsonDocument.Parse("30").RootElement.Clone(),
+                        Answer = ParseClonedJson("30"),
                         Tolerance = 0.01,
                         IsApproximateData = true,
                         Hints = ["先判断所在象限。"],
@@ -267,5 +267,11 @@ public sealed class ScriptedCookFakeChatClient : IChatClient
         start += marker.Length;
         var end = text.IndexOf(']', start);
         return end > start ? text[start..end].Trim() : null;
+    }
+
+    private static JsonElement ParseClonedJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
     }
 }

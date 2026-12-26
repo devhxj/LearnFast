@@ -89,14 +89,14 @@ public sealed class TutorToolSession
 /// </remarks>
 public static class TutorToolRegistry
 {
-    private static readonly JsonElement SearchSchema = JsonDocument.Parse(
-        """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""").RootElement.Clone();
+    private static readonly JsonElement SearchSchema = AgentToolHelpers.ParseClonedSchema(
+        """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""");
 
-    private static readonly JsonElement ReadCourseSchema = JsonDocument.Parse(
-        """{"type":"object","properties":{"topic_id":{"type":"string"}}}""").RootElement.Clone();
+    private static readonly JsonElement ReadCourseSchema = AgentToolHelpers.ParseClonedSchema(
+        """{"type":"object","properties":{"topic_id":{"type":"string"}}}""");
 
-    private static readonly JsonElement PayloadSchema = JsonDocument.Parse(
-        """{"type":"object","properties":{"payload_json":{"type":"string"}},"required":["payload_json"]}""").RootElement.Clone();
+    private static readonly JsonElement PayloadSchema = AgentToolHelpers.ParseClonedSchema(
+        """{"type":"object","properties":{"payload_json":{"type":"string"}},"required":["payload_json"]}""");
 
     public static IReadOnlyList<AITool> BuildTutorTools(
         TutorToolSession session,
@@ -111,33 +111,33 @@ public static class TutorToolRegistry
 
         var tools = new List<AITool>
         {
-            new DelegateTool("search_sources", "检索本课已确认资料，返回包裹在防注入围栏内的片段及引用编号。", SearchSchema, async (args, ct) =>
+            new AgentToolHelpers.DelegateTool("search_sources", "检索本课已确认资料，返回包裹在防注入围栏内的片段及引用编号。", SearchSchema, "queued_for_approval", async (args, ct) =>
             {
                 var query = args.TryGetValue("query", out var q) ? q?.ToString() ?? string.Empty : string.Empty;
                 var (fenced, citations, usedHybrid, sawUntrusted) = await readCallbacks.SearchSourcesAsync(query, ct).ConfigureAwait(false);
                 session.RegisterCitations(citations, usedHybrid, sawUntrusted);
                 return fenced;
             }),
-            new DelegateTool("read_course", "读取当前课程已定稿的主题课内容（只读）。", ReadCourseSchema, async (args, ct) =>
+            new AgentToolHelpers.DelegateTool("read_course", "读取当前课程已定稿的主题课内容（只读）。", ReadCourseSchema, "queued_for_approval", async (args, ct) =>
             {
                 var topicId = args.TryGetValue("topic_id", out var t) ? t?.ToString() : null;
                 var (fenced, citations, sawUntrusted) = await readCallbacks.ReadCourseAsync(topicId, ct).ConfigureAwait(false);
                 session.RegisterCitations(citations, usedHybrid: false, sawUntrusted);
                 return fenced;
             }),
-            new DelegateTool("propose_exercise", "提交一道供用户在对话中作答并可审批入库的练习题草案（须通过本地答案自检）。", PayloadSchema, (args, _) =>
+            new AgentToolHelpers.DelegateTool("propose_exercise", "提交一道供用户在对话中作答并可审批入库的练习题草案（须通过本地答案自检）。", PayloadSchema, "queued_for_approval", (args, _) =>
             {
-                var raw = args.TryGetValue("payload_json", out var p) ? ExtractStringPayload(p) : string.Empty;
+                var raw = args.TryGetValue("payload_json", out var p) ? AgentToolHelpers.ExtractStringPayload(p) : string.Empty;
                 return Task.FromResult(AcceptExerciseProposal(raw, session, gradingEngine));
             }),
-            new DelegateTool("propose_memory", "提交一条学习记忆候选（不会直接落盘，须经用户审批卡片确认）。", PayloadSchema, (args, _) =>
+            new AgentToolHelpers.DelegateTool("propose_memory", "提交一条学习记忆候选（不会直接落盘，须经用户审批卡片确认）。", PayloadSchema, "queued_for_approval", (args, _) =>
             {
-                var raw = args.TryGetValue("payload_json", out var p) ? ExtractStringPayload(p) : string.Empty;
+                var raw = args.TryGetValue("payload_json", out var p) ? AgentToolHelpers.ExtractStringPayload(p) : string.Empty;
                 return Task.FromResult(AcceptMemoryProposal(raw, session));
             }),
-            new DelegateTool("propose_goal_update", "提交课程目标/考试日期修改候选（须经用户审批卡片确认）。", PayloadSchema, (args, _) =>
+            new AgentToolHelpers.DelegateTool("propose_goal_update", "提交课程目标/考试日期修改候选（须经用户审批卡片确认）。", PayloadSchema, "queued_for_approval", (args, _) =>
             {
-                var raw = args.TryGetValue("payload_json", out var p) ? ExtractStringPayload(p) : string.Empty;
+                var raw = args.TryGetValue("payload_json", out var p) ? AgentToolHelpers.ExtractStringPayload(p) : string.Empty;
                 return Task.FromResult(AcceptGoalProposal(raw, session));
             })
         };
@@ -162,9 +162,23 @@ public static class TutorToolRegistry
             return Reject("invalid_json", $"出题草案 JSON 无法解析：{ex.Message}");
         }
 
+        return AcceptExerciseProposal(dto, session, gradingEngine);
+    }
+
+    public static string AcceptExerciseProposal(TutorExerciseProposalDto? dto, TutorToolSession session, IGradingEngine gradingEngine)
+    {
         if (dto?.Exercise is null || string.IsNullOrWhiteSpace(dto.TopicId) || string.IsNullOrWhiteSpace(dto.Exercise.Prompt))
         {
             return Reject("invalid_exercise", "出题草案必须包含 topic_id、exercise.prompt 与合法答案。");
+        }
+
+        try
+        {
+            PathSandbox.ValidateSafeIdentifier(dto.TopicId, nameof(dto.TopicId));
+        }
+        catch (ArgumentException ex)
+        {
+            return Reject("invalid_topic_id", ex.Message);
         }
 
         var selfCheck = gradingEngine.SelfCheckAnswerKey(dto.Exercise);
@@ -207,6 +221,16 @@ public static class TutorToolRegistry
             return Reject("invalid_json", $"记忆草案 JSON 无法解析：{ex.Message}");
         }
 
+        return AcceptMemoryProposal(dto, session);
+    }
+
+    public static string AcceptMemoryProposal(TutorMemoryProposalDto? dto, TutorToolSession session)
+    {
+        if (!session.AllowMemoryWriteProposal)
+        {
+            return Reject("memory_write_disabled", "当前回合未开启记忆写入建议。");
+        }
+
         if (dto is null || string.IsNullOrWhiteSpace(dto.Content))
         {
             return Reject("invalid_memory", "记忆内容不能为空。");
@@ -245,9 +269,15 @@ public static class TutorToolRegistry
             return Reject("invalid_json", $"目标更新 JSON 无法解析：{ex.Message}");
         }
 
-        if (dto is null || !DateOnly.TryParse(dto.ExamDate, out _))
+        return AcceptGoalProposal(dto, session);
+    }
+
+    public static string AcceptGoalProposal(TutorGoalProposalDto? dto, TutorToolSession session)
+    {
+        if (dto is null
+            || !DateOnly.TryParseExact(dto.ExamDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _))
         {
-            return Reject("invalid_exam_date", "考试日期须为合法日期格式（例如 2027-05-20）。");
+            return Reject("invalid_exam_date", "考试日期须为 ISO 日期格式（例如 2027-05-20）。");
         }
 
         session.AddProposal(new TutorProposalDraft(
@@ -259,39 +289,6 @@ public static class TutorToolRegistry
         return """{"queued_for_approval":true}""";
     }
 
-    private static string ExtractStringPayload(object? raw) => raw switch
-    {
-        string s => s,
-        JsonElement el when el.ValueKind == JsonValueKind.String => el.GetString() ?? string.Empty,
-        JsonElement el => el.GetRawText(),
-        _ => raw?.ToString() ?? string.Empty
-    };
-
     private static string Reject(string code, string message) =>
-        JsonSerializer.Serialize(
-            new Dictionary<string, string> { ["queued_for_approval"] = "false", ["code"] = code, ["message"] = message },
-            AgentToolJsonContext.Default.DictionaryStringString);
-
-    private sealed class DelegateTool(
-        string name,
-        string description,
-        JsonElement schema,
-        Func<AIFunctionArguments, CancellationToken, Task<string>> handler) : AIFunction
-    {
-        public override string Name => name;
-        public override string Description => description;
-        public override JsonElement JsonSchema => schema;
-
-        protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
-        {
-            try
-            {
-                return await handler(arguments, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                return Reject("tool_error", ex.Message);
-            }
-        }
-    }
+        AgentToolHelpers.BuildRejectionJson("queued_for_approval", code, message);
 }

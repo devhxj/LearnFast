@@ -102,7 +102,7 @@ public sealed record FilmScenePayload
     public string? Action { get; init; }
 }
 
-/// <summary>练习题目契约（覆盖一期六种题型与复核状态）。</summary>
+/// <summary>练习题目契约（覆盖全部 11 种受支持题型与复核状态）。</summary>
 public sealed record ExercisePayload
 {
     public required string Id { get; init; }

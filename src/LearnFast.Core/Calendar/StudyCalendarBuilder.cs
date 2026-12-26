@@ -18,6 +18,22 @@ public static class StudyCalendarBuilder
         ArgumentNullException.ThrowIfNull(courses);
         var events = new List<CalendarEventPayload>();
 
+        var hasToday = DateOnly.TryParseExact(todayLocalDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var todayDate);
+        var todayUtcDate = DateOnly.FromDateTime(utcNow.UtcDateTime);
+        var dayOffset = hasToday ? todayDate.DayNumber - todayUtcDate.DayNumber : 0;
+
+        string ToEffectiveLocalDate(DateTimeOffset dueUtc)
+        {
+            var d = DateOnly.FromDateTime(dueUtc.UtcDateTime).AddDays(dayOffset);
+            if (hasToday && d < todayDate)
+            {
+                // 逾期未完成项统一归并到当日待办，避免静默沉入过去日期被用户遗漏。
+                return todayLocalDate;
+            }
+
+            return d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
         foreach (var c in courses)
         {
             if (!string.IsNullOrWhiteSpace(c.Manifest.ExamDate)
@@ -34,7 +50,7 @@ public static class StudyCalendarBuilder
 
             var dueCardsByDate = c.Reviews.Cards.Values
                 .Where(card => card.State != "new")
-                .GroupBy(card => card.DueUtc.ToUniversalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparer.Ordinal);
+                .GroupBy(card => ToEffectiveLocalDate(card.DueUtc), StringComparer.Ordinal);
             foreach (var g in dueCardsByDate.OrderBy(g => g.Key, StringComparer.Ordinal))
             {
                 events.Add(new CalendarEventPayload(
@@ -47,7 +63,7 @@ public static class StudyCalendarBuilder
             }
 
             var dueMistakesByDate = c.Progress.MistakeBook.Values
-                .GroupBy(m => m.NextDueUtc.ToUniversalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparer.Ordinal);
+                .GroupBy(m => ToEffectiveLocalDate(m.NextDueUtc), StringComparer.Ordinal);
             foreach (var g in dueMistakesByDate.OrderBy(g => g.Key, StringComparer.Ordinal))
             {
                 events.Add(new CalendarEventPayload(
@@ -79,7 +95,13 @@ public static class StudyCalendarBuilder
         var dtStamp = utcNow.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
         foreach (var ev in events)
         {
-            var compactDate = ev.LocalDate.Replace("-", "", StringComparison.Ordinal);
+            if (!DateOnly.TryParseExact(ev.LocalDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            {
+                // 拒绝非法或含换行的日期字段进入 ICS 防止属性注入。
+                continue;
+            }
+
+            var compactDate = parsedDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             var summary = EscapeIcs($"{ev.Title} ({ev.Kind}:{ev.Count})");
             sb.Append("BEGIN:VEVENT\r\n");
             sb.Append($"UID:{EscapeIcs(ev.Id)}@learnfast.local\r\n");

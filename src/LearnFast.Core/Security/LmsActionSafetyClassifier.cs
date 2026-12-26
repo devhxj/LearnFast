@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Phase3;
@@ -69,7 +68,7 @@ public static partial class LmsActionSafetyClassifier
                 "禁止在地址中内嵌用户名或密码。");
         }
 
-        if (IsDisallowedHostOrIp(target.Host))
+        if (IsDisallowedHostOrIp(target.DnsSafeHost))
         {
             return new LmsActionClassificationPayload(
                 LearnFastDomainConstants.LmsActionVerdicts.BlockUnsafeUrl,
@@ -80,7 +79,7 @@ public static partial class LmsActionSafetyClassifier
         }
 
         if (!string.Equals(target.Scheme, origin.Scheme, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(target.Host, origin.Host, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(target.DnsSafeHost.TrimEnd('.'), origin.DnsSafeHost.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
             || target.Port != origin.Port)
         {
             return new LmsActionClassificationPayload(
@@ -101,7 +100,7 @@ public static partial class LmsActionSafetyClassifier
                 $"三期只读同步禁止 {method} 请求。");
         }
 
-        var pathAndQuery = target.PathAndQuery;
+        var pathAndQuery = DecodePathAndQueryBounded(target.PathAndQuery);
         if (CaptchaPathRegex().IsMatch(pathAndQuery))
         {
             return new LmsActionClassificationPayload(
@@ -131,48 +130,11 @@ public static partial class LmsActionSafetyClassifier
             "同源只读课件请求已放行。");
     }
 
-    public static bool IsDisallowedHostOrIp(string host)
-    {
-        if (string.IsNullOrWhiteSpace(host)
-            || string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
+    public static bool IsDisallowedHostOrIp(string host) =>
+        PublicNetworkAddressPolicy.IsDisallowedHostOrIp(host);
 
-        if (IPAddress.TryParse(host, out var ip))
-        {
-            return IsDisallowedIp(ip);
-        }
-
-        return false;
-    }
-
-    public static bool IsDisallowedIp(IPAddress ip)
-    {
-        if (IPAddress.IsLoopback(ip) || IPAddress.Any.Equals(ip) || IPAddress.IPv6Any.Equals(ip))
-        {
-            return true;
-        }
-
-        if (ip.IsIPv4MappedToIPv6)
-        {
-            ip = ip.MapToIPv4();
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = ip.GetAddressBytes();
-            return b[0] == 10
-                || b[0] == 127
-                || b[0] == 0
-                || (b[0] == 169 && b[1] == 254)
-                || (b[0] == 172 && b[1] is >= 16 and <= 31)
-                || (b[0] == 192 && b[1] == 168);
-        }
-
-        return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6UniqueLocal;
-    }
+    public static bool IsDisallowedIp(IPAddress ip) =>
+        PublicNetworkAddressPolicy.IsDisallowedAddress(ip);
 
     public static string WrapSyncedContent(string sourceLabel, string content) =>
         PromptFenceBuilder.WrapUntrustedData(content, sourceLabel);
@@ -180,10 +142,37 @@ public static partial class LmsActionSafetyClassifier
     public static bool IsAuthorizationActive(DateTimeOffset grantedAtUtc, DateTimeOffset utcNow, TimeSpan? timeout = null) =>
         utcNow >= grantedAtUtc && utcNow <= grantedAtUtc.Add(timeout ?? DefaultAuthTimeout);
 
+    /// <summary>对百分号编码路径最多解码两轮，防止 /%73ubmit 或双重编码绕过路由分类。</summary>
+    private static string DecodePathAndQueryBounded(string raw)
+    {
+        var current = raw;
+        for (var i = 0; i < 2; i++)
+        {
+            string decoded;
+            try
+            {
+                decoded = Uri.UnescapeDataString(current);
+            }
+            catch (UriFormatException)
+            {
+                break;
+            }
+
+            if (string.Equals(decoded, current, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            current = decoded;
+        }
+
+        return current;
+    }
+
     [GeneratedRegex(@"(?i)(captcha|turnstile|recaptcha|hcaptcha|cdn-cgi/challenge)", RegexOptions.CultureInvariant)]
     private static partial Regex CaptchaPathRegex();
 
-    [GeneratedRegex(@"(?i)(/submit|/submissions?|/attempt|/processattempt|/finishattempt|/posts?|/replies?|/reply|/comments?|/grades?|/enroll|/unenroll|/delete|/checkout|/pay(ment)?|/cart)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)/(submit|submissions?|attempt|processattempt|finishattempt|posts?|replies?|reply|comments?|grades?|enroll|unenroll|delete|checkout|pay(ment)?|cart)(?=$|[/?&#\.])", RegexOptions.CultureInvariant)]
     private static partial Regex MutatingRouteRegex();
 
     [GeneratedRegex(@"(?i)\b(submit|turn\s+in|finish\s+attempt|post\s+reply|delete|checkout|pay\s+now|unenroll)\b|提交|交卷|发帖|删除|支付|退课", RegexOptions.CultureInvariant)]

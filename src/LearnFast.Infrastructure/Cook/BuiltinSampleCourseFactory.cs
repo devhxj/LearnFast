@@ -139,7 +139,7 @@ public static class BuiltinSampleCourseFactory
                                 Type = LearnFastDomainConstants.BlockTypes.Ask, Kind = "single_choice",
                                 Prompt = "先猜一猜：150° 的参考角是多少？",
                                 Options = ["30°", "60°", "150°"],
-                                Answer = JsonDocument.Parse("0").RootElement.Clone(),
+                                Answer = ParseClonedJson("0"),
                                 Diagnosis = new() { ["1"] = "把参考角与余角混淆了。" },
                                 Refs = ["cit_ref"]
                             }
@@ -168,7 +168,7 @@ public static class BuiltinSampleCourseFactory
                 {
                     Id = "e01", Type = LearnFastDomainConstants.ExerciseTypes.SingleChoice, TopicId = "t01", Difficulty = 1,
                     Prompt = "150° 的参考角是多少？", Options = ["30°", "60°", "90°", "150°"],
-                    Answer = JsonDocument.Parse("0").RootElement.Clone(),
+                    Answer = ParseClonedJson("0"),
                     Diagnosis = new() { ["1"] = "误用了 90° 减去锐角。" },
                     Hints = ["150° 位于第二象限。", "计算 180° 减去 150°。"],
                     Solution = "第二象限参考角为 180° - 150° = 30°。", Refs = ["cit_ref"],
@@ -178,7 +178,7 @@ public static class BuiltinSampleCourseFactory
                 {
                     Id = "e02", Type = LearnFastDomainConstants.ExerciseTypes.MultiChoice, TopicId = "t01", Difficulty = 2,
                     Prompt = "以下哪些象限中正弦值为正？", Options = ["第一象限", "第二象限", "第三象限", "第四象限"],
-                    Answer = JsonDocument.Parse("[0,1]").RootElement.Clone(),
+                    Answer = ParseClonedJson("[0,1]"),
                     Hints = ["正弦对应单位圆纵坐标 y。", "看上半平面。"],
                     Solution = "第一、二象限纵坐标为正，因此 sin θ > 0。", Refs = ["cit_sign"],
                     Review = new ExerciseReviewPayload { Status = "verified" }
@@ -187,7 +187,7 @@ public static class BuiltinSampleCourseFactory
                 {
                     Id = "e03", Type = LearnFastDomainConstants.ExerciseTypes.TrueFalse, TopicId = "t01", Difficulty = 1,
                     Prompt = "判断：参考角总是与 y 轴形成的夹角。",
-                    Answer = JsonDocument.Parse("false").RootElement.Clone(),
+                    Answer = ParseClonedJson("false"),
                     Hints = ["回忆定义中的坐标轴。"],
                     Solution = "参考角始终与 x 轴形成夹角。", Refs = ["cit_ref"],
                     Review = new ExerciseReviewPayload { Status = "verified" }
@@ -227,7 +227,7 @@ public static class BuiltinSampleCourseFactory
                 {
                     Id = "e04", Type = LearnFastDomainConstants.ExerciseTypes.ShortAnswer, TopicId = "t02", Difficulty = 2,
                     Prompt = "单位圆圆心位于原点，其半径对应的几何名称是什么？写出英文圆名（如 unit circle）。",
-                    Answer = JsonDocument.Parse("\"unit circle\"").RootElement.Clone(),
+                    Answer = ParseClonedJson("\"unit circle\""),
                     AcceptedAnswers = ["unit circle"],
                     Hints = ["由两个英文单词组成。", "意思是“单位”的圆。"],
                     Solution = "半径为 1 且圆心在原点的圆称为 unit circle。", Refs = ["cit_unit"],
@@ -237,7 +237,7 @@ public static class BuiltinSampleCourseFactory
                 {
                     Id = "e05", Type = LearnFastDomainConstants.ExerciseTypes.Numeric, TopicId = "t02", Difficulty = 1,
                     Prompt = "单位圆的半径长度是多少？",
-                    Answer = JsonDocument.Parse("1").RootElement.Clone(),
+                    Answer = ParseClonedJson("1"),
                     Tolerance = 0.001, IsApproximateData = false,
                     Hints = ["直接查看定义。"],
                     Solution = "单位圆半径为 1。", Refs = ["cit_unit"],
@@ -247,7 +247,7 @@ public static class BuiltinSampleCourseFactory
                 {
                     Id = "e06", Type = LearnFastDomainConstants.ExerciseTypes.Expression, TopicId = "t02", Difficulty = 2,
                     Prompt = "写出与 sin(x)^2 + cos(x)^2 恒等的简化表达式。",
-                    Answer = JsonDocument.Parse("\"1\"").RootElement.Clone(),
+                    Answer = ParseClonedJson("\"1\""),
                     Variables = ["x"],
                     Hints = ["利用单位圆方程 x^2 + y^2 = 1。"],
                     Solution = "由毕达哥拉斯恒等式可得 sin(x)^2 + cos(x)^2 = 1。", Refs = ["cit_unit"],
@@ -273,5 +273,11 @@ public static class BuiltinSampleCourseFactory
         {
             await repository.SaveTopicAsync(manifest.Id, topic, expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static JsonElement ParseClonedJson(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
     }
 }

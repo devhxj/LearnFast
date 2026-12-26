@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using LearnFast.Agent.Runners;
+using LearnFast.App.State;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
@@ -25,7 +28,7 @@ using Microsoft.Extensions.AI;
 namespace LearnFast.App.Composition;
 
 /// <summary>
-/// 桌面应用组合根：集中管理配置目录、数据目录、加密存储、仓储、事件总线、口述控制器与示例课程初始化。
+/// 应用组合根：集中管理配置目录、数据目录、加密存储、共享 SSRF 安全 <see cref="HttpClient"/>、仓储、事件总线、口述控制器与示例课程初始化。
 /// </summary>
 public sealed class DesktopAppRuntime : IDisposable
 {
@@ -37,7 +40,13 @@ public sealed class DesktopAppRuntime : IDisposable
     public static Func<ICourseGitService> DefaultHistoryServiceFactory { get; set; } =
         static () => new FileSnapshotCourseHistoryService();
 
+    /// <summary>默认主密钥提供器工厂（非 Windows 平台可由头工程注入 Android Keystore / macOS Keychain 实现）。</summary>
+    public static Func<string, IMasterKeyProvider>? DefaultMasterKeyProviderFactory { get; set; }
+
+    private readonly IMasterKeyProvider _masterKeyProvider;
+    private readonly bool _ownsMasterKeyProvider;
     private readonly EncryptedConfigStore _encryptedStore;
+    private readonly HttpClient _sharedHttpClient;
     private readonly HybridEmbeddingClient _embeddingClient;
     private readonly RerankService _rerankService;
     private readonly ProviderRuntimeMemory _llmRuntimeMemory = new();
@@ -62,10 +71,30 @@ public sealed class DesktopAppRuntime : IDisposable
         DataDirectory = ResolveDataDirectory(ConfigDirectory, defaultDataDir);
         Directory.CreateDirectory(DataDirectory);
 
-        IMasterKeyProvider keyProvider = masterKeyProvider ?? (OperatingSystem.IsWindows()
-            ? new WindowsDpapiMasterKeyProvider(Path.Combine(ConfigDirectory, "master.dpapi"))
-            : new InMemoryMasterKeyProvider());
-        _encryptedStore = new EncryptedConfigStore(keyProvider);
+        if (masterKeyProvider is not null)
+        {
+            _masterKeyProvider = masterKeyProvider;
+            _ownsMasterKeyProvider = false;
+        }
+        else if (DefaultMasterKeyProviderFactory is not null)
+        {
+            _masterKeyProvider = DefaultMasterKeyProviderFactory(ConfigDirectory);
+            _ownsMasterKeyProvider = true;
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            _masterKeyProvider = new WindowsDpapiMasterKeyProvider(Path.Combine(ConfigDirectory, "master.dpapi"));
+            _ownsMasterKeyProvider = true;
+        }
+        else
+        {
+            _masterKeyProvider = new InMemoryMasterKeyProvider();
+            _ownsMasterKeyProvider = true;
+        }
+
+        _encryptedStore = new EncryptedConfigStore(_masterKeyProvider);
+        // 全局复用单个 SSRF 防护 HttpClient（禁自动重定向 + 连接池生命周期 + DNS 解析 IP 校验），杜绝每轮对话泄漏套接字。
+        _sharedHttpClient = SafeHttpClientFactory.CreatePublicHttpsClient();
 
         UseFakeAi = string.Equals(Environment.GetEnvironmentVariable("LEARNFAST_FAKE_AI"), "1", StringComparison.Ordinal);
 
@@ -90,23 +119,28 @@ public sealed class DesktopAppRuntime : IDisposable
 
         Onboarding = LoadJsonSync(Path.Combine(ConfigDirectory, "onboarding.json"), ContractsJsonContext.Default.OnboardingStatePayload)
             ?? new OnboardingStatePayload();
-        AsrConfig = new AsrConfigPayload();
-        EnhancersConfig = new EnhancersConfigPayload();
-        LlmConfig = new LlmProviderConfigPayload
-        {
-            ProviderKey = "deepseek",
-            Protocol = "chat_completions",
-            Endpoint = "https://api.deepseek.com",
-            Model = "deepseek-chat"
-        };
+
+        // 启动时恢复已加密保存的文本模型、语音识别与增强模型配置，避免重启丢失 API 密钥与开关状态。
+        AsrConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "asr", "config.enc"), ContractsJsonContext.Default.AsrConfigPayload)
+            ?? new AsrConfigPayload();
+        EnhancersConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "enhancers", "config.enc"), ContractsJsonContext.Default.EnhancersConfigPayload)
+            ?? new EnhancersConfigPayload();
+        LlmConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "llm", "config.enc"), ContractsJsonContext.Default.LlmProviderConfigPayload)
+            ?? new LlmProviderConfigPayload
+            {
+                ProviderKey = "deepseek",
+                Protocol = "chat_completions",
+                Endpoint = "https://api.deepseek.com",
+                Model = "deepseek-chat"
+            };
 
         Dictation = new DictationController(audioProbe ?? new WindowsAudioCaptureProbe(), () => AsrConfig);
-        SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig);
+        SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig, _sharedHttpClient);
 
         MemoryStore = new FileSystemMemoryStoreRepository(DataDirectory);
         TutorConversations = new FileSystemTutorConversationRepository(CourseRepository);
-        _embeddingClient = new HybridEmbeddingClient();
-        _rerankService = new RerankService(new RerankConfigPayload { Mode = "disabled" });
+        _embeddingClient = new HybridEmbeddingClient(httpClient: _sharedHttpClient);
+        _rerankService = new RerankService(new RerankConfigPayload { Mode = "disabled" }, _sharedHttpClient);
         RetrievalService = new HybridRetrievalService(
             CourseRepository,
             _embeddingClient,
@@ -123,15 +157,16 @@ public sealed class DesktopAppRuntime : IDisposable
             BuildCapabilitySnapshot,
             GitHistory);
         CourseEdits = new CourseEditService(CourseRepository, Grading, GitHistory);
-        Tts = new TtsService(() => EnhancersConfig.Tts, DataDirectory);
+        Tts = new TtsService(() => EnhancersConfig.Tts, DataDirectory, httpClient: _sharedHttpClient);
         AudioTranscriber = new AudioIngestTranscriber(SpeechRecognizer, CourseRepository);
-        Enhancers = new EnhancerClients(() => EnhancersConfig);
+        Enhancers = new EnhancerClients(() => EnhancersConfig, _sharedHttpClient);
         Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
         OpenEndedGrader = new OpenEndedGradingService(CreateTutorChatClient);
         LmsSync = new LmsReadOnlySyncService(CourseRepository);
         FileDialogs = fileDialogs ?? DefaultFileDialogFactory();
         MediaCapture = mediaCapture ?? new LearnFast.App.Platform.UnsupportedMediaCaptureService();
-        Lifecycle = new AppLifecycleCoordinator(CourseRepository);
+        Lifecycle = new AppLifecycleCoordinator(CourseRepository, uiDispatcher);
+        Lifecycle.RegisterLowMemoryCacheCleaner(BuiltinWatercolorObjects.ClearCaches);
     }
 
     public IPlatformFileDialogService FileDialogs { get; }
@@ -194,7 +229,7 @@ public sealed class DesktopAppRuntime : IDisposable
         }
         catch (Exception ex)
         {
-            return $"地址无效：{ex.Message}";
+            return $"Invalid endpoint: {ex.Message}";
         }
     }
 
@@ -225,21 +260,21 @@ public sealed class DesktopAppRuntime : IDisposable
     public async Task SaveLlmConfigAsync(LlmProviderConfigPayload config, CancellationToken cancellationToken = default)
     {
         LlmConfig = config;
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.LlmProviderConfigPayload);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.LlmProviderConfigPayload);
         await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "llm", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SaveAsrConfigAsync(AsrConfigPayload config, CancellationToken cancellationToken = default)
     {
         AsrConfig = config;
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.AsrConfigPayload);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.AsrConfigPayload);
         await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "asr", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SaveEnhancersConfigAsync(EnhancersConfigPayload config, CancellationToken cancellationToken = default)
     {
         EnhancersConfig = config;
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.EnhancersConfigPayload);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.EnhancersConfigPayload);
         await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "enhancers", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
     }
 
@@ -257,12 +292,17 @@ public sealed class DesktopAppRuntime : IDisposable
         Enhancers.Dispose();
         _embeddingClient.Dispose();
         _rerankService.Dispose();
+        _sharedHttpClient.Dispose();
+        if (_ownsMasterKeyProvider && _masterKeyProvider is IDisposable disposableKeyProvider)
+        {
+            disposableKeyProvider.Dispose();
+        }
     }
 
     private IChatClient CreateTutorChatClient() =>
         UseFakeAi
             ? new ScriptedTutorFakeChatClient(supportsTools: true)
-            : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer);
+            : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
 
     private static string ResolveDataDirectory(string configDir, string fallback)
     {
@@ -271,11 +311,32 @@ public sealed class DesktopAppRuntime : IDisposable
         return !string.IsNullOrWhiteSpace(pointer?.DataDirectory) ? pointer.DataDirectory : fallback;
     }
 
-    private static T? LoadJsonSync<T>(string path, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
+    private static T? LoadJsonSync<T>(string path, JsonTypeInfo<T> typeInfo)
     {
         try
         {
             return AtomicJsonStore.ReadAsync(path, typeInfo).GetAwaiter().GetResult().Value;
+        }
+        catch (SchemaVersionMismatchException)
+        {
+            throw;
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    private T? LoadEncryptedSync<T>(string path, JsonTypeInfo<T> typeInfo)
+    {
+        try
+        {
+            var bytes = _encryptedStore.LoadDecryptedAsync(path).GetAwaiter().GetResult();
+            return bytes is { Length: > 0 } ? JsonSerializer.Deserialize(bytes, typeInfo) : default;
+        }
+        catch (SchemaVersionMismatchException)
+        {
+            throw;
         }
         catch
         {

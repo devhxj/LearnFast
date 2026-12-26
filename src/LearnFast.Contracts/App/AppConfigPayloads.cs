@@ -43,6 +43,9 @@ public sealed record LibraryIndexPayload
 {
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
     public IReadOnlyList<CourseLibraryEntryPayload> Courses { get; init; } = [];
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
 /// <summary>课程库索引中的单条课程摘要。</summary>

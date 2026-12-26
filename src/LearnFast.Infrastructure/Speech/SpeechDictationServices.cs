@@ -130,7 +130,7 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
         _configProvider = configProvider;
         if (httpClient is null)
         {
-            _http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false });
+            _http = SafeHttpClientFactory.CreatePublicHttpsClient();
             _ownsHttp = true;
         }
         else

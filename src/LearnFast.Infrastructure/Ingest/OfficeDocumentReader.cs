@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.Text;
 using System.Xml;
@@ -35,7 +36,13 @@ public static class OfficeDocumentReader
     public static IReadOnlyList<ExtractedOfficePage> ReadPptx(Stream zipStream, ZipSafetyLimits? limits = null)
     {
         limits ??= ZipSafetyLimits.Default;
-        var entries = ReadSafeZipEntries(zipStream, limits);
+        var entries = ReadSafeZipEntries(
+            zipStream,
+            limits,
+            shouldDecompress: static path =>
+                (path.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase)
+                 || path.StartsWith("ppt/notesSlides/notesSlide", StringComparison.OrdinalIgnoreCase))
+                && path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase));
 
         var slideKeys = entries.Keys
             .Where(k => k.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase) && k.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
@@ -66,7 +73,10 @@ public static class OfficeDocumentReader
     public static IReadOnlyList<ExtractedOfficePage> ReadDocx(Stream zipStream, ZipSafetyLimits? limits = null)
     {
         limits ??= ZipSafetyLimits.Default;
-        var entries = ReadSafeZipEntries(zipStream, limits);
+        var entries = ReadSafeZipEntries(
+            zipStream,
+            limits,
+            shouldDecompress: static path => string.Equals(path, "word/document.xml", StringComparison.OrdinalIgnoreCase));
 
         if (!entries.TryGetValue("word/document.xml", out var docBytes))
         {
@@ -79,8 +89,11 @@ public static class OfficeDocumentReader
         return [new ExtractedOfficePage(1, text, null, tables, mediaCount)];
     }
 
-    /// <summary>校验并安全读入压缩包全部条目（亦用于导入 <c>.lfpack</c> 前的安全前置检查）。</summary>
-    public static Dictionary<string, byte[]> ReadSafeZipEntries(Stream zipStream, ZipSafetyLimits? limits = null)
+    /// <summary>校验并安全读入压缩包条目（可按需跳过大体积媒体二进制解压，同时仍执行路径安全、重名与压缩比校验）。</summary>
+    public static Dictionary<string, byte[]> ReadSafeZipEntries(
+        Stream zipStream,
+        ZipSafetyLimits? limits = null,
+        Func<string, bool>? shouldDecompress = null)
     {
         limits ??= ZipSafetyLimits.Default;
         ArgumentNullException.ThrowIfNull(zipStream);
@@ -93,50 +106,74 @@ public static class OfficeDocumentReader
 
         var result = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         long totalBytes = 0;
-
-        foreach (var entry in archive.Entries)
+        var buffer = ArrayPool<byte>.Shared.Rent(8192);
+        try
         {
-            ValidateZipEntryPathAndAttributes(entry);
-
-            if (entry.Length > limits.MaxEntryUncompressedBytes)
+            foreach (var entry in archive.Entries)
             {
-                throw new InvalidDataException($"压缩包条目 {entry.FullName} 声明大小超限。");
-            }
+                ValidateZipEntryPathAndAttributes(entry);
 
-            if (entry.CompressedLength > 0 && (double)entry.Length / entry.CompressedLength > limits.MaxCompressionRatio)
-            {
-                throw new InvalidDataException($"检测到可疑高压缩比条目（Zip Bomb）: {entry.FullName}");
-            }
-
-            if (string.IsNullOrEmpty(entry.Name))
-            {
-                continue;
-            }
-
-            using var entryStream = entry.Open();
-            using var ms = new MemoryStream();
-            var buffer = new byte[8192];
-            long entryBytes = 0;
-            int read;
-            while ((read = entryStream.Read(buffer, 0, buffer.Length)) > 0)
-            {
-                entryBytes += read;
-                totalBytes += read;
-
-                if (entryBytes > limits.MaxEntryUncompressedBytes)
+                if (entry.Length > limits.MaxEntryUncompressedBytes)
                 {
-                    throw new InvalidDataException($"压缩包条目 {entry.FullName} 实际解压字节超限。");
+                    throw new InvalidDataException($"压缩包条目 {entry.FullName} 声明大小超限。");
                 }
 
-                if (totalBytes > limits.MaxTotalUncompressedBytes)
+                if (entry.CompressedLength > 0 && (double)entry.Length / entry.CompressedLength > limits.MaxCompressionRatio)
                 {
-                    throw new InvalidDataException($"压缩包总解压字节超过上限 {limits.MaxTotalUncompressedBytes}。");
+                    throw new InvalidDataException($"检测到可疑高压缩比条目（Zip Bomb）: {entry.FullName}");
                 }
 
-                ms.Write(buffer, 0, read);
-            }
+                if (string.IsNullOrEmpty(entry.Name))
+                {
+                    continue;
+                }
 
-            result[entry.FullName.Replace('\\', '/')] = ms.ToArray();
+                var normalizedName = entry.FullName.Replace('\\', '/');
+                if (result.ContainsKey(normalizedName))
+                {
+                    throw new InvalidDataException($"压缩包包含重复路径条目: {normalizedName}");
+                }
+
+                // 对于无需解析内容的媒体文件仅记录路径用于计数，避免将大体积内嵌视频/图片全部解压到内存。
+                if (shouldDecompress is not null && !shouldDecompress(normalizedName))
+                {
+                    result[normalizedName] = [];
+                    continue;
+                }
+
+                using var entryStream = entry.Open();
+                using var ms = new MemoryStream();
+                long entryBytes = 0;
+                int read;
+                while ((read = entryStream.Read(buffer, 0, 8192)) > 0)
+                {
+                    entryBytes += read;
+                    totalBytes += read;
+
+                    if (entryBytes > limits.MaxEntryUncompressedBytes)
+                    {
+                        throw new InvalidDataException($"压缩包条目 {entry.FullName} 实际解压字节超限。");
+                    }
+
+                    if (totalBytes > limits.MaxTotalUncompressedBytes)
+                    {
+                        throw new InvalidDataException($"压缩包总解压字节超过上限 {limits.MaxTotalUncompressedBytes}。");
+                    }
+
+                    if (entry.CompressedLength > 0 && (double)entryBytes / entry.CompressedLength > limits.MaxCompressionRatio)
+                    {
+                        throw new InvalidDataException($"检测到实际高压缩比条目（Zip Bomb）: {entry.FullName}");
+                    }
+
+                    ms.Write(buffer, 0, read);
+                }
+
+                result[normalizedName] = ms.ToArray();
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return result;
