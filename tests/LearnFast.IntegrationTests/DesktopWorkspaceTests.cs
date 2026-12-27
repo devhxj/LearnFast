@@ -38,7 +38,7 @@ public sealed class DesktopWorkspaceTests
             Assert.Empty(runtime.CourseRepository.ListCourseIds());
             review.ConfirmAllEligiblePages();
             await page.RunCookAsync(false);
-            Assert.Equal(MainPage.TabOutline, page.ActiveTabId);
+            Assert.True(page.ActiveTabId == MainPage.TabOutline, $"{page.ActiveTabId}: {page.CookState?.PauseReason}");
             Assert.Empty(runtime.CourseRepository.ListCourseIds());
             await page.RunCookAsync(true);
             var panel = Assert.IsType<CookPanelState>(page.CookState);
