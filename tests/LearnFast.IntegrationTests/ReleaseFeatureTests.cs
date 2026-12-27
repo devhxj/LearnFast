@@ -69,6 +69,40 @@ public sealed class ReleaseFeatureTests
     }
 
     [Fact]
+    public async Task WrittenAnswersAreFrozenUntilRubricGradingSurvivesReopen()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ex = new ExercisePayload
+        {
+            Id = "e1", TopicId = "t1", Type = LearnFastDomainConstants.ExerciseTypes.OpenEnded, Prompt = "解释",
+            RubricCriteria = [new("proof", "论证", 4), new("example", "举例", 2)]
+        };
+        var card = new ExerciseCardState(ex, new GradingEngine()) { InputText = "我的作答" };
+        card.RubricInputs["proof"] = "4";
+        Assert.Null(card.ReadSelfAssessment());
+        card.RubricInputs["example"] = "3";
+        Assert.Null(card.ReadSelfAssessment());
+        card.RubricInputs["example"] = "1";
+        var grade = LearnFast.Infrastructure.Grading.OpenEndedGradingService.CreateSelfGraded(ex, card.ReadSelfAssessment()!);
+        Assert.Equal(LearnFastDomainConstants.GradingOutcomes.Partial, card.ApplyRubric(grade).Outcome);
+        Assert.Equal(1, card.AttemptsUsed);
+        var exam = ExamSessionState.CreateFromTemplate("ex", "course", new ExamTemplatePayload
+            { Id = "t", Title = "test", Sections = [new("s", ["t1"], 1, 12)] }, [ex]);
+        exam.SetDraftAnswer(ex.Id, card.InputText);
+        Assert.True(exam.BeginAssessment());
+        var restored = new ExamSessionState(exam.Instance, exam.Exercises);
+        restored.SetDraftAnswer(ex.Id, "修改");
+        Assert.Equal(card.InputText, restored.Instance.DraftAnswers[ex.Id]);
+        Assert.Throws<InvalidOperationException>(() => restored.Submit(new GradingEngine()));
+        restored.ScoreRubric(ex.Id, grade);
+        Assert.False(restored.BeginAssessment());
+        Assert.Equal(10, restored.Submit(new GradingEngine()).TotalScore);
+        var grader = new LearnFast.Infrastructure.Grading.OpenEndedGradingService(() =>
+            new LearnFast.Infrastructure.Llm.FakeChatClient([LearnFast.Infrastructure.Llm.FakeChatTurn.Text("{}")]));
+        await Assert.ThrowsAsync<InvalidDataException>(() => grader.GradeAsync(ex, "example", cancellationToken: ct));
+    }
+
+    [Fact]
     public void WaveInputHonorsStereoRateAndDataBoundary()
     {
         using var wave = new MemoryStream();

@@ -26,6 +26,44 @@ public sealed class G5PerformanceBenchmarkTests
     public G5PerformanceBenchmarkTests(ITestOutputHelper output) => _output = output;
 
     [Fact]
+    public async Task PrintedLessonOcrAfterWarmup()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fonts = new AwAUI.Text.FontCollection();
+        var font = new[] { Environment.GetEnvironmentVariable("LEARNFAST_TEST_FONT"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "msyh.ttc"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf"),
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc" }.FirstOrDefault(File.Exists);
+        Assert.NotNull(font);
+        fonts.RegisterFile(font);
+        var platform = new AwAUI.Headless.HeadlessPlatform();
+        var options = new AwAUI.Platform.WindowOptions { Title = "OCR", Size = new AwAUI.Size(600, 320) };
+        var window = platform.CreateWindow(options);
+        using var backend = new AwAUI.Render.SoftwareRenderBackend();
+        var host = new AwAUI.UI.UIHost(window, backend,
+            new AwAUI.Text.DefaultTextEngine(fonts, defaultFontFamilies: fonts.FamilyNames),
+            platform.Dispatcher, platform.HeadlessSettings, options);
+        var paper = new AwAUI.UI.Div { Style = "background-color:#ffffff; padding:25px; display:flex; flex-direction:column; gap:25px; width:100%; height:100%;" };
+        foreach (var line in new[] { "Unit circle", "The radius is one.", "The center is the origin.", "The diameter is two." })
+            paper.Children.Add(new AwAUI.UI.Text(line) { Style = "font-size:26px; color:#111111;" });
+        host.Mount(paper);
+        host.RunFrame();
+        var bitmap = host.CaptureSnapshot(1.0f);
+        Assert.NotNull(bitmap);
+        VisualEvidence.Capture(bitmap, "ocr-page");
+        var bytes = File.ReadAllBytes(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/screens/ocr-page.png")));
+        using var queue = new LearnFast.Infrastructure.Ingest.OcrEngineQueue();
+        var warm = await queue.RecognizeImageBytesAsync(bytes, cancellationToken: ct);
+        Assert.Contains(warm.Lines, line => line.Text.Contains("circle", StringComparison.OrdinalIgnoreCase));
+        var timer = Stopwatch.StartNew();
+        for (var i = 0; i < 3; i++)
+            Assert.NotEmpty((await queue.RecognizeImageBytesAsync(bytes, cancellationToken: ct)).Lines);
+        var avg = timer.Elapsed.TotalMilliseconds / 3;
+        Record($"[G5] small_ocr_600x320_ms={avg:F2}, lines={warm.Lines.Count}");
+        Assert.True(avg < 250, $"OCR: {avg:F2} ms");
+    }
+
+    [Fact]
     public void MathExpressionSampling_MeetsG5Budget()
     {
         // 预热 JIT

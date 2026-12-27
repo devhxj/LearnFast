@@ -173,7 +173,9 @@ public sealed class DesktopAppRuntime : IDisposable
         AudioTranscriber = new AudioIngestTranscriber(SpeechRecognizer, CourseRepository);
         Enhancers = new EnhancerClients(() => EnhancersConfig, _sharedHttpClient);
         Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
-        OpenEndedGrader = new OpenEndedGradingService(CreateTutorChatClient);
+        OpenEndedGrader = new OpenEndedGradingService(() => UseFakeAi
+            ? new FakeChatClient([FakeChatTurn.Text("""{"score":0.5,"feedback":"Fake AI · 50%"}""")])
+            : CreateTutorChatClient());
         LmsSync = new LmsReadOnlySyncService(CourseRepository);
         FileDialogs = fileDialogs ?? DefaultFileDialogFactory();
         MediaCapture = mediaCapture ?? new LearnFast.App.Platform.UnsupportedMediaCaptureService();

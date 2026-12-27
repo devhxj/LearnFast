@@ -113,6 +113,9 @@ public static class BuiltinWatercolorObjects
     }
 }
 
+/// <summary>模型仅在用户选择单评或复评时收到作答。</summary>
+public enum RubricMethod { Self, Single, Multiple }
+
 /// <summary>单题五态答题卡状态机（FormatError 不扣尝试次数）。</summary>
 public sealed class ExerciseCardState
 {
@@ -126,6 +129,31 @@ public sealed class ExerciseCardState
 
     public ExercisePayload Exercise { get; }
     public string InputText { get; set; } = string.Empty;
+    public Dictionary<string, string> RubricInputs { get; } = new(StringComparer.Ordinal);
+    public bool AwaitingGrade { get; set; }
+    public RubricMethod GradingMethod { get; set; }
+
+    /// <summary>要求逐项给分，空白或超出量程的分值不能按零分提交。</summary>
+    public Dictionary<string, double>? ReadSelfAssessment()
+    {
+        var scores = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var item in Exercise.RubricCriteria ?? [])
+        {
+            var raw = RubricInputs.GetValueOrDefault(item.Id);
+            if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.CurrentCulture, out var points)
+                || !double.IsFinite(points) || points < 0 || points > item.MaxPoints) return null;
+            scores.Add(item.Id, points);
+        }
+        return scores.Count > 0 ? scores : null;
+    }
+
+    public GradingResult ApplyRubric(OpenEndedGradePayload grade)
+    {
+        LastResult = GradingEngine.FromRubric(grade);
+        AttemptsUsed++;
+        return LastResult;
+    }
+
     public int AttemptsUsed { get; private set; }
     public int RevealedHintCount { get; private set; }
     public bool ShowSolution { get; private set; }
@@ -431,6 +459,7 @@ public sealed class ExamSessionState
 
     public void SetDraftAnswer(string exerciseId, string answer)
     {
+        if (Instance.Status != "in_progress") return;
         var drafts = new Dictionary<string, string>(Instance.DraftAnswers, StringComparer.Ordinal)
         {
             [exerciseId] = answer
@@ -452,8 +481,33 @@ public sealed class ExamSessionState
         Instance = Instance with { FlaggedQuestionIds = marked };
     }
 
+    /// <summary>交卷先冻结作答。未完成评分的开放题在重开后继续自评，不按错题写入进度。</summary>
+    public IReadOnlyList<string> PendingRubrics => Instance.QuestionIds.Where(id =>
+        !Instance.Results.ContainsKey(id) && Exercises.TryGetValue(id, out var item)
+        && item.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded
+        && !string.IsNullOrWhiteSpace(Instance.DraftAnswers.GetValueOrDefault(id))).ToList();
+
+    public Dictionary<string, ExerciseCardState> AssessmentCards { get; } = new(StringComparer.Ordinal);
+
+    public bool BeginAssessment()
+    {
+        if (PendingRubrics.Count == 0) return false;
+        Instance = Instance with { Status = "grading" };
+        return true;
+    }
+
+    public void ScoreRubric(string id, OpenEndedGradePayload assessment)
+    {
+        if (Instance.Status != "grading" || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
+        var grade = GradingEngine.FromRubric(assessment);
+        var max = Math.Max(1, Instance.QuestionPoints.GetValueOrDefault(id, 1));
+        Instance = Instance with { Results = new(Instance.Results, StringComparer.Ordinal)
+            { [id] = new(Exercises[id].TopicId, grade.Outcome, grade.Score * max) } };
+    }
+
     public ExamReportSummary Submit(IGradingEngine grading)
     {
+        if (PendingRubrics.Count > 0) throw new InvalidOperationException(nameof(PendingRubrics));
         var items = new List<ExamQuestionReport>(Instance.QuestionIds.Count);
         var topicEarned = new Dictionary<string, double>(StringComparer.Ordinal);
         var topicPossible = new Dictionary<string, double>(StringComparer.Ordinal);

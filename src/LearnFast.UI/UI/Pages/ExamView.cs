@@ -16,6 +16,7 @@ public sealed class ExamView : Component
     public ExamSessionState? Session { get; init; }
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
+    public Action<ExerciseCardState>? OnGrade { get; init; }
     public Action? OnStartSampleExam { get; init; }
     public Action? OnSubmitExam { get; init; }
     public Action? OnPracticeWeakTopics { get; init; }
@@ -84,6 +85,23 @@ public sealed class ExamView : Component
                 title: AppStrings.Format("exam.report_title", $"{rep.TotalScore:F1}", $"{rep.MaxScore:F1}"),
                 borderColor: p.Moss,
                 children: children.ToArray()));
+            return root;
+        }
+
+        if (Session.Instance.Status == "grading")
+        {
+            foreach (var id in Session.PendingRubrics)
+            {
+                if (!Session.AssessmentCards.TryGetValue(id, out var card))
+                {
+                    card = new ExerciseCardState(Session.Exercises[id], new LearnFast.Core.Grading.GradingEngine())
+                        { InputText = Session.Instance.DraftAnswers[id] };
+                    Session.AssessmentCards.Add(id, card);
+                }
+                root.Children.Add(UiPrimitives.SectionCard(p, layout, title: card.Exercise.Prompt, children:
+                    [new Text(card.InputText) { Style = $"color:{p.Ink};" },
+                     ExerciseResponse.Rubric(p, layout, card, c => OnGrade?.Invoke(c))]));
+            }
             return root;
         }
 

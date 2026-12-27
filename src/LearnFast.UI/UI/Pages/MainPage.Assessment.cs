@@ -85,7 +85,57 @@ public sealed partial class MainPage
     private void SubmitPractice(ExerciseCardState card)
     {
         if (_course is not { } course) return;
-        var grade = card.Submit(card.InputText);
+        if (card.Exercise.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded)
+        {
+            GradeOpenAnswer(card, null);
+            return;
+        }
+        RecordPractice(course, card, card.Submit(card.InputText));
+    }
+
+    private void GradeOpenAnswer(ExerciseCardState card, ExamSessionState? exam)
+    {
+        if (card.AwaitingGrade || _course is not { } course || _runtime is not { } runtime) return;
+        var answer = card.InputText;
+        var method = card.GradingMethod;
+        var scores = card.ReadSelfAssessment();
+        if (string.IsNullOrWhiteSpace(answer) || (method == RubricMethod.Self && scores is null))
+        {
+            SetStatusAndRefresh(AppStrings.Get("exercise.invalid"));
+            return;
+        }
+        card.AwaitingGrade = true;
+        _workflowVersion.Value++;
+        RunUiAction(async () =>
+        {
+            try
+            {
+                var grade = method == RubricMethod.Self
+                    ? LearnFast.Infrastructure.Grading.OpenEndedGradingService.CreateSelfGraded(card.Exercise, scores!)
+                    : await runtime.OpenEndedGrader.GradeAsync(card.Exercise, answer, method == RubricMethod.Multiple);
+                DispatchUi(() =>
+                {
+                    // 延迟返回不能把上一个课程或已修改的作答计入当前进度。
+                    if (_course != course || answer != card.InputText || grade.GraderScores.Count == 0) return;
+                    if (exam is null && course.Practice.Contains(card))
+                        RecordPractice(course, card, card.ApplyRubric(grade));
+                    else if (exam is not null && exam == course.Exam)
+                    {
+                        exam.ScoreRubric(card.Exercise.Id, grade);
+                        SubmitExam();
+                    }
+                });
+            }
+            catch (Exception) when (method != RubricMethod.Self)
+            {
+                SetStatusAndRefresh(AppStrings.Get("exercise.retry"));
+            }
+            finally { DispatchUi(() => { card.AwaitingGrade = false; _workflowVersion.Value++; }); }
+        });
+    }
+
+    private void RecordPractice(CourseWorkspace course, ExerciseCardState card, GradingResult grade)
+    {
         if (grade.Outcome != LearnFastDomainConstants.GradingOutcomes.FormatError)
         {
             var assisted = card.RevealedHintCount > 0 || card.ShowSolution;
@@ -118,6 +168,7 @@ public sealed partial class MainPage
     private void SubmitExam()
     {
         if (_runtime is null || ExamState is not { Report: null } exam) return;
+        if (exam.BeginAssessment()) { SaveExam(); return; }
         var report = exam.Submit(_runtime.Grading);
         var now = DateTimeOffset.UtcNow;
         foreach (var item in report.Items)

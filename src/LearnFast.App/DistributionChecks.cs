@@ -38,6 +38,35 @@ internal static class DistributionChecks
         finally { dir.Delete(true); }
     }
 
+    /// <summary>从安装包走完整工具协议、两段审批、持久化和 Git 提交，覆盖 NativeAOT 元数据。</summary>
+    public static async Task CookAsync(CancellationToken ct)
+    {
+        var dir = Directory.CreateTempSubdirectory("learnfast-cook-");
+        try
+        {
+            using var runtime = new DesktopAppRuntime(Path.Combine(dir.FullName, "cfg"), Path.Combine(dir.FullName, "data"),
+                new InMemoryMasterKeyProvider(), useFakeAi: true);
+            var source = await runtime.Ingest.CreateTopicSeedAsync("course", "seed", "参考角", "终边与 x 轴所夹的锐角。", cancellationToken: ct);
+            var runner = runtime.CreateCookOrchestrator([source]);
+            var request = new LearnFast.Infrastructure.Cook.CookPipelineRequest
+            {
+                CourseId = "course", RunId = "smoke", Sources = [source], CapabilitiesProvider = runtime.BuildCapabilitySnapshot
+            };
+            var plan = await runner.RunAsync(request, ct);
+            if (plan.EndReason != "awaiting_outline_approval") throw new InvalidDataException(plan.PauseReason);
+            var result = await runner.RunAsync(request with { OutlineApproved = true }, ct);
+            if (result.TopicsReady <= 0 || result.EndReason != LearnFastDomainConstants.RunEndReasons.Completed ||
+                string.IsNullOrEmpty(result.GitCommitSha)) throw new InvalidDataException(result.PauseReason);
+        }
+        finally
+        {
+            // Windows 上 Git 对象文件带只读属性。仅清理本次运行创建的独立临时目录。
+            foreach (var file in dir.EnumerateFiles("*", SearchOption.AllDirectories))
+                if (file.IsReadOnly) file.IsReadOnly = false;
+            dir.Delete(true);
+        }
+    }
+
     public static async Task<int> SpeechAsync()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));

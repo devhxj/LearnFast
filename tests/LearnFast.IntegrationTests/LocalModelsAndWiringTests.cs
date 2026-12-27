@@ -198,6 +198,7 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
 
         if (embDir is null || rerankDir is null || vadPath is null)
         {
+            Assert.NotEqual("1", Environment.GetEnvironmentVariable("LEARNFAST_REQUIRE_MODELS"));
             output.WriteLine("[SKIP-GUARD] 本地 models/ 权重目录在当前环境未安装，已跳过真实权重端到端推理（CI 仅走 G7 基线）。");
             return;
         }
@@ -315,6 +316,10 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
             Assert.True(hits2[0].UsedVector);
             Assert.True(hits2[0].UsedRerank);
 
+            var folder = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts"));
+            Directory.CreateDirectory(folder);
+            await File.WriteAllTextAsync(Path.Combine(folder, "G5-models.txt"),
+                $"[G5] BGE index_8_chunks_ms={swIndex.ElapsedMilliseconds}, query_cold_ms={swQueryCold.ElapsedMilliseconds}, query_warm_ms={swQueryWarm.ElapsedMilliseconds}", ct);
             output.WriteLine($"[REAL-V9] index_8_chunks_ms={swIndex.ElapsedMilliseconds}, query_cold_ms={swQueryCold.ElapsedMilliseconds}, query_warm_ms={swQueryWarm.ElapsedMilliseconds}");
         }
         finally

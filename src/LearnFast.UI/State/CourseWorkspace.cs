@@ -98,7 +98,7 @@ public sealed class CourseWorkspace
 
     public void StartExam()
     {
-        if (Exam?.Instance.Status == "in_progress") return;
+        if (Exam?.Instance.Status is "in_progress" or "grading") return;
         var template = Manifest.ExamTemplates.FirstOrDefault() ?? new ExamTemplatePayload
         {
             Id = "practice", Title = Manifest.Title,

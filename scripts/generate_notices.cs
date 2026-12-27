@@ -39,6 +39,12 @@ foreach (var project in new[] { "LearnFast.App", "LearnFast.SpeechWorker" })
             || value.Name.StartsWith("bblanchon.PDFium.Linux/", StringComparison.Ordinal)) continue;
         AddPackage(value.Name);
     }
+    // SDK 还原的运行时包属于下载依赖，不出现在普通 PackageReference 列表。
+    var runtime = document.GetProperty("project").GetProperty("frameworks").GetProperty("net11.0")
+        .GetProperty("downloadDependencies").EnumerateArray()
+        .Single(dep => dep.GetProperty("name").GetString() == "Microsoft.NETCore.App.Runtime.win-x64");
+    var runtimeVersion = runtime.GetProperty("version").GetString()!.TrimStart('[').Split(',')[0];
+    AddPackage($"Microsoft.NETCore.App.Runtime.win-x64/{runtimeVersion}");
     if (project == "LearnFast.SpeechWorker")
         AddPackage("org.k2fsa.sherpa.onnx/" + XDocument.Load(propsPath).Descendants("SherpaVersion").Single().Value);
 

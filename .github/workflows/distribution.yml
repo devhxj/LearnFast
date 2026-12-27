@@ -1,0 +1,94 @@
+name: Windows distribution
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful release branch CI run to stage (omit for verification)
+        type: string
+      signature:
+        description: Detached Ed25519 signature of SHA256SUMS.txt, in Base64
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      SIGNATURE: ${{ inputs.signature }}
+      LEARNFAST_FAKE_AI: 1
+      LEARNFAST_FAKE_DELAY_MS: 2
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v$(sed -n 's:.*<VersionPrefix>\([^<]*\)</VersionPrefix>.*:\1:p' Directory.Build.props)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ -n "$RUN_ID" ]]; then
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e --arg sha "$GITHUB_SHA" \
+              '.head_sha==$sha and .event=="push" and .path==".github/workflows/ci.yml" and .conclusion=="success" and (.head_branch|startswith("release/"))'
+            gh run download "$RUN_ID" -n LearnFast-win-x64 -D packages
+            printf '%s' "$SIGNATURE" | base64 -d > packages/SHA256SUMS.txt.sig
+            cp scripts/release-ed25519.pub packages/
+          else
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
+            gh release view "$tag" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease)|not'
+            gh release download "$tag" -D packages
+          fi
+          cmp scripts/release-ed25519.pub packages/release-ed25519.pub
+          cd packages
+          openssl pkeyutl -verify -pubin -inkey release-ed25519.pub -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
+          test "$(head -1 SHA256SUMS.txt)" = "# LearnFast $tag $GITHUB_SHA"
+          for isa in avx2 base; do
+            file="LearnFast-win-x64-$isa.zip"
+            grep -Fx "$(sha256sum "$file")" SHA256SUMS.txt
+            sha256sum -c "$file.sha256"
+            7z x "$file" "-o../$isa" >/dev/null
+            (cd "../$isa" && sha256sum -c SHA256SUMS.txt && ./speech/LearnFast.SpeechWorker.exe --smoke-test && ./LearnFast.exe --smoke-test)
+            (cd .. && dotnet run --file scripts/verify_publish.cs -- "$isa" --dist && dotnet run --file scripts/check_desktop.cs -- "$isa/LearnFast.exe")
+          done
+      - uses: actions/upload-artifact@v4
+        if: inputs.run_id != ''
+        with:
+          name: verified-distribution
+          compression-level: 0
+          path: packages/*
+          if-no-files-found: error
+
+  stage:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_id != ''
+    needs: check
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-distribution
+          path: packages
+      - name: Stage verified files as a draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "LearnFast $TAG · Windows x64" --notes "" packages/*

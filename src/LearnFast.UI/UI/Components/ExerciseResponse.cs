@@ -53,13 +53,42 @@ internal static class ExerciseResponse
         return controls;
     }
 
+    /// <summary>交卷后与练习共用同一评分面板。模型选项为显式发送动作。</summary>
+    public static Node Rubric(ThemePalette p, AdaptiveLayoutProfile layout, ExerciseCardState card,
+        Action<ExerciseCardState> submit)
+    {
+        var box = new Div { Style = "display:flex; flex-direction:column; gap:8px; width:100%;" };
+        foreach (var criterion in card.Exercise.RubricCriteria ?? [])
+        {
+            box.Children.Add(new Text($"{criterion.Title} · 0–{criterion.MaxPoints:G}  {criterion.Description}") { Style = $"color:{p.Ink};" });
+            box.Children.Add(new Input
+            {
+                Value = card.RubricInputs.GetValueOrDefault(criterion.Id, ""),
+                OnInput = e => card.RubricInputs[criterion.Id] = e.Value ?? "",
+                Style = $"padding:8px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border}; width:100px;"
+            });
+        }
+        var actions = new Div { Style = "display:flex; flex-direction:row; gap:8px; flex-wrap:wrap;" };
+        Add(RubricMethod.Self, "exercise.self");
+        Add(RubricMethod.Single, "exercise.single");
+        Add(RubricMethod.Multiple, "exercise.multi");
+        box.Children.Add(actions);
+        return box;
+
+        void Add(RubricMethod method, string label) =>
+            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(label),
+                method == RubricMethod.Self ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
+                () => { card.GradingMethod = method; submit(card); }, enabled: !card.AwaitingGrade));
+    }
+
     public static Node Practice(ThemePalette p, AdaptiveLayoutProfile layout, ExerciseCardState card,
         Action<ExerciseCardState> submit, Action refresh, Action? focus = null)
     {
         var ex = card.Exercise;
         var children = new List<Node> { Editor(p, layout, ex, card.InputText, text => card.InputText = text, refresh, focus) };
         var actions = new Div { Style = "display:flex; flex-direction:row; gap:8px; flex-wrap:wrap;" };
-        actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.submit"), UiButtonVariant.Primary, () => submit(card)));
+        if (ex.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded) children.Add(Rubric(p, layout, card, submit));
+        else actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.submit"), UiButtonVariant.Primary, () => submit(card)));
         if (card.RevealedHintCount < ex.Hints.Count)
             actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.hint"), UiButtonVariant.Secondary,
                 () => { card.RevealNextHint(); refresh(); }));

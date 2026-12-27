@@ -1030,6 +1030,7 @@ public sealed partial class MainPage : Component
             Layout = layout,
             OnStartSampleExam = StartExam,
             OnSubmitExam = SubmitExam,
+            OnGrade = card => GradeOpenAnswer(card, ExamState),
             OnDraftChanged = SaveExam,
             OnPracticeWrong = () => Practice(ExamState?.GetWrongExercises()),
             OnPracticeWeakTopics = () => Practice(ExamState?.GetWeakestTopicExercises())
