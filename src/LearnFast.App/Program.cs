@@ -12,6 +12,11 @@ public static class Program
 {
     public static int Main(string[] args)
     {
+        if (args is ["--lms-browser"] or ["--browser-test"])
+        {
+            try { return LearnFast.Infrastructure.Lms.WindowsSchoolBrowser.Run(args[0] == "--browser-test"); }
+            catch (Exception error) { Console.Error.WriteLine(error.GetType().Name); return 1; }
+        }
         if (HasFlag(args, "--speech-test"))
         {
             try { return DistributionChecks.SpeechAsync().GetAwaiter().GetResult(); }

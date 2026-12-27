@@ -9,6 +9,9 @@ public static class LmsMaterialReader
 {
     public const long MaxBytes = 64L * 1024 * 1024;
 
+    internal static bool Supported(string name) =>
+        Path.GetExtension(name).ToLowerInvariant() is ".srt" or ".vtt" or ".pdf" or ".docx" or ".pptx" or ".png" or ".jpeg" or ".jpg" or ".txt";
+
     public static async Task<string> DownloadAsync(string url, string directory, CancellationToken ct)
     {
         using var client = SafeHttpClientFactory.CreatePublicHttpsClient();
@@ -40,7 +43,7 @@ public static class LmsMaterialReader
                 throw new InvalidDataException("LMS · auth_required_or_too_large");
             var name = headers.ContentDisposition?.FileNameStar ?? headers.ContentDisposition?.FileName?.Trim('"') ?? target.AbsolutePath;
             var ext = Path.GetExtension(name).ToLowerInvariant();
-            if (ext is not (".srt" or ".vtt" or ".pdf" or ".docx" or ".pptx" or ".png" or ".jpeg" or ".jpg" or ".txt"))
+            if (!Supported(name))
                 throw new InvalidDataException("LMS · unsupported_media");
             var path = Path.Combine(directory, $"material{ext}");
             await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);

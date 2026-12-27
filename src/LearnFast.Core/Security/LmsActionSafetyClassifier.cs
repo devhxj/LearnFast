@@ -130,6 +130,18 @@ public static partial class LmsActionSafetyClassifier
             "同源只读课件请求已放行。");
     }
 
+    /// <summary>交互窗口与自动同步共用只读边界。仅在可见窗口允许站点标准登录表单，不向自动同步开放 POST。</summary>
+    public static bool AllowsBrowserRequest(string platform, string method, string address, string origin)
+    {
+        if (platform is not (LearnFastDomainConstants.LmsPlatforms.Moodle or LearnFastDomainConstants.LmsPlatforms.Canvas)) return false;
+        if (Classify("GET", address, origin).Verdict != LearnFastDomainConstants.LmsActionVerdicts.AllowRead) return false;
+        if (method is "GET" or "HEAD") return true;
+        if (method != "POST") return false;
+        var target = new Uri(address);
+        return target.AbsolutePath == (platform == LearnFastDomainConstants.LmsPlatforms.Moodle ? "/login/index.php" : "/login/canvas")
+            && target.Query.Length == 0;
+    }
+
     public static bool IsDisallowedHostOrIp(string host) =>
         PublicNetworkAddressPolicy.IsDisallowedHostOrIp(host);
 

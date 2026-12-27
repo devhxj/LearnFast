@@ -142,6 +142,7 @@ internal static class StringsEn
         ["share.tts_local"] = "Leave HTTPS blank for local speech.",
         ["share.image_prompt"] = "Describe the illustration",
         ["share.image_save"] = "Generate and save PNG",
+        ["phase3.login"] = "Sign in and download",
         ["exercise.submit"] = "Check Answer",
         ["exercise.hint"] = "Show Hint",
         ["exercise.solution"] = "Show Solution",

@@ -142,6 +142,7 @@ internal static class StringsKo
         ["share.tts_local"] = "로컬 음성을 사용하려면 HTTPS를 비워 두세요.",
         ["share.image_prompt"] = "그림 설명",
         ["share.image_save"] = "생성 후 PNG 저장",
+        ["phase3.login"] = "로그인 후 자료 다운로드",
         ["exercise.submit"] = "채점하기",
         ["exercise.hint"] = "힌트 보기",
         ["exercise.solution"] = "해설 보기",

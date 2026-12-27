@@ -354,6 +354,8 @@ public sealed partial class MainPage : Component
                 CalendarEvents = CalendarEvents ?? [],
                 FitResult = _liveFsrsFit ?? FsrsFitResult,
                 StatusMessage = _statusBanner.Value,
+                OnBrowseLms = LearnFast.Infrastructure.Lms.WindowsSchoolBrowser.Available
+                    ? (platform, url) => RunUiAction(() => SyncLmsAsync(platform, url, interactive: true)) : null,
                 OnSyncLms = (platform, url) => RunUiAction(() => SyncLmsAsync(platform, url)),
                 OnExportIcs = () => RunUiAction(ExportIcsAsync),
                 OnExportMarkdown = () => RunUiAction(ExportMarkdownAsync),

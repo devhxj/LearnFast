@@ -204,7 +204,7 @@ public sealed partial class MainPage
 
         var path = await _runtime.FileDialogs.PickOpenFileAsync(
             AppStrings.Get("share.transcribe_audio"),
-            _runtime.BuildCapabilitySnapshot().OnlineAsrAvailable ? ["wav", "mp3", "m4a", "flac", "mp4"] : ["wav"]);
+            AudioIngestTranscriber.Extensions);
         if (string.IsNullOrWhiteSpace(path))
         {
             SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
@@ -272,7 +272,7 @@ public sealed partial class MainPage
         SetStatusAndRefresh(AppStrings.Format("action.imported_pack", manifest.Title));
     }
 
-    private async Task SyncLmsAsync(string platform, string fileUrl)
+    private async Task SyncLmsAsync(string platform, string fileUrl, bool interactive = false)
     {
         if (_runtime is null || _reading || _cooking is not null) return;
         if (string.IsNullOrWhiteSpace(fileUrl)) { SetStatusAndRefresh(AppStrings.Get("action.lms_url")); return; }
@@ -281,10 +281,12 @@ public sealed partial class MainPage
         try
         {
             var granted = DateTimeOffset.UtcNow;
-            var path = await LmsMaterialReader.DownloadAsync(fileUrl, directory.FullName, CancellationToken.None);
+            var path = interactive
+                ? await WindowsSchoolBrowser.DownloadAsync(platform, fileUrl, directory.FullName, CancellationToken.None)
+                : await LmsMaterialReader.DownloadAsync(fileUrl, directory.FullName, CancellationToken.None);
             var id = $"c-{Guid.NewGuid():N}";
             SourceManifestPayload source;
-            if (Path.GetExtension(path) == ".txt")
+            if (Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase))
             {
                 var text = await File.ReadAllTextAsync(path);
                 var result = await _runtime.LmsSync.SyncFilesAsync(id, platform, new Uri(fileUrl).GetLeftPart(UriPartial.Authority),

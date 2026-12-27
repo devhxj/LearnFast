@@ -52,7 +52,7 @@ public sealed partial class MainPage
     {
         if (_runtime is null) return;
         var path = await _runtime.FileDialogs.PickOpenFileAsync(AppStrings.Get("new_course.mode_files"),
-            ["pdf", "pptx", "docx", "jpg", "jpeg", "png", "webp", "bmp", "srt", "vtt", "wav"]);
+            ["pdf", "pptx", "docx", "jpg", "jpeg", "png", "webp", "bmp", "srt", "vtt", .. LearnFast.Infrastructure.Speech.AudioIngestTranscriber.Extensions]);
         if (path is not null) DispatchUi(() => AddFile(path));
     }
 
@@ -85,7 +85,7 @@ public sealed partial class MainPage
             }
             foreach (var file in files)
             {
-                if (Path.GetExtension(file).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+                if (LearnFast.Infrastructure.Speech.AudioIngestTranscriber.Extensions.Contains(Path.GetExtension(file).TrimStart('.'), StringComparer.OrdinalIgnoreCase))
                 {
                     sources.Add(await _runtime.AudioTranscriber.TranscribeToSourceAsync(id, $"s{sources.Count + 1}", file));
                     continue;

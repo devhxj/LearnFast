@@ -52,6 +52,41 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
         finally { Stop(process); }
     }
 
+    /// <summary>压缩音视频由另一个 worker 调用系统解码器。管道自然施加背压，长录像不需要临时 WAV。</summary>
+    internal static async Task<IReadOnlyList<SpeechTranscriptSegment>> RecognizeFileAsync(
+        string file, string model, string language, CancellationToken ct)
+    {
+        if (Path.GetExtension(file).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+        {
+            await using var wav = File.OpenRead(file);
+            await using var samples = WavePcmReader.Open(wav);
+            return await CollectAsync(samples).ConfigureAwait(false);
+        }
+
+        var path = Path.GetFullPath(file);
+        if (!OperatingSystem.IsWindows() || path.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(path))
+            throw new InvalidDataException("Media Foundation");
+        using var decoder = Start("decode", path);
+        using var registration = ct.Register(() => Stop(decoder));
+        try
+        {
+            decoder.StandardInput.Close();
+            var result = await CollectAsync(decoder.StandardOutput.BaseStream).ConfigureAwait(false);
+            await decoder.WaitForExitAsync(ct).ConfigureAwait(false);
+            if (decoder.ExitCode != 0) throw new InvalidDataException("Media Foundation");
+            return result;
+        }
+        finally { Stop(decoder); }
+
+        async Task<IReadOnlyList<SpeechTranscriptSegment>> CollectAsync(Stream samples)
+        {
+            var segments = new List<SpeechTranscriptSegment>();
+            await foreach (var segment in Recognize(samples, model, language, ct).ConfigureAwait(false))
+                segments.Add(segment);
+            return segments;
+        }
+    }
+
     internal static async IAsyncEnumerable<SpeechTranscriptSegment> Recognize(
         Stream pcm, string model, string? language, [EnumeratorCancellation] CancellationToken ct)
     {

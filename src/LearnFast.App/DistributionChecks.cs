@@ -85,6 +85,7 @@ internal static class DistributionChecks
             Console.WriteLine($"[G5] Zipformer final={segment.IsFinal} t={clock.ElapsedMilliseconds}ms chars={segment.Text.Length}");
         }
         if (!final) throw new InvalidDataException("Zipformer");
+        // 使用不含扩展名提示的 WAV 字节流，让系统解码器完成格式探测、混声与重采样。
         var path = Path.GetTempFileName();
         try
         {

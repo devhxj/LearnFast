@@ -63,6 +63,7 @@ jobs:
             sha256sum -c "$file.sha256"
             7z x "$file" "-o../$isa" >/dev/null
             (cd "../$isa" && sha256sum -c SHA256SUMS.txt && ./speech/LearnFast.SpeechWorker.exe --smoke-test && ./LearnFast.exe --smoke-test)
+            timeout 90 "../$isa/LearnFast.exe" --browser-test
             (cd .. && dotnet run --file scripts/verify_publish.cs -- "$isa" --dist && dotnet run --file scripts/check_desktop.cs -- "$isa/LearnFast.exe")
           done
       - uses: actions/upload-artifact@v4

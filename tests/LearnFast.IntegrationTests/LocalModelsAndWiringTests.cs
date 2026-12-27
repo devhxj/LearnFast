@@ -320,6 +320,30 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
             Directory.CreateDirectory(folder);
             await File.WriteAllTextAsync(Path.Combine(folder, "G5-models.txt"),
                 $"[G5] BGE index_8_chunks_ms={swIndex.ElapsedMilliseconds}, query_cold_ms={swQueryCold.ElapsedMilliseconds}, query_warm_ms={swQueryWarm.ElapsedMilliseconds}", ct);
+            // 课程词条短文基准。使用不同的检索词，计时包括查询嵌入、打开库、向量融合和可选重排。
+            var notes = Enumerable.Range(1, 1000).Select(i => new SourcePagePayload
+            {
+                PageNumber = i, Status = LearnFastDomainConstants.SourcePageStatuses.Confirmed,
+                Text = $"正方形边长 {i}，周长 {4 * i}。"
+            }).ToArray();
+            var built = await runtime.RetrievalService.RebuildCourseIndexAsync(courseId, [source with { Pages = notes }], cancellationToken: ct);
+            Assert.Equal(1000, built);
+            foreach (var withRerank in new[] { true, false })
+            {
+                if (!withRerank) await runtime.SaveRerankConfigAsync(new RerankConfigPayload { Mode = "disabled" }, ct);
+                var timer = Stopwatch.StartNew();
+                for (var i = 1; i <= 5; i++)
+                {
+                    var found = await runtime.RetrievalService.SearchAsync(courseId, $"边长 {i * 10}", topK: 8, candidates: 8, ct);
+                    Assert.Equal(8, found.Count);
+                    Assert.All(found, hit => { Assert.True(hit.UsedVector); Assert.Equal(withRerank, hit.UsedRerank); });
+                }
+                var average = timer.Elapsed.TotalMilliseconds / 5;
+                var line = $"[G5] hybrid_1000_top8_rerank={withRerank} avg_ms={average:F2}";
+                output.WriteLine(line);
+                await File.AppendAllTextAsync(Path.Combine(folder, "G5-models.txt"), Environment.NewLine + line, ct);
+                Assert.True(average < (withRerank ? 350 : 60), line);
+            }
             output.WriteLine($"[REAL-V9] index_8_chunks_ms={swIndex.ElapsedMilliseconds}, query_cold_ms={swQueryCold.ElapsedMilliseconds}, query_warm_ms={swQueryWarm.ElapsedMilliseconds}");
         }
         finally

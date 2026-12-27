@@ -176,12 +176,7 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
             var model = LocalSpeechWorker.Locate(cfg.LocalModelDir, LocalSpeechWorker.Offline, _dataDirectory);
             if (!LocalSpeechWorker.Installed || model is null)
                 throw new SpeechUnavailableException(LocalSpeechWorker.Installed ? "missing_asr_model" : "missing_asr_runtime", "SenseVoice");
-            await using var file = File.OpenRead(mediaFilePath);
-            await using var pcm = WavePcmReader.Open(file);
-            var result = new List<SpeechTranscriptSegment>();
-            await foreach (var segment in LocalSpeechWorker.Recognize(pcm, model, language, cancellationToken).ConfigureAwait(false))
-                result.Add(segment);
-            return result;
+            return await LocalSpeechWorker.RecognizeFileAsync(mediaFilePath, model, language, cancellationToken).ConfigureAwait(false);
         }
 
         if (!string.Equals(cfg.ProviderType, "online", StringComparison.OrdinalIgnoreCase)

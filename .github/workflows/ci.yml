@@ -109,6 +109,7 @@ jobs:
             7z x "artifacts/$name" "-o$tmp" >/dev/null
             (cd "$tmp" && sha256sum --check SHA256SUMS.txt && ./speech/LearnFast.SpeechWorker.exe --smoke-test && ./LearnFast.exe --smoke-test)
             dotnet run --file scripts/check_desktop.cs -- "$tmp/LearnFast.exe"
+            timeout 90 "$tmp/LearnFast.exe" --browser-test
             (cd artifacts && sha256sum "$name" > "$name.sha256")
           done
           tag=v$(sed -n 's:.*<VersionPrefix>\([^<]*\)</VersionPrefix>.*:\1:p' Directory.Build.props)

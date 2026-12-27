@@ -103,6 +103,23 @@ public sealed class ReleaseFeatureTests
     }
 
     [Fact]
+    public void InteractiveSchoolLoginIsLimitedToTheSelectedPlatformAndOrigin()
+    {
+        const string origin = "https://courses.example.org";
+        bool Allowed(string platform, string method, string path) =>
+            LearnFast.Core.Security.LmsActionSafetyClassifier.AllowsBrowserRequest(platform, method, origin + path, origin);
+        Assert.True(Allowed("moodle", "POST", "/login/index.php"));
+        Assert.True(Allowed("canvas", "POST", "/login/canvas"));
+        Assert.False(Allowed("canvas", "POST", "/login/index.php"));
+        Assert.False(Allowed("canvas", "POST", "/login/canvas/submit"));
+        Assert.False(Allowed("moodle", "GET", "/mod/quiz/attempt.php"));
+        Assert.False(Allowed("moodle", "GET", ".net/lesson.pdf"));
+        Assert.True(Allowed("moodle", "GET", "/course/lesson.pdf"));
+        Assert.Equal(LearnFastDomainConstants.LmsActionVerdicts.BlockMutating,
+            LearnFast.Core.Security.LmsActionSafetyClassifier.Classify("POST", origin + "/login/index.php", origin).Verdict);
+    }
+
+    [Fact]
     public void WaveInputHonorsStereoRateAndDataBoundary()
     {
         using var wave = new MemoryStream();

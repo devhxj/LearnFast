@@ -17,6 +17,7 @@ public sealed class Phase3WorkspaceView : Component
     public IReadOnlyList<CalendarEventPayload> CalendarEvents { get; init; } = [];
     public FsrsFitResultPayload? FitResult { get; init; }
     public string? StatusMessage { get; init; }
+    public Action<string, string>? OnBrowseLms { get; init; }
     public Action<string, string>? OnSyncLms { get; init; }
     public Action? OnExportIcs { get; init; }
     public Action? OnExportMarkdown { get; init; }
@@ -42,6 +43,13 @@ public sealed class Phase3WorkspaceView : Component
         var lmsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
         lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Primary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Moodle, url)));
         lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Secondary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Canvas, url)));
+        if (OnBrowseLms is not null)
+        {
+            lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.login"), UiButtonVariant.Secondary,
+                () => OnBrowseLms(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Moodle, url)));
+            lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.login"), UiButtonVariant.Secondary,
+                () => OnBrowseLms(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Canvas, url)));
+        }
         root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.lms_heading"), subtitle: AppStrings.Get("action.lms_url"), children: [field, lmsRow]));
 
         // 2. Study Calendar
