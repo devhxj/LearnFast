@@ -277,6 +277,8 @@ public sealed partial class MainPage : Component
         base.OnMount();
         LearnFastStyleSheet.EnsureRegistered();
         EnsureInitializedFromProps();
+        if (Root is { } root && !Viewport.IsTouchPrimary)
+            root.LayoutCompleted += OnDesktopLayout;
         if (_runtime is not null)
         {
             if (string.IsNullOrWhiteSpace(InitialLanguage)) SyncHostWindowTitle();
@@ -284,6 +286,18 @@ public sealed partial class MainPage : Component
             if (_dispatcher is not null) StartClock();
             RunUiAction(LoadLibraryAsync);
         }
+    }
+
+    private void OnDesktopLayout(UIRoot root)
+    {
+        // AwAUI 使用逻辑视口，窗口缩放与高 DPI 下都只在尺寸变动时重算布局。
+        var size = root.ViewportSize;
+        var current = _viewport.Value;
+        if (size.Width > 0 && size.Height > 0 && (size.Width != current.WidthDp || size.Height != current.HeightDp))
+            UpdateViewport(current with { WidthDp = size.Width, HeightDp = size.Height });
+        // 无输入框焦点时，键盘事件仍需有目标才能沿着页面冒泡。
+        if (root.FocusManager.FocusedElement is null)
+            root.RootElement.FirstChild?.Focus();
     }
 
     protected override Node Build()
@@ -389,7 +403,7 @@ public sealed partial class MainPage : Component
             // 手机紧凑形态：全屏淡淡水彩背景 + 浮层毛玻璃顶栏/底栏 + 居中工作区。
             return new Div
             {
-                Class = rootClass,
+                Class = rootClass, TabIndex = -1,
                 Style = rootBaseStyle,
                 OnKeyUpCapture = ev => ReleaseKey(ev.Key),
                 OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
@@ -430,7 +444,7 @@ public sealed partial class MainPage : Component
             // 平板竖屏/横屏形态：全屏淡淡水彩背景 + 左侧毛玻璃导航轨 + 右侧居中工作区。
             return new Div
             {
-                Class = rootClass,
+                Class = rootClass, TabIndex = -1,
                 Style = rootBaseStyle,
                 OnKeyUpCapture = ev => ReleaseKey(ev.Key),
                 OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
@@ -467,7 +481,7 @@ public sealed partial class MainPage : Component
 
         return new Div
         {
-            Class = rootClass,
+            Class = rootClass, TabIndex = -1,
             Style = rootBaseStyle,
             OnKeyUpCapture = ev => ReleaseKey(ev.Key),
                 OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
@@ -678,19 +692,19 @@ public sealed partial class MainPage : Component
 
         var bar = new Div
         {
-            Style = $"flex-shrink: 0; height: {UiDesignTokens.TopBarHeightPx + 6}px; width: 100%; background-image: {p.ChromeSkyFade}; padding: 4px 32px 0 32px; display: flex; align-items: center; box-sizing: border-box;"
+            Style = $"flex-shrink: 0; min-height: {UiDesignTokens.TopBarHeightPx + 6}px; width: 100%; background-image: {p.ChromeSkyFade}; padding: 4px 32px 0 32px; display: flex; align-items: center; box-sizing: border-box;"
         };
 
-        // 内层与工作区严格共用 max-width: 1120px，确保品牌左缘与设置右缘和页面主体像素级垂直齐平。
+        // 内层与工作区共用宽度上限。无障碍大字或较宽的回退字体可让操作区整体换行。
         var inner = new Div
         {
-            Style = $"width: 100%; max-width: {UiDesignTokens.WorkspaceMaxWidthPx}px; height: 100%; margin: 0 auto; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px;"
+            Style = $"width: 100%; max-width: {UiDesignTokens.WorkspaceMaxWidthPx}px; margin: 0 auto; display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;"
         };
 
-        var leftGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; height: 100%; gap: 6px;" };
+        var leftGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; max-width: 100%; gap: 3px;" };
         var brand = new Div
         {
-            Style = "display: flex; flex-direction: row; align-items: center; gap: 9px; margin-right: 16px; cursor: pointer;",
+            Style = "display: flex; flex-direction: row; align-items: center; gap: 8px; margin-right: 8px; cursor: pointer;",
             OnClick = _ => NavigateTo(TabToday),
             Children =
             {
@@ -714,7 +728,7 @@ public sealed partial class MainPage : Component
             var pill = new Div
             {
                 Class = "lf-nav-pill",
-                Style = $"height: 36px; padding: 0 13px; border-radius: 999px; cursor: pointer; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px; background-color: {(isSelected ? activeBg : "transparent")}; box-sizing: border-box;",
+                Style = $"height: 36px; padding: 0 {(layout.Viewport.WidthDp < ViewportMetrics.DesktopDefault.WidthDp ? 4 : 8)}px; border-radius: 999px; cursor: pointer; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px; background-color: {(isSelected ? activeBg : "transparent")}; box-sizing: border-box;",
                 OnClick = _ => NavigateTo(item.Id),
                 Children =
                 {
@@ -733,11 +747,13 @@ public sealed partial class MainPage : Component
             leftGroup.Children.Add(pill);
         }
 
-        var rightGroup = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0;" };
-        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.search"), activeTab == TabSearch ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => NavigateTo(TabSearch), compact: true, icon: UiIconKind.Search));
-        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.new_course"), UiButtonVariant.Primary, () => NavigateTo(TabNewCourse), compact: true, icon: UiIconKind.Plus));
-        rightGroup.Children.Add(UiPrimitives.Button(p, layout, p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine"), UiButtonVariant.Secondary, ToggleTheme, compact: true, icon: p.ModeId == "pine_ink" ? UiIconKind.Sun : UiIconKind.Moon));
-        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.settings"), activeTab == TabSettings ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => NavigateTo(TabSettings), compact: true, icon: UiIconKind.Gear));
+        // 顶栏按可用宽度分级收起次要文字，五个主导航入口始终展示完整标签。
+        var compact = layout.Viewport.WidthDp < UiDesignTokens.WorkspaceMaxWidthPx + 2 * layout.ContentPaddingHorizontalPx;
+        var rightGroup = new Div { Id = "desktop-actions", Style = "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0;" };
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.search"), activeTab == TabSearch ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => NavigateTo(TabSearch), compact: true, icon: UiIconKind.Search, iconOnly: compact));
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.new_course"), UiButtonVariant.Primary, () => NavigateTo(TabNewCourse), compact: true, icon: UiIconKind.Plus, iconOnly: layout.Viewport.WidthDp < ViewportMetrics.DesktopDefault.WidthDp));
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, p.ModeId == "pine_ink" ? AppStrings.Get("nav.theme.warm") : AppStrings.Get("nav.theme.pine"), UiButtonVariant.Secondary, ToggleTheme, compact: true, icon: p.ModeId == "pine_ink" ? UiIconKind.Sun : UiIconKind.Moon, iconOnly: compact));
+        rightGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.settings"), activeTab == TabSettings ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => NavigateTo(TabSettings), compact: true, icon: UiIconKind.Gear, iconOnly: compact));
 
         inner.Children.Add(leftGroup);
         inner.Children.Add(rightGroup);

@@ -84,6 +84,7 @@ internal static class StringsZhHans
         ["new_course.title"] = "新建课程",
         ["new_course.mode_files"] = "导入资料",
         ["new_course.mode_seed"] = "仅凭主题开始",
+        ["new_course.scale"] = "课程规模",
         ["new_course.scale_compact"] = "精简（小）",
         ["new_course.scale_standard"] = "标准（中）",
         ["new_course.scale_deep"] = "深入（大）",

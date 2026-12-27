@@ -129,6 +129,41 @@ public sealed class UiAlignmentAndDesignSystemTests
         Assert.Contains("Morph", ArcSpringStage.DescribeSpring(ArcSpring.Morph), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("zh-Hans")]
+    [InlineData("en")]
+    [InlineData("ja")]
+    [InlineData("ko")]
+    public void DesktopActionsRemainVisibleAfterResizing(string language)
+    {
+        var platform = new HeadlessPlatform();
+        var options = new WindowOptions { Size = new Size(1024, 680) };
+        var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        var page = new MainPage { InitialLanguage = language, InitialTab = MainPage.TabNewCourse };
+        host.Mount(page);
+        foreach (var width in new[] { 1024, 840, 1280 })
+        {
+            window.SetClientSize(new Size(width, 680));
+            host.RunFrame();
+            host.RunFrame();
+            Assert.Equal(width, page.CurrentLayout.Viewport.WidthDp);
+            var actions = Assert.Single(Descendants(host.Root.RootElement), e => e.Id == "desktop-actions");
+            Assert.Equal(4, actions.ChildCount);
+            Assert.All(actions.Children, button =>
+            {
+                var rect = button.GetBoundingClientRect();
+                Assert.False(string.IsNullOrEmpty(button.AriaLabel));
+                Assert.True(rect.Width > 0 && rect.X >= 0 && rect.Right <= width, $"{language} {width}: {button.AriaLabel} {rect}");
+            });
+            Assert.NotNull(host.Root.FocusManager.FocusedElement);
+        }
+
+        static IEnumerable<Element> Descendants(Element element) =>
+            element.Children.SelectMany(child => Descendants(child).Prepend(child));
+    }
+
     [Fact]
     public void HeadlessAdvancesArcMotionAndWatercolorBackdropAcrossTabTransitions()
     {

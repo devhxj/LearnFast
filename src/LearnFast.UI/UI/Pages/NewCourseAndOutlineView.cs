@@ -64,7 +64,7 @@ public sealed partial class NewCourseAndOutlineView : Component
             UiPrimitives.AlignedRow(
                 p,
                 layout,
-                AppStrings.Get("new_course.scale_standard"),
+                AppStrings.Get("new_course.scale"),
                 null,
                 UiPrimitives.SegmentedControl(p, layout,
                 [

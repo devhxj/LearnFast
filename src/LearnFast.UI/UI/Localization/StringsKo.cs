@@ -84,6 +84,7 @@ internal static class StringsKo
         ["new_course.title"] = "새 코스",
         ["new_course.mode_files"] = "자료 가져오기",
         ["new_course.mode_seed"] = "주제만으로 시작",
+        ["new_course.scale"] = "코스 규모",
         ["new_course.scale_compact"] = "간단 (소)",
         ["new_course.scale_standard"] = "표준 (중)",
         ["new_course.scale_deep"] = "심화 (대)",

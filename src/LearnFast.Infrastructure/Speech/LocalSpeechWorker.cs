@@ -64,19 +64,39 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
         }
 
         var path = Path.GetFullPath(file);
-        if (!OperatingSystem.IsWindows() || path.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(path))
-            throw new InvalidDataException("Media Foundation");
-        using var decoder = Start("decode", path);
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(path))
+            throw new InvalidDataException("Media");
+        using var decoder = OperatingSystem.IsLinux() ? StartFfmpeg() : Start("decode", path);
         using var registration = ct.Register(() => Stop(decoder));
         try
         {
-            decoder.StandardInput.Close();
-            var result = await CollectAsync(decoder.StandardOutput.BaseStream).ConfigureAwait(false);
+            var input = FeedAsync();
+            IReadOnlyList<SpeechTranscriptSegment> result;
+            try { result = await CollectAsync(decoder.StandardOutput.BaseStream).ConfigureAwait(false); }
+            finally
+            {
+                // 识别中断时先关闭解码进程，以免输入任务因输出侧无人读取而永久阻塞。
+                if (!decoder.HasExited && !input.IsCompleted) Stop(decoder);
+                await input.ConfigureAwait(false);
+            }
             await decoder.WaitForExitAsync(ct).ConfigureAwait(false);
-            if (decoder.ExitCode != 0) throw new InvalidDataException("Media Foundation");
+            if (decoder.ExitCode != 0) throw new InvalidDataException(decoder.StartInfo.FileName);
             return result;
         }
         finally { Stop(decoder); }
+
+        async Task FeedAsync()
+        {
+            try
+            {
+                if (OperatingSystem.IsLinux())
+                {
+                    await using var fileStream = File.OpenRead(path);
+                    await fileStream.CopyToAsync(decoder.StandardInput.BaseStream, ct).ConfigureAwait(false);
+                }
+            }
+            finally { decoder.StandardInput.Close(); }
+        }
 
         async Task<IReadOnlyList<SpeechTranscriptSegment>> CollectAsync(Stream samples)
         {
@@ -121,6 +141,20 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
             try { await pcm.CopyToAsync(process.StandardInput.BaseStream, 3200, cancel.Token).ConfigureAwait(false); }
             finally { process.StandardInput.Close(); }
         }
+    }
+
+    // FFmpeg 仅可从匿名管道读取，播放列表无法触发网络请求或打开其他本地文件。
+    private static Process StartFfmpeg()
+    {
+        var info = new ProcessStartInfo("/usr/bin/ffmpeg")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            ArgumentList = { "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0",
+                "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1" }
+        };
+        var process = Process.Start(info) ?? throw new IOException("FFmpeg");
+        process.BeginErrorReadLine();
+        return process;
     }
 
     private static Process Start(params string[] args)

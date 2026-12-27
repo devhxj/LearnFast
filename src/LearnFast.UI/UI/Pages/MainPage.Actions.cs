@@ -129,7 +129,7 @@ public sealed partial class MainPage
         foreach (var sentence in TtsService.SplitSentences(text))
         {
             await using var stream = await _runtime.Tts.SynthesizeAsync(sentence, string.Empty, speed);
-            await WindowsAudio.PlayAsync(stream);
+            await DesktopAudio.PlayAsync(stream);
         }
     }
 

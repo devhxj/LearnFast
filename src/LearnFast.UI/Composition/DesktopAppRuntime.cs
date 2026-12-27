@@ -144,7 +144,7 @@ public sealed class DesktopAppRuntime : IDisposable
                 Model = "deepseek-chat"
             };
 
-        Dictation = new DictationController(audioProbe ?? new WindowsAudioCaptureProbe(), EffectiveAsr);
+        Dictation = new DictationController(audioProbe ?? DesktopAudio.CreateProbe(), EffectiveAsr);
         SpeechRecognizer = new HybridSpeechRecognizer(EffectiveAsr, _sharedHttpClient, DataDirectory, EffectiveFileAsr);
         VadService = new SileroVadService(() => DetectedLocalVadModelPath);
 

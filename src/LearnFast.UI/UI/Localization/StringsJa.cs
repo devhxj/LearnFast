@@ -84,6 +84,7 @@ internal static class StringsJa
         ["new_course.title"] = "新規コース",
         ["new_course.mode_files"] = "資料を取り込む",
         ["new_course.mode_seed"] = "テーマだけで開始",
+        ["new_course.scale"] = "コースの規模",
         ["new_course.scale_compact"] = "コンパクト（小）",
         ["new_course.scale_standard"] = "標準（中）",
         ["new_course.scale_deep"] = "詳細（大）",

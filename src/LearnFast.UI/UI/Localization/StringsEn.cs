@@ -84,6 +84,7 @@ internal static class StringsEn
         ["new_course.title"] = "New Course",
         ["new_course.mode_files"] = "Import Sources",
         ["new_course.mode_seed"] = "Start from Topic",
+        ["new_course.scale"] = "Course size",
         ["new_course.scale_compact"] = "Compact (Small)",
         ["new_course.scale_standard"] = "Standard (Medium)",
         ["new_course.scale_deep"] = "Deep (Large)",

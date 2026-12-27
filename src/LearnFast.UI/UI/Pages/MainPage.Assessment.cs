@@ -31,6 +31,7 @@ public sealed partial class MainPage
 
     protected override void OnUnmount()
     {
+        if (Root is { } root) root.LayoutCompleted -= OnDesktopLayout;
         _capture?.Finish();
         StopCook(true);
         _clock?.Dispose();

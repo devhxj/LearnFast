@@ -13,7 +13,7 @@ namespace LearnFast.App.UI.Pages;
 public sealed partial class MainPage
 {
     private sealed record DictationTarget(Func<string> Read, Action<string> Write, Func<bool> IsCurrent);
-    private WindowsAudio? _capture;
+    private IDictationCapture? _capture;
     private ExerciseCardState? _focusedAnswer;
     private Action? _undoCorrection;
     private bool _keyHeld;
@@ -71,7 +71,7 @@ public sealed partial class MainPage
         }
         var original = target.Read();
         var glossary = _course?.Manifest.Glossary;
-        using var capture = _capture = new WindowsAudio();
+        using var capture = _capture = DesktopAudio.Start();
         // 防止窗口失焦时丢失 KeyUp 后一直采集。
         using var timeout = new Timer(_ => capture.Finish(), null, 60000, Timeout.Infinite);
         _undoCorrection = null;
@@ -79,7 +79,7 @@ public sealed partial class MainPage
         try
         {
             var segments = new List<string>();
-            await foreach (var part in runtime.SpeechRecognizer.StreamAsync(capture, runtime.AsrConfig.Language).ConfigureAwait(false))
+            await foreach (var part in runtime.SpeechRecognizer.StreamAsync(capture.Samples, runtime.AsrConfig.Language).ConfigureAwait(false))
             {
                 if (part.IsFinal) segments.Add(part.Text);
                 var preview = string.Join(" ", segments) + (part.IsFinal ? "" : part.Text);

@@ -49,12 +49,14 @@ if (Directory.Exists(distDir))
 
 Directory.CreateDirectory(distDir);
 
-var allowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".exe", ".dll" };
+var linux = File.Exists(Path.Combine(publishDir, "LearnFast"));
+bool Include(string path, string executable) => linux
+    ? Path.GetFileName(path) == executable || Path.GetExtension(path) == ".so"
+    : Path.GetExtension(path).ToLowerInvariant() is ".exe" or ".dll";
 var copied = 0;
 foreach (var file in Directory.EnumerateFiles(publishDir))
 {
-    var ext = Path.GetExtension(file);
-    if (!allowedExtensions.Contains(ext))
+    if (!Include(file, "LearnFast"))
     {
         continue; // 剥离 .pdb、.lib 等开发调试产物
     }
@@ -68,7 +70,7 @@ var speechDir = Path.Combine(publishDir, "speech");
 if (Directory.Exists(speechDir))
 {
     Directory.CreateDirectory(Path.Combine(distDir, "speech"));
-    foreach (var file in Directory.EnumerateFiles(speechDir).Where(f => allowedExtensions.Contains(Path.GetExtension(f))))
+    foreach (var file in Directory.EnumerateFiles(speechDir).Where(f => Include(f, "LearnFast.SpeechWorker")))
     {
         File.Copy(file, Path.Combine(distDir, "speech", Path.GetFileName(file)));
         copied++;

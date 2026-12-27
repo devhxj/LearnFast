@@ -63,7 +63,8 @@ public static partial class UiPrimitives
         bool compact = false,
         bool fullWidth = false,
         bool enabled = true,
-        UiIconKind? icon = null)
+        UiIconKind? icon = null,
+        bool iconOnly = false)
     {
         var (bg, border, fg, shadow) = variant switch
         {
@@ -95,6 +96,7 @@ public static partial class UiPrimitives
 
         var btn = new Div
         {
+            AriaLabel = label,
             Class = enabled ? "lf-btn" : "lf-btn lf-btn-disabled",
             Style = $"{ResponsiveLayoutStyle.ButtonMetrics(layout, compact)} {widthRule} border-radius: {radius}px; background-color: {bg}; border: 1px solid {border}; {shadowRule} cursor: {cursor};",
             OnClick = enabled ? _ => onClick() : null
@@ -103,6 +105,13 @@ public static partial class UiPrimitives
         if (icon is { } kind)
         {
             btn.Children.Add(WatercolorIllustrations.Icon(kind, fg, fg, compact ? 14 : 16));
+        }
+
+        // 窄窗口仍保留本地化名称，供辅助技术与悬停提示使用。
+        if (iconOnly && icon.HasValue)
+        {
+            btn.Attributes.Add("title", label);
+            return btn;
         }
 
         btn.Children.Add(new Text(label)

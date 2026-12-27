@@ -7,38 +7,6 @@ on:
     branches: [ main ]
 
 jobs:
-  model-checks:
-    if: startsWith(github.ref, 'refs/heads/release/')
-    runs-on: windows-latest
-    timeout-minutes: 15
-    env:
-      LEARNFAST_REQUIRE_MODELS: 1
-      LEARNFAST_FAKE_AI: 1
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-dotnet@v6.1.0
-        with:
-          global-json-file: global.json
-      - name: Verify pinned BGE and Silero inference with SQLite (G5)
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p models/{bge-small-zh-v1.5-int8,bge-reranker-base-int8,silero-vad}
-          cd models
-          small=https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/75c43b069aac4d136ba6bc1122f995fedcfd2781
-          rerank=https://huggingface.co/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101
-          curl -fsSL --retry 3 "$small/onnx/model_quantized.onnx" -o bge-small-zh-v1.5-int8/model.onnx
-          curl -fsSL --retry 3 "$small/vocab.txt" -o bge-small-zh-v1.5-int8/vocab.txt
-          curl -fsSL --retry 3 "$rerank/onnx/model_quantized.onnx" -o bge-reranker-base-int8/model.onnx
-          curl -fsSL --retry 3 "$rerank/sentencepiece.bpe.model" -o bge-reranker-base-int8/sentencepiece.bpe.model
-          curl -fsSL --retry 3 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx -o silero-vad/silero_vad.onnx
-          echo "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc  bge-small-zh-v1.5-int8/model.onnx" | sha256sum -c
-          echo "dd98f3e67837d23210a6b7550c08cced4f61845b940ac45be3565840a10f3244  bge-reranker-base-int8/model.onnx" | sha256sum -c
-          echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  silero-vad/silero_vad.onnx" | sha256sum -c
-          cd ..
-          dotnet test --project tests/LearnFast.IntegrationTests --filter-method '*RealLocalModels*' --output Detailed
-          cat artifacts/G5-models.txt
-
   verify:
     runs-on: windows-latest
     env:
@@ -146,29 +114,6 @@ jobs:
       - name: Test speech with pinned weights outside the distributions (G5)
         timeout-minutes: 15
         if: startsWith(github.ref, 'refs/heads/release/')
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p models
-          cd models
-          base=https://github.com/k2-fsa/sherpa-onnx/releases/download
-          tts=kokoro-int8-multi-lang-v1_1
-          live=sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20
-          batch=sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
-          curl --silent --show-error --max-time 240 --fail --location --retry 2 "$base/tts-models/$tts.tar.bz2" -o tts.tar.bz2
-          echo "6ea79a9e7384721688b715d0fd4075a057559ca98e82b17760ead993918c777c  tts.tar.bz2" | sha256sum -c
-          echo 'Extracting Kokoro'
-          tar -xjf tts.tar.bz2
-          mv "$tts" "sherpa-onnx-$tts"
-          for model in "$live" "$batch"; do
-            curl --silent --show-error --max-time 240 --fail --location --retry 2 "$base/asr-models/$model.tar.bz2" -o "$model.tar.bz2"
-            echo "Extracting $model"
-            tar -xjf "$model.tar.bz2"
-          done
-          echo "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b  $live/encoder-epoch-99-avg-1.int8.onnx" | sha256sum -c
-          echo "1a70c593d71e53f023f5f55b0b4cfff5055abb786ee3992e5f63dc2e273cc4fa  $live/decoder-epoch-99-avg-1.int8.onnx" | sha256sum -c
-          echo "1ed689c5ed19dbaa725d9d191bb4822b5f4855a39e1ffd28cbc1f340d25b2ee0  $live/joiner-epoch-99-avg-1.int8.onnx" | sha256sum -c
-          echo "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51  $batch/model.int8.onnx" | sha256sum -c
-          cd ..
-          echo "Starting TTS and ASR checks"
-          timeout 240 ./artifacts/dist-avx2/LearnFast.exe --speech-test
+        uses: ./.github/actions/test-speech
+        with:
+          executable: ./artifacts/dist-avx2/LearnFast.exe

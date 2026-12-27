@@ -22,7 +22,10 @@ if (!Directory.Exists(publishDir))
     return 1;
 }
 
-var requiredFiles = new[] { "LearnFast.exe", "e_sqlite3.dll", "vec0.dll", "pdfium.dll", "onnxruntime.dll" };
+var linux = File.Exists(Path.Combine(publishDir, "LearnFast"));
+var requiredFiles = linux
+    ? new[] { "LearnFast", "libe_sqlite3.so", "vec0.so", "libpdfium.so", "libonnxruntime.so", "libonnxruntime_providers_shared.so" }
+    : new[] { "LearnFast.exe", "e_sqlite3.dll", "vec0.dll", "pdfium.dll", "onnxruntime.dll" };
 var forbiddenFiles = new[] { "LearnFast.App.dll", "LearnFast.dll", "coreclr.dll", "hostfxr.dll" };
 
 foreach (var file in requiredFiles)
@@ -39,18 +42,14 @@ foreach (var file in requiredFiles)
     }
 }
 
-if (!Directory.EnumerateFiles(publishDir, "git2-*.dll").Any())
-{
-    errors.Add("缺少 LibGit2Sharp 原生库 git2-*.dll");
-}
-else
-{
-    Console.WriteLine("[verify] OK 存在 git2-*.dll");
-}
+var gitLibrary = linux ? "libgit2-*.so" : "git2-*.dll";
+var gitFiles = Directory.GetFiles(publishDir, gitLibrary);
+if (gitFiles.Length != 1) errors.Add($"需要唯一的 LibGit2Sharp 原生库 {gitLibrary}");
 
 if (distMode)
 {
-    foreach (var extraReq in new[] { "LICENSE.txt", "NOTICE.txt", "THIRD_PARTY_NOTICES.txt", "SHA256SUMS.txt" })
+    string[] documents = ["LICENSE.txt", "NOTICE.txt", "THIRD_PARTY_NOTICES.txt", "SHA256SUMS.txt"];
+    foreach (var extraReq in documents)
     {
         if (!File.Exists(Path.Combine(publishDir, extraReq)))
         {
@@ -58,17 +57,41 @@ if (distMode)
         }
     }
 
-    foreach (var name in new[] { "LearnFast.School.dll", "speech/LearnFast.Media.dll", "speech/LearnFast.SpeechWorker.exe", "speech/sherpa-onnx-c-api.dll", "speech/onnxruntime.dll" })
+    string[] components = linux
+        ? ["speech/LearnFast.SpeechWorker", "speech/libsherpa-onnx-c-api.so", "speech/libonnxruntime.so"]
+        : ["LearnFast.School.dll", "speech/LearnFast.Media.dll", "speech/LearnFast.SpeechWorker.exe", "speech/sherpa-onnx-c-api.dll", "speech/onnxruntime.dll"];
+    foreach (var name in components)
         if (!File.Exists(Path.Combine(publishDir, name))) errors.Add($"缺少语音组件 {name}");
 
+    var binaries = requiredFiles.Concat(components).Concat(gitFiles.Select(Path.GetFileName)).ToHashSet(StringComparer.Ordinal);
     var manifest = Path.Combine(publishDir, "SHA256SUMS.txt");
     var expected = File.Exists(manifest) ? File.ReadAllLines(manifest) : [];
     var actual = new List<string>();
     foreach (var file in Directory.EnumerateFiles(publishDir, "*", SearchOption.AllDirectories).Where(f => f != manifest))
     {
         var name = Path.GetRelativePath(publishDir, file).Replace('\\', '/');
+        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) { errors.Add($"禁止链接 {name}"); continue; }
         using var stream = File.OpenRead(file);
         actual.Add($"{Convert.ToHexStringLower(SHA256.HashData(stream))}  {name}");
+        if (linux)
+        {
+            if (documents.Contains(name))
+            {
+                if (stream.Length == 0) errors.Add($"空文档 {name}");
+                continue;
+            }
+            if (!binaries.Contains(name)) { errors.Add($"额外的分发文件 {name}"); continue; }
+            // ELF64、LSB、EM_X86_64。NativeAOT 的位置无关可执行文件和共享库均可使用 ET_DYN。
+            stream.Position = 0;
+            using var elf = new BinaryReader(stream);
+            if (stream.Length < 64 || !elf.ReadBytes(6).AsSpan().SequenceEqual("\u007fELF\u0002\u0001"u8)
+                || stream.Seek(16, SeekOrigin.Begin) != 16 || elf.ReadUInt16() is not (2 or 3) || elf.ReadUInt16() != 62)
+                errors.Add($"非 Linux x64 ELF 文件 {name}");
+            if (!OperatingSystem.IsWindows() && name is ("LearnFast" or "speech/LearnFast.SpeechWorker")
+                && !File.GetUnixFileMode(file).HasFlag(UnixFileMode.UserExecute))
+                errors.Add($"程序缺少执行权限 {name}");
+            continue;
+        }
         if (Path.GetExtension(file).ToLowerInvariant() is not (".dll" or ".exe")) continue;
         stream.Position = 0;
         using var reader = new PEReader(stream);

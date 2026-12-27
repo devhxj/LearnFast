@@ -1,0 +1,143 @@
+name: Linux x64
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  LEARNFAST_FAKE_AI: 1
+  LEARNFAST_FAKE_DELAY_MS: 2
+
+jobs:
+  model-checks:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      LEARNFAST_REQUIRE_MODELS: 1
+      LEARNFAST_FAKE_AI: 1
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Verify pinned BGE and Silero inference with SQLite (G5)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p models/{bge-small-zh-v1.5-int8,bge-reranker-base-int8,silero-vad}
+          cd models
+          small=https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/75c43b069aac4d136ba6bc1122f995fedcfd2781
+          rerank=https://huggingface.co/Xenova/bge-reranker-base/resolve/280bcc27a84e0b898c251e06fddb25171bd9b101
+          curl -fsSL --retry 3 "$small/onnx/model_quantized.onnx" -o bge-small-zh-v1.5-int8/model.onnx
+          curl -fsSL --retry 3 "$small/vocab.txt" -o bge-small-zh-v1.5-int8/vocab.txt
+          curl -fsSL --retry 3 "$rerank/onnx/model_quantized.onnx" -o bge-reranker-base-int8/model.onnx
+          curl -fsSL --retry 3 "$rerank/sentencepiece.bpe.model" -o bge-reranker-base-int8/sentencepiece.bpe.model
+          curl -fsSL --retry 3 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx -o silero-vad/silero_vad.onnx
+          echo "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc  bge-small-zh-v1.5-int8/model.onnx" | sha256sum -c
+          echo "dd98f3e67837d23210a6b7550c08cced4f61845b940ac45be3565840a10f3244  bge-reranker-base-int8/model.onnx" | sha256sum -c
+          echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  silero-vad/silero_vad.onnx" | sha256sum -c
+          cd ..
+          dotnet test --project tests/LearnFast.IntegrationTests --filter-method '*RealLocalModels*' --output Detailed
+          cat artifacts/G5-models.txt
+
+  distribution:
+    if: github.event_name != 'release' || contains(github.event.release.assets.*.name, 'LearnFast-linux-x64.tar.gz')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Install desktop and audio dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y clang zlib1g-dev libsecret-1-0 gnome-keyring dbus-x11 zenity alsa-utils ffmpeg xvfb xdotool fonts-noto-cjk
+      - name: Build, test and package NativeAOT
+        if: github.event_name != 'release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore LearnFast.slnx -warnaserror
+          dotnet build LearnFast.slnx --no-restore -warnaserror
+          dotnet test --solution LearnFast.slnx --no-build
+          cat artifacts/G5.txt
+          if git grep -lE 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}' -- src scripts tests; then exit 1; else test "$?" = 1; fi
+          mkdir -p artifacts/linux-x64
+          pub=artifacts/linux-x64
+          dist=artifacts/dist-linux-x64
+          log=artifacts/linux-x64.log
+          dotnet publish src/LearnFast.SpeechWorker -c Release -r linux-x64 -o "$pub/speech" -warnaserror 2>&1 | tee "$log"
+          dotnet publish src/LearnFast.App -c Release -r linux-x64 -o "$pub" -warnaserror 2>&1 | tee -a "$log"
+          dotnet run --file scripts/generate_notices.cs -- artifacts/notices-linux.txt linux-x64
+          dotnet run --file scripts/verify_publish.cs -- "$pub" "$log"
+          dotnet run --file scripts/package_release.cs -- "$pub" "$dist" artifacts/notices-linux.txt
+          dotnet run --file scripts/verify_publish.cs -- "$dist" "$log" --dist
+          tar --owner=0 --group=0 -czf artifacts/LearnFast-linux-x64.tar.gz -C "$dist" .
+          (cd artifacts && sha256sum LearnFast-linux-x64.tar.gz > LearnFast-linux-x64.tar.gz.sha256)
+          version=$(sed -n 's:.*<VersionPrefix>\([^<]*\)</VersionPrefix>.*:\1:p' Directory.Build.props)
+          (cd artifacts && { echo "# LearnFast v$version $GITHUB_SHA"; cat LearnFast-linux-x64.tar.gz.sha256; } > SHA256SUMS.txt)
+      - name: Download and authenticate the published archive
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease)|not'
+          gh release download "$TAG" -D artifacts
+          cmp scripts/release-ed25519.pub artifacts/release-ed25519.pub
+          cd artifacts
+          openssl pkeyutl -verify -pubin -inkey release-ed25519.pub -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
+          test "$(head -1 SHA256SUMS.txt)" = "# LearnFast $TAG $GITHUB_SHA"
+      - name: Verify extracted binaries and launch the desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd artifacts && grep -Fx "$(sha256sum LearnFast-linux-x64.tar.gz)" SHA256SUMS.txt && sha256sum -c LearnFast-linux-x64.tar.gz.sha256)
+          mkdir artifacts/extracted
+          tar -xzf artifacts/LearnFast-linux-x64.tar.gz -C artifacts/extracted
+          dotnet run --file scripts/verify_publish.cs -- artifacts/extracted --dist
+          (cd artifacts/extracted && sha256sum -c SHA256SUMS.txt && ./speech/LearnFast.SpeechWorker --smoke-test && ./LearnFast --smoke-test)
+          xvfb-run -a dbus-run-session -- bash -ec '
+            artifacts/extracted/LearnFast --software &
+            pid=$!
+            trap "kill $pid" EXIT
+            timeout 20 xdotool search --sync --onlyvisible --class LearnFast
+            sleep 2
+            kill -0 "$pid"
+          '
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'release'
+        with:
+          name: LearnFast-linux-x64
+          compression-level: 0
+          path: |
+            artifacts/LearnFast-linux-x64.tar.gz*
+            artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'release'
+        with:
+          name: Linux-evidence
+          path: |
+            artifacts/screens
+            artifacts/G5.txt
+            artifacts/linux-x64.log
+          if-no-files-found: error
+      - name: Test speech with pinned weights outside the distribution (G5)
+        if: startsWith(github.ref, 'refs/heads/release/')
+        uses: ./.github/actions/test-speech
+        with:
+          executable: ./artifacts/extracted/LearnFast

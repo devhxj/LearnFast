@@ -4,7 +4,7 @@ using System.Text;
 namespace LearnFast.Infrastructure.Speech;
 
 /// <summary>Windows 的 16 kHz 单声道 PCM 输入。用户松键后先归还驱动缓冲再将尾段送入识别器。</summary>
-public sealed partial class WindowsAudio : Stream
+public sealed partial class WindowsAudio : Stream, IDictationCapture
 {
     private const int Chunk = 3200;
     private readonly List<nint> _queue = [];
@@ -78,6 +78,7 @@ public sealed partial class WindowsAudio : Stream
         catch { Dispose(); throw; }
     }
 
+    public Stream Samples => this;
     public void Finish() => _finishing = true;
 
     private static void Check(uint code)

@@ -5,13 +5,15 @@ using System.Xml.Linq;
 // 生成随包分发的第三方许可全文清单 THIRD_PARTY_NOTICES.txt（零外部依赖，纯单文件 C#）。
 // 同时解析每个包及其关键传递原生依赖的 .nuspec 元数据（license/licenseUrl/projectUrl/authors/copyright），
 // 并递归提取 LICENSE / COPYING / NOTICE / THIRD_PARTY_NOTICES 原文（含 <license type="file"> 指定路径，如 libgit2/libgit2.license.txt）。
-// 用法：dotnet run --file scripts/generate_notices.cs -- <outputFilePath>
+// 用法：dotnet run --file scripts/generate_notices.cs -- <outputFilePath> [linux-x64|win-x64]
 if (args.Length < 1)
 {
-    Console.Error.WriteLine("用法: dotnet run --file scripts/generate_notices.cs -- <outputFilePath>");
+    Console.Error.WriteLine("用法: dotnet run --file scripts/generate_notices.cs -- <outputFilePath> [linux-x64|win-x64]");
     return 2;
 }
 
+var rid = args.Length > 1 ? args[1] : "win-x64";
+if (rid is not ("linux-x64" or "win-x64")) return 2;
 var outputPath = Path.GetFullPath(args[0]);
 var repoRoot = Directory.GetCurrentDirectory();
 var propsPath = Path.Combine(repoRoot, "Directory.Packages.props");
@@ -33,19 +35,19 @@ foreach (var project in new[] { "LearnFast.App", "LearnFast.SpeechWorker" })
     using var assets = JsonDocument.Parse(File.ReadAllBytes($"src/{project}/obj/project.assets.json"));
     var document = assets.RootElement;
     var folders = document.GetProperty("packageFolders").EnumerateObject().Select(x => x.Name).ToArray();
-    foreach (var value in document.GetProperty("targets").GetProperty("net11.0/win-x64").EnumerateObject())
+    foreach (var value in document.GetProperty("targets").GetProperty($"net11.0/{rid}").EnumerateObject())
     {
         if (value.Value.GetProperty("type").GetString() != "package"
-            || value.Name.StartsWith("bblanchon.PDFium.Linux/", StringComparison.Ordinal)) continue;
+            || value.Name.StartsWith(rid == "win-x64" ? "bblanchon.PDFium.Linux/" : "bblanchon.PDFium.Win32/", StringComparison.Ordinal)) continue;
         AddPackage(value.Name);
     }
     // SDK 还原的运行时包属于下载依赖，不出现在普通 PackageReference 列表。
     var runtime = document.GetProperty("project").GetProperty("frameworks").GetProperty("net11.0")
         .GetProperty("downloadDependencies").EnumerateArray()
-        .Single(dep => dep.GetProperty("name").GetString() == "Microsoft.NETCore.App.Runtime.win-x64");
+        .Single(dep => dep.GetProperty("name").GetString() == $"Microsoft.NETCore.App.Runtime.{rid}");
     var runtimeVersion = runtime.GetProperty("version").GetString()!.TrimStart('[').Split(',')[0];
-    AddPackage($"Microsoft.NETCore.App.Runtime.win-x64/{runtimeVersion}");
-    if (project == "LearnFast.App")
+    AddPackage($"Microsoft.NETCore.App.Runtime.{rid}/{runtimeVersion}");
+    if (project == "LearnFast.App" && rid == "win-x64")
         AddPackage("Microsoft.Web.WebView2/" + XDocument.Load(propsPath).Descendants("WebViewVersion").Single().Value);
     if (project == "LearnFast.SpeechWorker")
         AddPackage("org.k2fsa.sherpa.onnx/" + XDocument.Load(propsPath).Descendants("SherpaVersion").Single().Value);
@@ -71,6 +73,18 @@ foreach (var (name, pkgDir) in packages)
         throw new InvalidDataException($"缺少包声明的许可文件 {name}");
     if (count == 0 && meta.LicenseExpression is not ("MIT" or "Apache-2.0" or "BSD-3-Clause"))
         throw new InvalidDataException($"未找到许可全文 {name}");
+    // 仅有 SPDX 元数据的包共用对应条款，版权信息仍逐包保留。
+    if (count == 0)
+    {
+        var section = meta.LicenseExpression switch
+        {
+            "MIT" => "MIT",
+            "BSD-3-Clause" when id == "Google.Protobuf" => "Protobuf",
+            "Apache-2.0" => "Apache-2.0",
+            _ => throw new InvalidDataException(name)
+        };
+        sb.AppendLine($"  Full license: {section}");
+    }
     embeddedCount += count;
 }
 foreach (var license in new[] { "Apache-2.0", "AwA.Arc", "AwAUI", "PDFium", "Protobuf" })
@@ -80,6 +94,11 @@ foreach (var license in new[] { "Apache-2.0", "AwA.Arc", "AwAUI", "PDFium", "Pro
     embeddedSections.AppendLine($"\n===== {license} =====").AppendLine(content);
     embeddedCount++;
 }
+var mit = File.ReadAllText("scripts/licenses/AwAUI.txt");
+var permission = mit.IndexOf("Permission is hereby granted", StringComparison.Ordinal);
+if (permission < 0 || !mit.Contains("THE SOFTWARE IS PROVIDED")) throw new InvalidDataException("MIT");
+embeddedSections.AppendLine("\n===== MIT =====").AppendLine(mit[permission..]);
+embeddedCount++;
 sb.Append(embeddedSections);
 
 var outDir = Path.GetDirectoryName(outputPath);
