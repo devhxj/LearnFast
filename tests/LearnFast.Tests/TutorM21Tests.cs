@@ -71,7 +71,7 @@ public sealed class TutorM21Tests
                 Id = "m_sensitive_detected",
                 Layer = LearnFastDomainConstants.MemoryLayers.CourseNote,
                 CourseId = "c1",
-                Content = "测试账户 sk-1234567890abcdef1234 不要上传。",
+                Content = $"测试账户 sk-{new string('a', 20)} 不要上传。",
                 CreatedAtUtc = BaseNow
             }
         };

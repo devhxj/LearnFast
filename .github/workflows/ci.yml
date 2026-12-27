@@ -31,13 +31,15 @@ jobs:
         run: dotnet test --solution LearnFast.slnx --no-build
 
       - name: Secret scan on tracked source and scripts
-        shell: pwsh
+        shell: bash
         run: |
-          $hits = git grep -nE 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}' -- src scripts tests
-          if ($hits) {
-            Write-Error "Potential secret detected:`n$hits"
+          if git grep -lE 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}' -- src scripts tests; then
+            echo "Potential secret detected in the listed files" >&2
             exit 1
-          }
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then exit "$status"; fi
+          fi
 
       - name: Generate third-party notices
         run: dotnet run --file scripts/generate_notices.cs -- artifacts/THIRD_PARTY_NOTICES.txt
