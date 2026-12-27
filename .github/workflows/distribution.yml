@@ -28,12 +28,20 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
+      - name: Ensure Evergreen WebView2 runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! compgen -G '/c/Program Files (x86)/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe' >/dev/null; then
+            curl -fsSL --retry 3 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -o "$RUNNER_TEMP/WebView2Setup.exe"
+            MSYS2_ARG_CONV_EXCL='*' "$RUNNER_TEMP/WebView2Setup.exe" /silent /install
+          fi
       - id: version
         shell: bash
         run: |
@@ -66,7 +74,7 @@ jobs:
             timeout 90 "../$isa/LearnFast.exe" --browser-test
             (cd .. && dotnet run --file scripts/verify_publish.cs -- "$isa" --dist && dotnet run --file scripts/check_desktop.cs -- "$isa/LearnFast.exe")
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: inputs.run_id != ''
         with:
           name: verified-distribution
@@ -81,7 +89,7 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: verified-distribution
           path: packages

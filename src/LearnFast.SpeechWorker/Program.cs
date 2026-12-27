@@ -6,7 +6,7 @@ using SherpaOnnx;
 // 运行目录与主进程分离，避免加载检索使用的另一版 onnxruntime。文字和音频仅走匿名管道。
 if (args is ["--smoke-test"])
 {
-    var module = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "sherpa-onnx-c-api.dll"));
+    var module = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsLinux() ? "libsherpa-onnx-c-api.so" : "sherpa-onnx-c-api.dll"));
     foreach (var symbol in new[] { "SherpaOnnxCreateOnlineRecognizer", "SherpaOnnxCreateOfflineRecognizer", "SherpaOnnxCreateOfflineTts" })
         NativeLibrary.GetExport(module, symbol);
     NativeLibrary.Free(module);

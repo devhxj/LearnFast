@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <wrl.h>
 #include <string>
+#include <cstdio>
 #include <WebView2.h>
 using namespace Microsoft::WRL;
 
@@ -20,6 +21,12 @@ static Policy allow;
 static std::wstring startUrl, folder;
 static INT64 limit;
 static int result = 1;
+// 仅记录初始化阶段和 HRESULT，不能将教学站点地址或登录信息写入日志。
+static int Error(const char* stage, HRESULT hr)
+{
+    fprintf(stderr, "[WebView2] %s 0x%08lX\n", stage, static_cast<unsigned long>(hr));
+    return 1;
+}
 static void Finish(int code)
 {
     result = code;
@@ -122,7 +129,8 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 extern "C" __declspec(dllexport) int OpenSchool(const wchar_t* url, const wchar_t* profile,
     const wchar_t* directory, const wchar_t* title, Policy policy, int timeout, INT64 bytes)
 {
-    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+    const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(apartment)) return Error("STA", apartment);
     allow = policy; startUrl = url; folder = directory; limit = bytes;
     WNDCLASSW wc{};
     wc.lpfnWndProc = WindowProc;
@@ -135,18 +143,19 @@ extern "C" __declspec(dllexport) int OpenSchool(const wchar_t* url, const wchar_
     auto started = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile, nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
-                if (FAILED(hr) || !env) { Finish(1); return S_OK; }
+                if (FAILED(hr) || !env) { Finish(Error("environment", hr)); return S_OK; }
                 environment = env;
                 auto begun = env->CreateCoreWebView2Controller(window,
                     Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                         [](HRESULT status, ICoreWebView2Controller* host) -> HRESULT {
-                            if (FAILED(status) || !host || FAILED(Install(host))) Finish(1);
+                            if (FAILED(status) || !host) Finish(Error("controller", status));
+                            else if (auto installed = Install(host); FAILED(installed)) Finish(Error("filters", installed));
                             return S_OK;
                         }).Get());
-                if (FAILED(begun)) Finish(1);
+                if (FAILED(begun)) Finish(Error("create controller", begun));
                 return S_OK;
             }).Get());
-    if (FAILED(started)) return 1;
+    if (FAILED(started)) return Error("create environment", started);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     if (pending && result != 0) pending->Cancel();

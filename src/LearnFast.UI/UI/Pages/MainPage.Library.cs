@@ -1,3 +1,4 @@
+using AwAUI.UI;
 using AwAUI.Threading;
 using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
@@ -20,7 +21,7 @@ public sealed partial class MainPage
     private IReadOnlyList<CalendarEventPayload>? _calendar;
     private DailyPlanPayload? _plan;
     private IReadOnlyList<RetrievalHit>? _hits;
-    private string _query = string.Empty;
+    private readonly State<string> _query = new(string.Empty);
     private int _openVersion;
     private int _libraryVersion;
     private int _searchVersion;
@@ -125,7 +126,7 @@ public sealed partial class MainPage
         if (_runtime is null) return;
         var version = Interlocked.Increment(ref _searchVersion);
         var results = new List<RetrievalHit>();
-        _query = text;
+        _query.Value = text;
         foreach (var course in _library)
         {
             var hits = await _runtime.RetrievalService.SearchAsync(course.Manifest.Id, text);

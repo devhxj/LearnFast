@@ -31,9 +31,9 @@
   <ItemGroup Condition="!$(TargetFramework.Contains('-android')) And !$(TargetFramework.Contains('-ios'))">
     <PackageReference Include="sqlite-vec" />
     <PackageReference Include="LibGit2Sharp" />
-    <PackageReference Include="bblanchon.PDFium.Win32" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Condition="'$(RuntimeIdentifier)' != 'linux-x64'" />
     <!-- Linux 调试时由同一子进程调用 PDFium。按发布 RID 排除跨平台包。 -->
-    <PackageReference Include="bblanchon.PDFium.Linux" Condition="$([MSBuild]::IsOSPlatform('Linux')) And '$(RuntimeIdentifier)' == ''" />
+    <PackageReference Include="bblanchon.PDFium.Linux" Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or ($([MSBuild]::IsOSPlatform('Linux')) And '$(RuntimeIdentifier)' == '')" />
   </ItemGroup>
 
   <!-- Android 原生 PDFium（libpdfium.so，与 PdfiumDocumentReader 共享同一 LibraryImport("pdfium")）。 -->

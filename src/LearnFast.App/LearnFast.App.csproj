@@ -5,10 +5,10 @@
     <AssemblyName>LearnFast</AssemblyName>
     <!-- 可执行文件与窗口的图标，随 NativeAOT 发布一并保留；修改版必须换成自己的图标，见 NOTICE.md。 -->
     <ApplicationIcon>..\..\assets\brand\learnfast.ico</ApplicationIcon>
-    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <IlcInstructionSet Condition="'$(Configuration)' == 'Release'">avx2</IlcInstructionSet>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <IlcInstructionSet Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' == 'win-x64'">avx2</IlcInstructionSet>
     <OptimizationPreference Condition="'$(Configuration)' == 'Release'">Size</OptimizationPreference>
-    <PublishAot Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' == 'win-x64'">true</PublishAot>
+    <PublishAot Condition="'$(Configuration)' == 'Release' And ('$(RuntimeIdentifier)' == 'win-x64' Or '$(RuntimeIdentifier)' == 'linux-x64')">true</PublishAot>
     <StripSymbols Condition="'$(Configuration)' == 'Release'">true</StripSymbols>
   </PropertyGroup>
 

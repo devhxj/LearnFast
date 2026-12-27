@@ -9,7 +9,7 @@ using LearnFast.Core.Layout;
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>错题本视图（二期 M2.3）：单层细线列表、语义到期徽章与对齐重练入口。</summary>
-public sealed class MistakeBookView : Component
+public sealed partial class MistakeBookView : Component
 {
     public required IReadOnlyList<MistakeBookViewItemPayload> Mistakes { get; init; }
     public required ThemePalette Palette { get; init; }
@@ -60,7 +60,7 @@ public sealed class MistakeBookView : Component
 }
 
 /// <summary>学习统计视图（套色版画成长榜）：四列顶部色带图标指标 + 金星掌握度条 + 整齐打卡花田。</summary>
-public sealed class LearningStatsView : Component
+public sealed partial class LearningStatsView : Component
 {
     public required LearningStatsPayload Stats { get; init; }
     public required ThemePalette Palette { get; init; }

@@ -14,7 +14,7 @@ namespace LearnFast.App.UI.Illustrations;
 /// - 松墨月岚（PineInk · 雪夜钟楼·疏枝暖灯）：深靛水墨笔触夜幕 + 左侧苍劲渐细覆雪梅桦枝桠 + 右侧优雅穹顶钟楼与温暖呼吸的鹅黄钟面/书房窗火 + 漫飘细雪星尘。
 /// 全层由 AwA.Arc 合成器动效实时驱动（零布局重排），并严格守护 (1000, 650) 明暗像素测试契约。
 /// </summary>
-public sealed class WatercolorAtmosphereBackdrop : Component
+public sealed partial class WatercolorAtmosphereBackdrop : Component
 {
     private static readonly ConcurrentDictionary<string, SvgDocument> WashCache = new(StringComparer.Ordinal);
 

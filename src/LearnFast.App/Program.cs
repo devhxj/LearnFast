@@ -10,6 +10,7 @@ namespace LearnFast.App;
 /// </summary>
 public static class Program
 {
+    [STAThread]
     public static int Main(string[] args)
     {
         if (args is ["--lms-browser"] or ["--browser-test"])

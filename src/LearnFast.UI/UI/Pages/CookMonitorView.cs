@@ -11,7 +11,7 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 双泳道做熟监控面板（套色版画课表风格）：5 列等宽阶段进度条、友好中文状态标签、对称课/练双泳道与整齐并发步进。
 /// </summary>
-public sealed class CookMonitorView : Component
+public sealed partial class CookMonitorView : Component
 {
     public required CookPanelState PanelState { get; init; }
     public required ThemePalette Palette { get; init; }

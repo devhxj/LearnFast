@@ -23,7 +23,7 @@ public sealed partial class MainPage
         switch (ActiveTabId)
         {
             case TabNewCourse: return new(() => _seed, s => _seed = s, () => ActiveTabId == TabNewCourse);
-            case TabSearch: return new(() => _query, s => _query = s, () => ActiveTabId == TabSearch);
+            case TabSearch: return new(() => _query.Value, s => _query.Value = s, () => ActiveTabId == TabSearch);
             case TabIngestReview when IngestState is { SelectedSourceId: { } source, SelectedPage: { } page } review:
                 return new(() => review.SelectedPage?.Text ?? "", s => review.ReplaceText(source, page.PageNumber, s),
                     () => ActiveTabId == TabIngestReview && IngestState == review && review.SelectedSourceId == source

@@ -12,7 +12,7 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 二期 M2.1 导师视图：统一分段模式头、清晰主对话气泡、引用徽章、审批卡片、临时旁问与细线记忆预览。
 /// </summary>
-public sealed class TutorView : Component
+public sealed partial class TutorView : Component
 {
     public required TutorPageState State { get; init; }
     public required ThemePalette Palette { get; init; }

@@ -14,7 +14,7 @@ namespace LearnFast.App.UI.Pages;
 /// FSRS-6 闪卡复习页（灵动水彩绘本风）：
 /// 760px 居中对称专注栏 + 柔光渐变水彩闪卡 + AwA.Arc 弹簧翻面弹入 + 4 列弹性浮起图标评分卡。
 /// </summary>
-public sealed class ReviewView : Component
+public sealed partial class ReviewView : Component
 {
     private (double X, double Y)? _pointerDownPos;
 

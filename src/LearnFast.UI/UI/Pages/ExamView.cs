@@ -11,7 +11,7 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 模拟考页（M1.7）：居中专注栏、清晰等宽倒计时状态栏、分主题掌握进度条报告与齐平操作栏。
 /// </summary>
-public sealed class ExamView : Component
+public sealed partial class ExamView : Component
 {
     public ExamSessionState? Session { get; init; }
     public required ThemePalette Palette { get; init; }

@@ -15,7 +15,7 @@ namespace LearnFast.App.UI.Pages;
 /// 打破传统多盒子仪表盘，让欢迎语、学习时长胶囊与进度圆环直接舒展于水印木刻的晴空留白之上；
 /// 下方以通栏水墨细线指标带 + 轻透宣纸闯关长卷 + 无框水墨索引格与底层白桦湖光有机融为一体。
 /// </summary>
-public sealed class TodayPlanView : Component
+public sealed partial class TodayPlanView : Component
 {
     public required DailyPlanPayload Plan { get; init; }
     public required ThemePalette Palette { get; init; }
@@ -280,12 +280,12 @@ public sealed class TodayPlanView : Component
     }
 }
 
-public sealed class GlobalSearchView : Component
+public sealed partial class GlobalSearchView : Component
 {
     public required IReadOnlyList<RetrievalHit> Hits { get; init; }
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
-    public string QueryText { get; set; } = string.Empty;
+    public string QueryText { get; init; } = string.Empty;
     public Action<string>? OnQueryChanged { get; init; }
     public Action<string>? OnSearchSubmit { get; init; }
 
@@ -305,7 +305,7 @@ public sealed class GlobalSearchView : Component
             Value = QueryText,
             Placeholder = AppStrings.Get("search.placeholder"),
             Style = $"flex: 1; height: {UiDesignTokens.InputHeight(layout)}px; padding: 0 16px; border-radius: 999px; background-color: {p.CardGlass}; backdrop-filter: blur(10px); color: {p.Ink}; border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; font-size: 14px; box-sizing: border-box;",
-            OnInput = ev => { QueryText = ev.Value ?? string.Empty; OnQueryChanged?.Invoke(QueryText); },
+            OnInput = ev => OnQueryChanged?.Invoke(ev.Value ?? string.Empty),
             OnSubmit = ev => OnSearchSubmit?.Invoke(ev.Value ?? QueryText)
         });
         searchBar.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("today.start_item"), UiButtonVariant.Primary, () => OnSearchSubmit?.Invoke(QueryText), icon: UiIconKind.Search));

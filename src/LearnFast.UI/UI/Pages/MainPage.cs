@@ -308,7 +308,7 @@ public sealed partial class MainPage : Component
             TabCookPanel => BuildCookPanel(palette, layout),
             TabStudy => BuildStudy(palette, layout, motionLevel),
             TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette, Layout = layout,
-                QueryText = _query, OnQueryChanged = s => _query = s, OnSearchSubmit = text => RunUiAction(() => SearchAsync(text)) },
+                QueryText = _query.Value, OnQueryChanged = s => _query.Value = s, OnSearchSubmit = text => RunUiAction(() => SearchAsync(text)) },
             TabCourseEdit => new CourseHistoryAndEditView
             {
                 Palette = palette,

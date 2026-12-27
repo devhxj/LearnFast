@@ -9,7 +9,7 @@ namespace LearnFast.App.UI.Components;
 /// <summary>
 /// 输入框旁复用的口述麦克风状态条与操作组件（统一等高对齐，支持按住 <c>F9</c> 与撤销术语纠偏）。
 /// </summary>
-public sealed class DictationMicButton : Component
+public sealed partial class DictationMicButton : Component
 {
     public required DictationController Controller { get; init; }
     public required ThemePalette Palette { get; init; }

@@ -264,7 +264,7 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
             {
                 Mode = "local",
                 LocalModelDir = rerankDir,
-                TopK = 5
+                TopK = 8
             }, ct);
 
             var caps = runtime.BuildCapabilitySnapshot();

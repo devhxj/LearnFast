@@ -11,12 +11,12 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 增量改课与只读版本历史面板（M2.2）：分段切换操作类型、整齐差异预览块与细线只读提交记录列表。
 /// </summary>
-public sealed class CourseHistoryAndEditView : Component
+public sealed partial class CourseHistoryAndEditView : Component
 {
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
-    public string InstructionDraft { get; set; } = string.Empty;
-    public string RequestedOperation { get; set; } = LearnFastDomainConstants.CourseEditOperations.AddExercise;
+    private string _instruction = string.Empty;
+    private readonly State<string> _operation = new(LearnFastDomainConstants.CourseEditOperations.AddExercise);
     public IReadOnlyList<CourseEditPlanPayload> Plans { get; init; } = [];
     public IReadOnlyList<CourseCommitSummaryPayload> Commits { get; init; } = [];
     public CourseCommitDiffPayload? SelectedDiff { get; init; }
@@ -37,18 +37,18 @@ public sealed class CourseHistoryAndEditView : Component
 
         var opSwitch = UiPrimitives.SegmentedControl(p, layout,
         [
-            new(AppStrings.Get("edit.op_add_exercise"), RequestedOperation == LearnFastDomainConstants.CourseEditOperations.AddExercise, () =>
-                RequestedOperation = LearnFastDomainConstants.CourseEditOperations.AddExercise),
-            new(AppStrings.Get("edit.op_update_exercise"), RequestedOperation == LearnFastDomainConstants.CourseEditOperations.UpdateExercise, () =>
-                RequestedOperation = LearnFastDomainConstants.CourseEditOperations.UpdateExercise)
+            new(AppStrings.Get("edit.op_add_exercise"), _operation.Value == LearnFastDomainConstants.CourseEditOperations.AddExercise, () =>
+                _operation.Value = LearnFastDomainConstants.CourseEditOperations.AddExercise),
+            new(AppStrings.Get("edit.op_update_exercise"), _operation.Value == LearnFastDomainConstants.CourseEditOperations.UpdateExercise, () =>
+                _operation.Value = LearnFastDomainConstants.CourseEditOperations.UpdateExercise)
         ]);
 
         var input = new TextArea
         {
-            Value = InstructionDraft,
+            Value = _instruction,
             Placeholder = AppStrings.Get("edit.prompt_placeholder"),
             Style = $"min-height: 60px; padding: 10px 12px; border-radius: 8px; background-color: {p.Paper}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 13px; width: 100%; box-sizing: border-box;",
-            OnInput = ev => InstructionDraft = ev.Value ?? string.Empty
+            OnInput = ev => _instruction = ev.Value ?? string.Empty
         };
 
         root.Children.Add(UiPrimitives.SectionCard(
@@ -59,8 +59,8 @@ public sealed class CourseHistoryAndEditView : Component
                 opSwitch,
                 input,
                 UiPrimitives.Button(p, layout, AppStrings.Get("edit.create_plan"), UiButtonVariant.Primary, () => OnCreatePlan?.Invoke(
-                    string.IsNullOrWhiteSpace(InstructionDraft) ? AppStrings.Get("edit.default_instruction") : InstructionDraft,
-                    RequestedOperation))
+                    string.IsNullOrWhiteSpace(_instruction) ? AppStrings.Get("edit.default_instruction") : _instruction,
+                    _operation.Value))
             ]));
 
         if (LastUndoConflicts.Count > 0)

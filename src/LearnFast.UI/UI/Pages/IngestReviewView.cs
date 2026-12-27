@@ -14,7 +14,7 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 读取检查视图（M1.6）：平板与桌面采用左清单右叠框双栏，手机端自动堆叠；统一等高控件、规范盒模型内边距与清晰语义配色。
 /// </summary>
-public sealed class IngestReviewView : Component
+public sealed partial class IngestReviewView : Component
 {
     public required IngestReviewState ReviewState { get; init; }
     public required ThemePalette Palette { get; init; }

@@ -13,10 +13,10 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
     internal const string Streaming = "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20";
     internal const string Offline = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
     internal const string Kokoro = "sherpa-onnx-kokoro-int8-multi-lang-v1_1";
-    private static string Executable => Path.Combine(AppContext.BaseDirectory, "speech", "LearnFast.SpeechWorker.exe");
+    private static string Executable => Path.Combine(AppContext.BaseDirectory, "speech", OperatingSystem.IsLinux() ? "LearnFast.SpeechWorker" : "LearnFast.SpeechWorker.exe");
     internal static bool Installed => File.Exists(Executable)
-        && File.Exists(Path.Combine(AppContext.BaseDirectory, "speech", "sherpa-onnx-c-api.dll"))
-        && File.Exists(Path.Combine(AppContext.BaseDirectory, "speech", "onnxruntime.dll"));
+        && File.Exists(Path.Combine(AppContext.BaseDirectory, "speech", OperatingSystem.IsLinux() ? "libsherpa-onnx-c-api.so" : "sherpa-onnx-c-api.dll"))
+        && File.Exists(Path.Combine(AppContext.BaseDirectory, "speech", OperatingSystem.IsLinux() ? "libonnxruntime.so" : "onnxruntime.dll"));
 
     internal static string? Locate(string? configured, string model, string? data) =>
         LocalModelLocator.ResolveModelDirectory(configured, model, dir =>

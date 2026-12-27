@@ -20,7 +20,7 @@ namespace LearnFast.App.UI.Pages;
 /// 灵动水彩绘本学习页：
 /// 半透明温润画纸阅读面 + AwA.Arc 弹簧切步舞台 + 无硬框水彩单位圆插画与动画帧 + 会呼吸的小猫头鹰书童导师栏。
 /// </summary>
-public sealed class StudyView : Component
+public sealed partial class StudyView : Component
 {
     public required StudyPageState State { get; init; }
     public required ThemePalette Palette { get; init; }
@@ -29,7 +29,7 @@ public sealed class StudyView : Component
     public TutorPageState? EmbeddedTutorState { get; init; }
     public Node? TutorPanel { get; init; }
     public Action? OnToggleTutor { get; init; }
-    public bool ShowTutorSidebar { get; set; }
+    public bool ShowTutorSidebar { get; init; }
     public Action? OnStateChanged { get; init; }
     public Action<string>? OnOpenSideQuestion { get; init; }
     public Action? OnReadAloudStep { get; init; }
@@ -73,8 +73,7 @@ public sealed class StudyView : Component
         rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.read_aloud"), UiButtonVariant.Secondary, () => OnReadAloudStep?.Invoke(), compact: true, icon: UiIconKind.Speaker));
         rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.tutor"), ShowTutorSidebar ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () =>
         {
-            if (OnToggleTutor is not null) OnToggleTutor();
-            else { ShowTutorSidebar = !ShowTutorSidebar; OnStateChanged?.Invoke(); }
+            OnToggleTutor?.Invoke();
         }, compact: true, icon: UiIconKind.Owl));
         subBar.Children.Add(rightTools);
         root.Children.Add(subBar);
@@ -515,7 +514,6 @@ public sealed class StudyView : Component
                     Style = $"height: 25px; padding: 0 10px; border-radius: 999px; background-color: {p.LavenderTint}; border: 1px solid {UiPrimitives.SoftHexBorder(p.Lavender)}; cursor: pointer; display: flex; flex-direction: row; align-items: center; gap: 4px;",
                     OnClick = _ =>
                     {
-                        ShowTutorSidebar = true;
                         OnOpenSideQuestion(excerpt.Length > 120 ? excerpt[..120] : excerpt);
                         OnStateChanged?.Invoke();
                     },

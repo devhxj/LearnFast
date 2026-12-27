@@ -240,7 +240,7 @@ public enum LivingFloatMode
 /// 接入 AwA.Arc 真实合成器层动效（<see cref="ArcAmbientMotion"/> 与 <see cref="ArcCoalescedClock"/>）的灵动包装组件：
 /// 直接驱动 GPU/软件合成层 <see cref="VisualProps"/>，零布局重排，严格响应 <see cref="ArcMotionLevel"/>。
 /// </summary>
-public sealed class ArcLivingFloat : Component
+public sealed partial class ArcLivingFloat : Component
 {
     private readonly Ref<Element> _targetRef = new();
     private IDisposable? _activeSubscription;
@@ -380,7 +380,7 @@ public sealed class ArcLivingFloat : Component
 /// 基于 <see cref="MotionValue"/> 与 <see cref="ArcSpring"/> 的舞台弹簧切场容器：
 /// 首次挂载即刻清晰首绘；当 <see cref="TransitionKey"/> 变化（切页、切步、翻卡）时，以真实物理弹簧完成轻柔上浮缩放与淡入过渡。
 /// </summary>
-public sealed class ArcSpringStage : Component
+public sealed partial class ArcSpringStage : Component
 {
     private readonly Ref<Element> _stageRef = new();
     private readonly MotionValue _progress = new(1.0);

@@ -10,7 +10,7 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 三期 M3.1 / M3.2 综合工作区视图：统一等高动作组、细线日历清单与参数拟合卡片。
 /// </summary>
-public sealed class Phase3WorkspaceView : Component
+public sealed partial class Phase3WorkspaceView : Component
 {
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;

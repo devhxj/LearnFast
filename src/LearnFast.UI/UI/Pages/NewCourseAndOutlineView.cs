@@ -11,7 +11,7 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 新建课程与大纲确认视图（M1.6）：分段切换来源/规模档位、细线大纲清单、等宽权重步进与费用预估横幅。
 /// </summary>
-public sealed class NewCourseAndOutlineView : Component
+public sealed partial class NewCourseAndOutlineView : Component
 {
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;

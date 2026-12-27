@@ -10,12 +10,12 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>
 /// 二期 M2.4 增强模型、本地朗读与 <c>.lfpack</c> 课程包分享面板：统一细线开关列表与对齐动作栏。
 /// </summary>
-public sealed class EnhancersAndShareView : Component
+public sealed partial class EnhancersAndShareView : Component
 {
     public required EnhancersConfigPayload Config { get; init; }
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
-    public bool IncludeProgressOnExport { get; set; }
+    private readonly State<bool> _includeProgress = new(false);
     public string? StatusMessage { get; init; }
     public Action<string>? OnToggleEnhancer { get; init; }
     public Action<string>? OnToggleConsent { get; init; }
@@ -90,8 +90,8 @@ public sealed class EnhancersAndShareView : Component
 
         // 3. .lfpack 课程包分享与导入
         var shareRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
-        shareRow.Children.Add(UiPrimitives.Button(p, layout, IncludeProgressOnExport ? AppStrings.Get("share.include_progress_on") : AppStrings.Get("share.include_progress_off"), IncludeProgressOnExport ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => IncludeProgressOnExport = !IncludeProgressOnExport));
-        shareRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.export_lfpack"), UiButtonVariant.Primary, () => OnExportLfpack?.Invoke(IncludeProgressOnExport)));
+        shareRow.Children.Add(UiPrimitives.Button(p, layout, _includeProgress.Value ? AppStrings.Get("share.include_progress_on") : AppStrings.Get("share.include_progress_off"), _includeProgress.Value ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => _includeProgress.Value = !_includeProgress.Value));
+        shareRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.export_lfpack"), UiButtonVariant.Primary, () => OnExportLfpack?.Invoke(_includeProgress.Value)));
         shareRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.import_lfpack"), UiButtonVariant.Secondary, () => OnImportLfpack?.Invoke()));
         root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("share.lfpack_heading"), children: [shareRow]));
 
