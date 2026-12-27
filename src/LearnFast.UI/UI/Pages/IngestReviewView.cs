@@ -113,6 +113,16 @@ public sealed class IngestReviewView : Component
 
         var srcId = ReviewState.SelectedSource.SourceId;
         var pageNo = page.PageNumber;
+        card.Children.Add(new TextArea
+        {
+            Value = page.Text,
+            Style = $"min-height:120px; width:100%; padding:12px; border-radius:8px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border};",
+            OnInput = ev =>
+            {
+                ReviewState.ReplaceText(srcId, pageNo, ev.Value ?? string.Empty);
+                OnStateChanged?.Invoke();
+            }
+        });
 
         // 叠框预览区：盒模型显式 box-sizing + 合理内边距与 overflow: hidden，彻底消除文字顶破虚线框。
         var canvas = new Div

@@ -92,7 +92,8 @@ public sealed class TutorService : ITutorService
     public async Task<TutorTurnResultPayload> SendTurnAsync(
         TutorTurnRequestPayload request,
         DateTimeOffset? utcNow = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<string>? onTextDelta = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.IsSideQuestion)
@@ -124,6 +125,7 @@ public sealed class TutorService : ITutorService
             UserPrompt = request.UserPrompt,
             Capabilities = _capabilityProvider(),
             History = history,
+            OnTextDelta = onTextDelta,
             SelectedMemories = memoryPreview.IncludedEntries,
             ActiveTopicId = request.ActiveTopicId,
             ActiveExerciseId = request.ActiveExerciseId,

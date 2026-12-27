@@ -125,7 +125,7 @@ public sealed class TutorView : Component
             OnSubmit = ev =>
             {
                 var prompt = !string.IsNullOrWhiteSpace(ev.Value) ? ev.Value : State.DraftInput;
-                if (!string.IsNullOrWhiteSpace(prompt))
+                if (!State.IsStreaming && !string.IsNullOrWhiteSpace(prompt))
                 {
                     State.DraftInput = string.Empty;
                     OnSendPrompt?.Invoke(prompt);
@@ -144,7 +144,7 @@ public sealed class TutorView : Component
                     var prompt = string.IsNullOrWhiteSpace(State.DraftInput) ? AppStrings.Get("tutor.default_prompt") : State.DraftInput;
                     State.DraftInput = string.Empty;
                     OnSendPrompt?.Invoke(prompt);
-                }, fullWidth: layout.IsCompactPhone)
+                }, fullWidth: layout.IsCompactPhone, enabled: !State.IsStreaming)
             }
         });
 
@@ -248,7 +248,14 @@ public sealed class TutorView : Component
         }
 
         var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;" };
-        actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("tutor.side_ask"), UiButtonVariant.Primary, () => OnAskSideQuestion?.Invoke(AppStrings.Get("tutor.side_default_question")), compact: true));
+        col.Children.Add(new Input
+        {
+            Value = State.SidePrompt, Placeholder = AppStrings.Get("tutor.side_default_question"),
+            Style = sideInput.Style, OnInput = ev => State.SidePrompt = ev.Value ?? string.Empty
+        });
+        actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("tutor.side_ask"), UiButtonVariant.Primary, () =>
+            OnAskSideQuestion?.Invoke(string.IsNullOrWhiteSpace(State.SidePrompt) ? AppStrings.Get("tutor.side_default_question") : State.SidePrompt),
+            compact: true, enabled: !State.IsStreaming));
         actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("tutor.side_save"), UiButtonVariant.Success, () => OnPromoteSideQuestion?.Invoke(), compact: true));
         actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("tutor.side_discard"), UiButtonVariant.Secondary, () =>
         {

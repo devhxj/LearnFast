@@ -184,11 +184,17 @@ public sealed class ExerciseCardState
 /// <summary>学习页状态机：三种走法、「先猜一猜」阻塞、8 FPS 动画双模式与引用摘录侧栏。</summary>
 public sealed class StudyPageState
 {
-    public StudyPageState(CourseManifestPayload manifest, TopicFilePayload topic, LessonPayload lesson)
+    public StudyPageState(CourseManifestPayload manifest, TopicFilePayload topic, LessonPayload lesson, ProgressPayload? progress = null)
     {
         Manifest = manifest;
         Topic = topic;
         Lesson = lesson;
+        if (progress is not null)
+        {
+            if (progress.LastTopicId == topic.TopicId && progress.LastLessonId == lesson.Id)
+                CurrentStepIndex = Math.Clamp(progress.LastStepIndex, 0, Math.Max(0, lesson.Steps.Count - 1));
+            ConceptState = progress.ConceptStates.GetValueOrDefault(lesson.Id) ?? new();
+        }
     }
 
     public CourseManifestPayload Manifest { get; }

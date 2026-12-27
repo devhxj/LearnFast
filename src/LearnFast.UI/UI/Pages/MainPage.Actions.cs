@@ -21,7 +21,7 @@ public sealed partial class MainPage
     private const long MaxImportCsvBytes = 10L * 1024 * 1024;
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
-    public string? ActiveCourseId { get; init; }
+    public string? ActiveCourseId { get => _course?.Manifest.Id ?? field; init; }
 
     private string? ResolveTargetCourseId() =>
         !string.IsNullOrWhiteSpace(ActiveCourseId)
@@ -30,7 +30,12 @@ public sealed partial class MainPage
 
     private void DispatchUi(Action update)
     {
-        if (_runtime is not null)
+        if (_dispatcher is { } dispatcher)
+        {
+            if (dispatcher.CheckAccess()) update();
+            else dispatcher.Post(update);
+        }
+        else if (_runtime is not null)
         {
             _runtime.EventBus.DispatchToUi(update);
         }
@@ -251,6 +256,8 @@ public sealed partial class MainPage
         }
 
         var manifest = await _runtime.Lfpack.ImportAsync(path);
+        await _runtime.IndexSourcesAsync(manifest);
+        await OpenCourseAsync(manifest.Id);
         SetStatusAndRefresh(AppStrings.Format("action.imported_pack", manifest.Title));
     }
 
@@ -509,7 +516,7 @@ public sealed partial class MainPage
         DispatchUi(() =>
         {
             _statusBanner.Value = AppStrings.Format("action.saved", Path.GetFileName(photoPath));
-            NavigateTo(TabIngestReview);
+            AddFile(photoPath);
             _workflowVersion.Value++;
         });
     }

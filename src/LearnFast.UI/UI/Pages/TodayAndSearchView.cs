@@ -24,6 +24,7 @@ public sealed class TodayPlanView : Component
     public LearningStatsPayload? Stats { get; init; }
     public bool SampleCourseReady { get; init; }
     public Action<int>? OnChangeBudget { get; init; }
+    public Action<DailyPlanItemPayload, string>? OnOpenItem { get; init; }
     public Action? OnOpenSampleCourse { get; init; }
     public Action<string>? OnNavigate { get; init; }
 
@@ -126,18 +127,24 @@ public sealed class TodayPlanView : Component
                 var (targetTab, kindIcon, tone) = item.Kind switch
                 {
                     "review" => (MainPage.TabReview, UiIconKind.Star, UiTone.Warning),
-                    "exam" => (MainPage.TabExam, UiIconKind.Trophy, UiTone.Danger),
+                    "mock_exam" or "exam" => (MainPage.TabExam, UiIconKind.Trophy, UiTone.Danger),
+                    "mistakes" => (MainPage.TabMistakes, UiIconKind.Puzzle, UiTone.Danger),
                     "practice" => (MainPage.TabStudy, UiIconKind.Sparkles, UiTone.Success),
                     _ => (MainPage.TabStudy, UiIconKind.Compass, UiTone.Info)
                 };
                 var (tintBg, accentBorder, fgColor) = UiPrimitives.ResolveToneSurface(p, tone);
                 var idxLabel = (i + 1).ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
 
+                void OpenItem()
+                {
+                    if (OnOpenItem is not null) OnOpenItem(item, targetTab);
+                    else OnNavigate?.Invoke(targetTab);
+                }
                 var row = new Div
                 {
                     Class = "lf-interactive-row",
                     Style = $"padding: {(layout.IsCompactPhone ? "13px 15px" : "16px 20px")}; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; width: 100%; box-sizing: border-box; cursor: pointer;",
-                    OnClick = _ => OnNavigate?.Invoke(targetTab)
+                    OnClick = _ => OpenItem()
                 };
 
                 var leftInfo = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 12px; flex: 1; min-width: 0;" };
@@ -159,7 +166,7 @@ public sealed class TodayPlanView : Component
                     layout,
                     AppStrings.Get("today.start_item"),
                     UiButtonVariant.TintInfo,
-                    () => OnNavigate?.Invoke(targetTab),
+                    OpenItem,
                     compact: true,
                     icon: UiIconKind.Play));
 

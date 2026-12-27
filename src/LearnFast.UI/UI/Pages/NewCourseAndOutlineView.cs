@@ -23,6 +23,11 @@ public sealed class NewCourseAndOutlineView : Component
     public Action<string>? OnSelectScale { get; init; }
     public Action<bool>? OnToggleSeedMode { get; init; }
     public Action? OnCapturePhoto { get; init; }
+    public string SeedText { get; init; } = string.Empty;
+    public IReadOnlyList<string> Files { get; init; } = [];
+    public Action<string>? OnSeedChanged { get; init; }
+    public Action? OnAddFile { get; init; }
+    public Action<string>? OnRemoveFile { get; init; }
     public Action? OnProceedToReview { get; init; }
     public Action<string, int>? OnAdjustTopicWeight { get; init; }
     public Action? OnApproveOutlineAndCook { get; init; }
@@ -72,6 +77,23 @@ public sealed class NewCourseAndOutlineView : Component
         if (Outline is null)
         {
             var nextActions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
+            if (TopicSeedMode)
+            {
+                root.Children.Add(new TextArea
+                {
+                    Value = SeedText, Placeholder = AppStrings.Get("new_course.mode_seed"),
+                    Style = $"min-height:120px; width:100%; padding:12px; border-radius:8px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border};",
+                    OnInput = ev => OnSeedChanged?.Invoke(ev.Value ?? string.Empty)
+                });
+            }
+            else
+            {
+                foreach (var path in Files)
+                    root.Children.Add(UiPrimitives.Button(p, layout, Path.GetFileName(path) + " ×", UiButtonVariant.Secondary,
+                        () => OnRemoveFile?.Invoke(path)));
+                nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.mode_files"),
+                    UiButtonVariant.Secondary, () => OnAddFile?.Invoke()));
+            }
             if (!TopicSeedMode && (layout.IsTouchLayout || OnCapturePhoto is not null))
             {
                 nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.capture_photo"), UiButtonVariant.Secondary, () => OnCapturePhoto?.Invoke()));

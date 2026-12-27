@@ -12,6 +12,7 @@ using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Capabilities;
 using LearnFast.Core.Cook;
+using LearnFast.Core.Grading;
 using LearnFast.Core.Security;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Persistence;
@@ -29,6 +30,9 @@ public sealed record CookPipelineRequest
     public string? ReasoningEffort { get; init; }
     public string ScaleTier { get; init; } = "compact";
     public bool OutlineApproved { get; init; }
+    /// <summary>用户对本次规划的权重修订。只能覆盖已校验大纲内的主题。</summary>
+    public IReadOnlyDictionary<string, int>? ApprovedWeights { get; init; }
+    public Func<int>? ConcurrencyProvider { get; init; }
     public int MaxWriteConcurrency { get; init; } = 3;
     public int MaxRateLimitRetries { get; init; } = 2;
     public TimeSpan RateLimitBackoff { get; init; } = TimeSpan.FromMilliseconds(50);
@@ -93,11 +97,6 @@ public sealed class CookOrchestrator
         PathSandbox.ValidateSafeIdentifier(request.CourseId, nameof(request.CourseId));
         PathSandbox.ValidateSafeIdentifier(request.RunId, nameof(request.RunId));
 
-        if (!ActiveCourses.TryAdd(request.CourseId, 0))
-        {
-            throw new InvalidOperationException($"课程 {request.CourseId} 正在执行做熟运行，同一课程同时只允许一个运行实例。");
-        }
-
         var courseDir = _repository.GetCourseDirectory(request.CourseId);
         var runDir = PathSandbox.ResolveSafePath(courseDir, $"runs/{request.RunId}");
         Directory.CreateDirectory(runDir);
@@ -142,8 +141,14 @@ public sealed class CookOrchestrator
             _eventSink?.Publish(channel, payload);
         }
 
+        if (!ActiveCourses.TryAdd(request.CourseId, 0))
+            throw new InvalidOperationException($"课程 {request.CourseId} 正在执行做熟运行，同一课程同时只允许一个运行实例。");
         try
         {
+            // 规划、审批和断点续跑共用同一个事件文件，序号取最后一条已持久化记录。
+            if (File.Exists(eventsPath) && File.ReadLines(eventsPath).LastOrDefault(line => !string.IsNullOrWhiteSpace(line)) is { } last)
+                eventSeq = JsonSerializer.Deserialize(last, ContractsJsonContext.Default.CookEventLogEntryPayload)?.Sequence
+                    ?? throw new InvalidDataException("无法恢复做熟事件序号。");
             // 1. 门禁：仅允许包含已确认资料页的课程进入规划（不变量 3）。
             var confirmedHashes = ReuseKeyCalculator.CollectConfirmedSourceHashes(request.Sources);
             if (confirmedHashes.Count == 0)
@@ -179,7 +184,7 @@ public sealed class CookOrchestrator
                 request.ModelVersionDigest,
                 request.ReasoningEffort,
                 initialCaps,
-                confirmedHashes);
+                confirmedHashes.Append(request.ScaleTier));
 
             CookOutlinePayload? outline = null;
             if (priorRun?.ApprovedOutline is not null
@@ -199,7 +204,7 @@ public sealed class CookOrchestrator
                 }
 
                 var planSession = new DraftSession(request.CourseId, request.RunId);
-                var planCallbacks = BuildReadCallbacks(request.CourseId, request.Sources);
+                var planCallbacks = BuildReadCallbacks(request.CourseId, request.Sources, planSession, initialCaps);
                 var planOutcome = await RunWithRateLimitRetryAsync(
                     new CookRoleRequest
                     {
@@ -207,7 +212,7 @@ public sealed class CookOrchestrator
                         RunKey = "plan",
                         RoleName = "planner",
                         Instructions = "[role:planner] 你是课程规划专家，仅依据检索证据提交课程大纲。",
-                        UserPrompt = "请基于已确认资料生成课程大纲并调用 submit_outline。",
+                        UserPrompt = $"请基于已确认资料生成 {request.ScaleTier} 规模的课程大纲并调用 submit_outline。",
                         Capabilities = initialCaps,
                         MaxIterations = 6
                     },
@@ -236,7 +241,8 @@ public sealed class CookOrchestrator
             }
 
             // 4. 人工确认大纲暂停点（未确认时落盘检查点并发出审批事件，不继续写作）。
-            if (!request.OutlineApproved && priorRun?.OutlineApproved != true)
+            if ((!request.OutlineApproved && priorRun?.OutlineApproved != true)
+                || (request.ApprovedWeights is not null && reusedUnits == 0))
             {
                 await EmitAsync(
                     LearnFastDomainConstants.EventChannels.CookApprovalRequired,
@@ -250,7 +256,11 @@ public sealed class CookOrchestrator
             }
 
             // 5. 收尾优先并发调度（verdict=300 > review=200 > writing=100；任一主题通过即先标 ready「可先学」）。
-            var maxConc = Math.Clamp(request.MaxWriteConcurrency, 1, 8);
+            if (request.ApprovedWeights is { } weights)
+            {
+                outline = outline with { Topics = outline.Topics.Select(t => weights.TryGetValue(t.Id, out var weight)
+                    ? t with { Weight = Math.Clamp(weight, 1, 10) } : t).ToList() };
+            }
             var existingManifest = await _repository.LoadManifestAsync(request.CourseId, cancellationToken).ConfigureAwait(false);
             var mergedCitations = new Dictionary<string, CitationPayload>(existingManifest?.Citations ?? [], StringComparer.Ordinal);
             var topicStates = new ConcurrentDictionary<string, TopicWorkState>(StringComparer.Ordinal);
@@ -293,6 +303,20 @@ public sealed class CookOrchestrator
             string? fatalPauseReason = null;
             string? fatalEndReason = null;
             var readyTopics = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+            CourseManifestPayload BuildManifest() => (existingManifest ?? new CourseManifestPayload
+            {
+                Id = request.CourseId, Title = outline.CourseTitle
+            }) with
+            {
+                Title = outline.CourseTitle,
+                Topics = outline.Topics.Select(t => new TopicSummaryPayload
+                {
+                    Id = t.Id, Title = t.Title, Weight = t.Weight, EstimatedMinutes = t.EstimatedMinutes,
+                    PrereqTopicIds = t.PrereqTopicIds, File = $"topics/{t.Id}.json",
+                    Status = readyTopics.ContainsKey(t.Id) ? LearnFastDomainConstants.TopicStatuses.Ready : LearnFastDomainConstants.TopicStatuses.NeedsReview
+                }).ToList(),
+                Citations = new(mergedCitations, StringComparer.Ordinal), Glossary = outline.Glossary, FormulaSheet = outline.FormulaSheet
+            };
             var activeWorkers = 0;
 
             void RecordFatalStop(string endReason, string? pauseReason)
@@ -307,6 +331,7 @@ public sealed class CookOrchestrator
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                var maxConc = Math.Clamp(request.ConcurrencyProvider?.Invoke() ?? request.MaxWriteConcurrency, 1, 8);
                 var batch = new List<CookWorkItem>(maxConc);
                 while (batch.Count < maxConc && DequeueWork() is { } next)
                 {
@@ -435,6 +460,10 @@ public sealed class CookOrchestrator
                         var topicPayload = state.ToTopicFilePayload();
                         await _repository.SaveTopicAsync(request.CourseId, topicPayload, expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
                         readyTopics[tid] = 0;
+                        // 先落主题，再提交含对应引用的清单，最后通知 UI。下一波取消仍可从上个已完成的主题继续。
+                        await _repository.SaveManifestAsync(BuildManifest(), cancellationToken: cancellationToken).ConfigureAwait(false);
+                        await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
+                            unitStatuses, budget, roleUsage, "running", null).ConfigureAwait(false);
 
                         await EmitWithSeqAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,
@@ -454,28 +483,7 @@ public sealed class CookOrchestrator
             }
 
             // 6. 装配清单并定稿写盘 + Git 版本快照。
-            var topicSummaries = outline.Topics.Select(t => new TopicSummaryPayload
-            {
-                Id = t.Id,
-                Title = t.Title,
-                Weight = t.Weight,
-                EstimatedMinutes = t.EstimatedMinutes,
-                PrereqTopicIds = t.PrereqTopicIds,
-                Status = readyTopics.ContainsKey(t.Id) ? LearnFastDomainConstants.TopicStatuses.Ready : LearnFastDomainConstants.TopicStatuses.NeedsReview,
-                File = $"topics/{t.Id}.json"
-            }).ToList();
-
-            var finalManifest = new CourseManifestPayload
-            {
-                Id = request.CourseId,
-                Title = outline.CourseTitle,
-                Language = existingManifest?.Language ?? "zh-Hans",
-                Origin = existingManifest?.Origin ?? LearnFastDomainConstants.CourseOrigins.Local,
-                Topics = topicSummaries,
-                Citations = mergedCitations,
-                Glossary = outline.Glossary,
-                FormulaSheet = outline.FormulaSheet
-            };
+            var finalManifest = BuildManifest();
 
             await _repository.SaveManifestAsync(finalManifest, expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
 
@@ -535,7 +543,8 @@ public sealed class CookOrchestrator
         CancellationToken cancellationToken)
     {
         var session = new DraftSession(request.CourseId, request.RunId);
-        var callbacks = BuildReadCallbacks(request.CourseId, request.Sources, session);
+        var callbacks = BuildReadCallbacks(request.CourseId, request.Sources, session, initialCaps, state.Summary.SourceRefs);
+        IReadOnlyList<int> displayOrder = [];
 
         (string roleName, string submitTool, string instructions, string prompt) = item.Kind switch
         {
@@ -550,7 +559,7 @@ public sealed class CookOrchestrator
                 $"为主题 [topic_id:{item.TopicId}] 编写记忆闪卡并调用 submit_cards。"),
             "review" => ("reviewer", "submit_answer",
                 "[role:reviewer] 你是独立审题专家，仅根据纯文本题干独立作答。",
-                BuildBlindedReviewPrompt(item.Exercise!)),
+                BuildBlindedReviewPrompt(item.Exercise!, out displayOrder)),
             _ => ("referee", "submit_verdict",
                 "[role:referee] 你是审题分歧裁判，请依据资料裁决最终状态（verified/corrected/disputed）。",
                 $"请裁决题目 [exercise_id:{item.Exercise!.Id}] 的分歧并调用 submit_verdict。")
@@ -610,7 +619,7 @@ public sealed class CookOrchestrator
 
         if (item.Kind == "review" && item.Exercise is not null && session.AnswerDraft is { } ans)
         {
-            var graded = _grading.Grade(item.Exercise, ans.Answer);
+            var graded = _grading.Grade(item.Exercise, GradingEngine.RestoreChoiceOrder(ans.Answer, displayOrder));
             if (graded.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct)
             {
                 state.MarkExerciseReview(item.Exercise.Id, "verified");
@@ -666,23 +675,14 @@ public sealed class CookOrchestrator
         }
     }
 
-    private CookReadOnlyToolCallbacks BuildReadCallbacks(string courseId, IReadOnlyList<SourceManifestPayload> sources, DraftSession? session = null)
+    private CookReadOnlyToolCallbacks BuildReadCallbacks(string courseId, IReadOnlyList<SourceManifestPayload> sources,
+        DraftSession session, CapabilityProfile caps, IReadOnlyList<string>? preferredRefs = null)
     {
         var primarySource = sources.FirstOrDefault(s => s.Pages.Any(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed));
         var primaryPage = primarySource?.Pages.FirstOrDefault(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed);
         var defaultCitationId = primarySource is not null && primaryPage is not null
             ? $"cit_{primarySource.SourceId}_p{primaryPage.PageNumber}"
             : "cit_default";
-
-        if (session is not null && primarySource is not null && primaryPage is not null)
-        {
-            var defaultQuote = primaryPage.Text.Length > 100 ? primaryPage.Text[..100] : primaryPage.Text;
-            session.RegisterEvidenceCitations([
-                new KeyValuePair<string, CitationPayload>(
-                    defaultCitationId,
-                    new CitationPayload { SourceId = primarySource.SourceId, Locator = new SourceLocatorPayload { Kind = "page", Page = primaryPage.PageNumber }, Quote = defaultQuote })
-            ]);
-        }
 
         async Task<(string Json, IReadOnlyList<string> Ids)> SearchAsync(string query, CancellationToken ct)
         {
@@ -709,7 +709,7 @@ public sealed class CookOrchestrator
                 sb.AppendLine($"[{defaultCitationId}] {primaryPage.Text}");
             }
 
-            session?.RegisterEvidenceCitations(evidencePairs);
+            session.RegisterEvidenceCitations(evidencePairs);
             return (ReuseKeyCalculator.WrapUntrustedSourceFence("search_results", sb.ToString()), ids);
         }
 
@@ -724,20 +724,43 @@ public sealed class CookOrchestrator
 
             var cid = $"cit_{src.SourceId}_p{pg.PageNumber}";
             var quote = pg.Text.Length > 100 ? pg.Text[..100] : pg.Text;
-            session?.RegisterEvidenceCitations([
+            session.RegisterEvidenceCitations([
                 new KeyValuePair<string, CitationPayload>(cid, new CitationPayload { SourceId = src.SourceId, Locator = new SourceLocatorPayload { Kind = "page", Page = pg.PageNumber }, Quote = quote })
             ]);
             return Task.FromResult<(string, IReadOnlyList<string>)>((pg.Text, [cid]));
         }
 
-        var prepacked = primaryPage is not null
-            ? ReuseKeyCalculator.WrapUntrustedSourceFence(defaultCitationId, $"[{defaultCitationId}] {primaryPage.Text}")
-            : string.Empty;
+        // 工具模式仅授权本轮实际读取的证据，不能因为预计算了页面就授予全部引用权限。
+        if (caps.SupportsTools) return new CookReadOnlyToolCallbacks(SearchAsync, ReadPageAsync, string.Empty);
+
+        // 无工具模型不能翻页。先放本主题所引用的页，剩余预算在已确认页间分配，给指令、修复轮次与输出留空间。
+        var packed = new StringBuilder();
+        var remaining = Math.Clamp(caps.ContextWindowTokens / 2, 256, 65536);
+        var pages = sources.SelectMany(s => s.Pages.Where(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed)
+            .Select(p => (Source: s.SourceId, Page: p, Id: $"cit_{s.SourceId}_p{p.PageNumber}")))
+            .OrderByDescending(row => preferredRefs?.Contains(row.Id) == true).ToArray();
+        foreach (var row in pages)
+        {
+            remaining -= row.Id.Length + 5;
+            if (remaining < 1) break;
+            var text = LearnFast.Core.Chunking.DocumentChunker.BuildConfirmedPageText(row.Page);
+            var length = Math.Min(text.Length, Math.Min(remaining, Math.Max(256, caps.ContextWindowTokens / 2 / pages.Length)));
+            if (length == 0) continue;
+            packed.Append('[').Append(row.Id).Append("] ").AppendLine(text[..length]);
+            remaining -= length;
+            session.RegisterEvidenceCitations([new(row.Id, new CitationPayload
+            {
+                SourceId = row.Source, Locator = new SourceLocatorPayload { Kind = "page", Page = row.Page.PageNumber },
+                Quote = text[..Math.Min(100, length)]
+            })]);
+        }
+        var prepacked = ReuseKeyCalculator.WrapUntrustedSourceFence("confirmed_pages", packed.ToString());
         return new CookReadOnlyToolCallbacks(SearchAsync, ReadPageAsync, prepacked);
     }
 
-    private static string BuildBlindedReviewPrompt(ExercisePayload ex)
+    private static string BuildBlindedReviewPrompt(ExercisePayload ex, out IReadOnlyList<int> displayOrder)
     {
+        displayOrder = [];
         var sb = new StringBuilder();
         sb.AppendLine($"[exercise_id:{ex.Id}]");
         sb.AppendLine($"题型：{ex.Type}");
@@ -749,7 +772,12 @@ public sealed class CookOrchestrator
             SHA256.HashData(Encoding.UTF8.GetBytes(ex.Id), hash);
             var deterministicSeed = BinaryPrimitives.ReadInt32LittleEndian(hash);
             var rng = new Random(deterministicSeed);
-            var indices = Enumerable.Range(0, opts.Count).OrderBy(_ => rng.Next()).ToList();
+            var indices = Enumerable.Range(0, opts.Count).ToList();
+            if (ex.Type is LearnFastDomainConstants.ExerciseTypes.SingleChoice or LearnFastDomainConstants.ExerciseTypes.MultiChoice)
+            {
+                indices = indices.OrderBy(_ => rng.Next()).ToList();
+                displayOrder = indices;
+            }
             for (var i = 0; i < indices.Count; i++)
             {
                 sb.AppendLine($"{(char)('A' + i)}. {opts[indices[i]]}");
@@ -913,7 +941,11 @@ public sealed class CookOrchestrator
 
         public void SetExercises(IReadOnlyList<ExercisePayload> exercises)
         {
-            lock (_lock) Exercises = exercises.ToList();
+            lock (_lock)
+            {
+                Exercises = exercises.ToList();
+                _reviewStatus.Clear();
+            }
         }
 
         public void SetCards(IReadOnlyList<CardPayload> cards)

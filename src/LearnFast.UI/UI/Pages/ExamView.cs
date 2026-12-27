@@ -19,6 +19,8 @@ public sealed class ExamView : Component
     public Action? OnStartSampleExam { get; init; }
     public Action? OnSubmitExam { get; init; }
     public Action? OnPracticeWeakTopics { get; init; }
+    public Action? OnPracticeWrong { get; init; }
+    public Action<bool>? OnDraftChanged { get; init; }
 
     protected override Node Build()
     {
@@ -65,7 +67,8 @@ public sealed class ExamView : Component
 
             var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
             actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.practice_weak"), UiButtonVariant.TintDanger, () => OnPracticeWeakTopics?.Invoke()));
-            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.wrong_only"), UiButtonVariant.Secondary, () => { }));
+            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.wrong_only"), UiButtonVariant.Secondary, () => OnPracticeWrong?.Invoke()));
+            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.start"), UiButtonVariant.Primary, () => OnStartSampleExam?.Invoke()));
 
             var children = new List<Node>();
             if (topicRows.Count > 0)
@@ -87,6 +90,17 @@ public sealed class ExamView : Component
         var mins = Session.Instance.RemainingSeconds / 60;
         var secs = Session.Instance.RemainingSeconds % 60;
         var statusLine = AppStrings.Format("exam.in_progress_status", $"{mins:D2}", $"{secs:D2}", Session.Instance.QuestionIds.Count, Session.Instance.FlaggedQuestionIds.Count);
+
+        foreach (var id in Session.Instance.QuestionIds)
+        {
+            if (!Session.Exercises.TryGetValue(id, out var exercise)) continue;
+            var flagged = Session.Instance.FlaggedQuestionIds.Contains(id);
+            var editor = ExerciseResponse.Editor(p, layout, exercise, Session.Instance.DraftAnswers.GetValueOrDefault(id, ""),
+                answer => { Session.SetDraftAnswer(id, answer); OnDraftChanged?.Invoke(false); }, () => OnDraftChanged?.Invoke(true));
+            root.Children.Add(UiPrimitives.SectionCard(p, layout, title: exercise.Prompt,
+                headerRight: UiPrimitives.Button(p, layout, flagged ? "★" : "☆", flagged ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
+                    () => { Session.ToggleMark(id); OnDraftChanged?.Invoke(true); }), children: [editor]));
+        }
 
         root.Children.Add(UiPrimitives.SectionCard(
             p,

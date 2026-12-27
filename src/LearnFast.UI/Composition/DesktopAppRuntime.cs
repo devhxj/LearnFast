@@ -16,6 +16,7 @@ using LearnFast.Infrastructure.Editing;
 using LearnFast.Infrastructure.Enhancers;
 using LearnFast.Infrastructure.Grading;
 using LearnFast.Infrastructure.History;
+using LearnFast.Infrastructure.Ingest;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Lms;
 using LearnFast.Infrastructure.Packaging;
@@ -60,7 +61,9 @@ public sealed class DesktopAppRuntime : IDisposable
         Action<Action>? uiDispatcher = null,
         IPlatformFileDialogService? fileDialogs = null,
         ICourseGitService? historyService = null,
-        IPlatformMediaCaptureService? mediaCapture = null)
+        IPlatformMediaCaptureService? mediaCapture = null,
+        IIngestJobRunner? ingestWorker = null,
+        bool? useFakeAi = null)
     {
         ConfigDirectory = configDirectory
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LearnFast");
@@ -96,10 +99,12 @@ public sealed class DesktopAppRuntime : IDisposable
         // 全局复用单个 SSRF 防护 HttpClient（禁自动重定向 + 连接池生命周期 + DNS 解析 IP 校验），杜绝每轮对话泄漏套接字。
         _sharedHttpClient = SafeHttpClientFactory.CreatePublicHttpsClient();
 
-        UseFakeAi = string.Equals(Environment.GetEnvironmentVariable("LEARNFAST_FAKE_AI"), "1", StringComparison.Ordinal);
+        UseFakeAi = useFakeAi ?? string.Equals(Environment.GetEnvironmentVariable("LEARNFAST_FAKE_AI"), "1", StringComparison.Ordinal);
 
         EventBus = new InProcessEventBus(uiDispatcher);
         CourseRepository = new FileSystemCourseRepository(DataDirectory);
+        if (ingestWorker is null) ingestWorker = _inProcessWorker = new InProcessIngestJobRunner();
+        Ingest = new FileSystemIngestService(CourseRepository, ingestWorker);
         GitHistory = historyService ?? DefaultHistoryServiceFactory();
         HistoryReader = GitHistory as ICourseHistoryReader ?? new FileSnapshotCourseHistoryService();
         Grading = new GradingEngine();
@@ -189,6 +194,8 @@ public sealed class DesktopAppRuntime : IDisposable
     public bool UseFakeAi { get; }
     public InProcessEventBus EventBus { get; }
     public FileSystemCourseRepository CourseRepository { get; }
+    private readonly InProcessIngestJobRunner? _inProcessWorker;
+    public FileSystemIngestService Ingest { get; }
     public ICourseGitService GitHistory { get; }
     public ICourseHistoryReader HistoryReader { get; }
     public GradingEngine Grading { get; }
@@ -259,6 +266,15 @@ public sealed class DesktopAppRuntime : IDisposable
         {
             return $"Invalid endpoint: {ex.Message}";
         }
+    }
+
+    /// <summary>持久化跨课程的每日时间预算，保留现有模型与审批配置。</summary>
+    public async Task SaveBudgetAsync(int minutes)
+    {
+        Settings = Settings with { DailyStudyBudgetMinutes = Math.Max(5, minutes) };
+        await AtomicJsonStore.WriteAsync(Path.Combine(ConfigDirectory, "app_settings.json"), Settings,
+            ContractsJsonContext.Default.AppSettingsPayload, LearnFast.Contracts.LearnFastDomainConstants.CurrentConfigSchemaVersion,
+            Settings.SchemaVersion).ConfigureAwait(false);
     }
 
     public async Task SaveThemeAsync(UiThemePayload theme, CancellationToken cancellationToken = default)
@@ -332,15 +348,39 @@ public sealed class DesktopAppRuntime : IDisposable
         await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "rerank", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>打开时优先复用本地副本，保留用户对示例课的增量修改。</summary>
+    public async Task<CourseManifestPayload> OpenSampleCourseAsync(CancellationToken cancellationToken = default)
+    {
+        var manifest = await CourseRepository.LoadManifestAsync(BuiltinSampleCourseFactory.SampleCourseId, cancellationToken)
+            ?? await EnsureOrRestoreSampleCourseAsync(cancellationToken);
+        if (!Onboarding.SampleCourseCopied)
+            await SaveOnboardingAsync(Onboarding with { SampleCourseCopied = true }, cancellationToken);
+        return manifest;
+    }
+
+    /// <summary>索引包内可用的原始资料。仅分享课程内容的包可以没有原始文件。</summary>
+    public async Task IndexSourcesAsync(CourseManifestPayload manifest, CancellationToken cancellationToken = default)
+    {
+        var sources = new List<LearnFast.Contracts.Ingest.SourceManifestPayload>();
+        foreach (var id in manifest.Citations.Values.Select(c => c.SourceId).Distinct(StringComparer.Ordinal))
+        {
+            if (await CourseRepository.LoadSourceAsync(manifest.Id, id, cancellationToken) is { } source) sources.Add(source);
+        }
+        if (sources.Count > 0) await RetrievalService.RebuildCourseIndexAsync(manifest.Id, sources, cancellationToken: cancellationToken);
+    }
+
     public async Task<CourseManifestPayload> EnsureOrRestoreSampleCourseAsync(CancellationToken cancellationToken = default)
     {
         await BuiltinSampleCourseFactory.SaveIntoRepositoryAsync(CourseRepository, cancellationToken).ConfigureAwait(false);
         var manifest = await CourseRepository.LoadManifestAsync(BuiltinSampleCourseFactory.SampleCourseId, cancellationToken).ConfigureAwait(false);
-        return manifest ?? throw new InvalidOperationException("内置示例课写入后读取失败。");
+        if (manifest is null) throw new InvalidOperationException("内置示例课写入后读取失败。");
+        await IndexSourcesAsync(manifest, cancellationToken);
+        return manifest;
     }
 
     public void Dispose()
     {
+        _inProcessWorker?.Dispose();
         SpeechRecognizer.Dispose();
         VadService.Dispose();
         Tts.Dispose();
@@ -388,6 +428,34 @@ public sealed class DesktopAppRuntime : IDisposable
         return string.Equals(resolvedDir, cfg.LocalModelDir, StringComparison.Ordinal)
             ? cfg
             : cfg with { LocalModelDir = resolvedDir };
+    }
+
+    /// <summary>按当前配置创建运行实例。模拟模型也走相同的检索工具、审批和宿主校验。</summary>
+    public CookOrchestrator CreateCookOrchestrator(IReadOnlyList<LearnFast.Contracts.Ingest.SourceManifestPayload> sources)
+    {
+        var first = sources.SelectMany(s => s.Pages.Select(p => (Source: s, Page: p)))
+            .First(row => row.Page.Status == LearnFast.Contracts.LearnFastDomainConstants.SourcePageStatuses.Confirmed);
+        int.TryParse(Environment.GetEnvironmentVariable("LEARNFAST_FAKE_DELAY_MS"), out var delay);
+        IChatClient CreateClient() => UseFakeAi
+            ? new ScriptedCookFakeChatClient($"cit_{first.Source.SourceId}_p{first.Page.PageNumber}",
+                first.Source.SourceId, first.Page.Text, TimeSpan.FromMilliseconds(Math.Clamp(delay, 0, 10000)))
+            : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
+        return new CookOrchestrator(CourseRepository, RetrievalService, new CookPipelineRoleRunner(CreateClient, Validator),
+            Grading, GitHistory, EventBus);
+    }
+
+    /// <summary>用户主动检测时才发送工具探测请求。失败时保留上次可用配置。</summary>
+    public async Task<bool> ConfigureModelAsync(LlmProviderConfigPayload config, bool probe, CancellationToken cancellationToken = default)
+    {
+        _ = LlmEndpoint.BuildUri(config.Endpoint, StandardChatCompletionClient.ParseProtocol(config.Protocol), config.Model);
+        var supportsTools = config.SupportsTools;
+        if (probe && !UseFakeAi)
+        {
+            using var client = new StandardChatCompletionClient(() => config, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
+            supportsTools = await client.ProbeToolSupportAsync(cancellationToken);
+        }
+        await SaveLlmConfigAsync(config with { SupportsTools = supportsTools }, cancellationToken);
+        return UseFakeAi || supportsTools;
     }
 
     private IChatClient CreateTutorChatClient() =>

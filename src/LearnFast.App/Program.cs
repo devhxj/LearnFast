@@ -24,7 +24,12 @@ public static class Program
 
         var softwareMode = HasFlag(args, "--software");
         // 运行时要先于窗口配置创建：它按保存的设置或系统区域选定界面语言，窗口标题随后才能取到对应语言的 app.title。
-        using var runtime = new LearnFast.App.Composition.DesktopAppRuntime();
+        // 框架依赖方式启动时需带上入口 DLL；NativeAOT 和 apphost 可直接启动自身。
+        var exe = Environment.ProcessPath ?? throw new InvalidOperationException(nameof(Environment.ProcessPath));
+        string[] prefix = string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase)
+            ? [Environment.GetCommandLineArgs()[0]] : [];
+        using var runtime = new LearnFast.App.Composition.DesktopAppRuntime(
+            ingestWorker: new LearnFast.Infrastructure.Ingest.IngestWorkerClient(exe, prefix));
         var builder = AwAppBuilder.Create()
             .UseAppId("LearnFast")
             .UseWindow(options =>

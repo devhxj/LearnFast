@@ -25,6 +25,20 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         _coursesRoot = Path.Combine(Path.GetFullPath(dataDirectory), "Courses");
     }
 
+    /// <summary>枚举已定稿或渐进可用的课程，排除尚未产生清单的暂存目录和目录链接。</summary>
+    public IEnumerable<string> ListCourseIds()
+    {
+        if (!Directory.Exists(_coursesRoot)) yield break;
+        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var directory in Directory.EnumerateDirectories(_coursesRoot, "*", options))
+        {
+            var id = Path.GetFileName(directory);
+            try { PathSandbox.ValidateSafeIdentifier(id, nameof(id)); }
+            catch (ArgumentException) { continue; }
+            if (File.Exists(ResolveCourseFile(id, "course.json"))) yield return id;
+        }
+    }
+
     public async Task<CourseManifestPayload?> LoadManifestAsync(string courseId, CancellationToken cancellationToken = default)
     {
         var path = ResolveCourseFile(courseId, "course.json");

@@ -116,7 +116,7 @@ public static class CookToolRegistry
                             return (false, Reject("duplicate_topic_id", $"大纲包含重复主题编号：{topic.Id}"));
                         }
 
-                        if (session.AllowedEvidenceCitationIds.Count > 0)
+                        if (topic.SourceRefs.Count > 0)
                         {
                             foreach (var refId in topic.SourceRefs)
                             {
@@ -262,9 +262,9 @@ public static class CookToolRegistry
             {
                 if (hostEvidence is not null && hostEvidence.TryGetValue(k, out var authoritative))
                 {
-                    // 仅允许补充非空摘录；禁止篡改宿主核验的 SourceId 与 Locator。
-                    var quote = !string.IsNullOrWhiteSpace(submitted.Quote) ? submitted.Quote : authoritative.Quote;
-                    merged[k] = authoritative with { Quote = quote };
+                    // 仅当摘录逐字出现在宿主已读证据中才可缩短，否则保留宿主原文。
+                    merged[k] = !string.IsNullOrWhiteSpace(submitted.Quote) && authoritative.Quote?.Contains(submitted.Quote, StringComparison.Ordinal) == true
+                        ? authoritative with { Quote = submitted.Quote } : authoritative;
                 }
                 else if (hostEvidence is null && !merged.ContainsKey(k))
                 {

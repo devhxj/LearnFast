@@ -93,6 +93,14 @@ public sealed class IngestReviewState
 
     public static bool IsLowConfidenceLine(OcrLinePayload line) => line.Confidence < LowConfidenceThreshold;
 
+    /// <summary>正文替换后，原行框已无法对应编辑结果。重新识别产生的新行框可显式传入。</summary>
+    public void ReplaceText(string sourceId, int pageNumber, string text, IReadOnlyList<OcrLinePayload>? lines = null) =>
+        UpdatePage(sourceId, pageNumber, page => page with
+        {
+            Text = text, Lines = lines ?? [],
+            Status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck
+        });
+
     public void UpdateLineText(string sourceId, int pageNumber, int lineIndex, string newText)
     {
         UpdatePage(sourceId, pageNumber, page =>

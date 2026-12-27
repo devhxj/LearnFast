@@ -84,6 +84,7 @@ public sealed partial class TutorRoleRunner : ITutorRoleRunner
                         if (content is TextContent tc && !string.IsNullOrEmpty(tc.Text))
                         {
                             sb.Append(tc.Text);
+                            request.OnTextDelta?.Invoke(tc.Text);
                             lastWasToolCall = false;
                         }
                         else if (content is FunctionCallContent)

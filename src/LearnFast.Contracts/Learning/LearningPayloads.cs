@@ -11,6 +11,11 @@ public sealed record ProgressPayload
     public Dictionary<string, TopicMasteryPayload> TopicMastery { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, MistakeEntryPayload> MistakeBook { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> DailyStudySeconds { get; init; } = new(StringComparer.Ordinal);
+    public string? LastTopicId { get; init; }
+    public string? LastLessonId { get; init; }
+    public int LastStepIndex { get; init; }
+    public int TotalAttempts { get; init; }
+    public int CorrectAttempts { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }

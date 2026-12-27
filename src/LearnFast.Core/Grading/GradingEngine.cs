@@ -210,7 +210,7 @@ public sealed partial class GradingEngine : IGradingEngine
         }
 
         var picked = new HashSet<int>();
-        var parts = input.Split([',', '，', ' ', ';', '；'], StringSplitOptions.RemoveEmptyEntries);
+        var parts = SplitChoices(input);
         foreach (var part in parts)
         {
             if (!TryParseChoiceIndex(part, ex.Options?.Count ?? 0, out var idx))
@@ -655,6 +655,22 @@ public sealed partial class GradingEngine : IGradingEngine
 
         return true;
     }
+
+    /// <summary>将盲审展示顺序的答复还原为题库序号。保留无法识别的输入，交由正常判分流程报告格式错误。</summary>
+    public static string RestoreChoiceOrder(string response, IReadOnlyList<int> displayToOriginal)
+    {
+        if (displayToOriginal.Count == 0) return response;
+        var parts = SplitChoices(response);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (!TryParseChoiceIndex(parts[i], displayToOriginal.Count, out var index)) return response;
+            parts[i] = displayToOriginal[index].ToString(CultureInfo.InvariantCulture);
+        }
+        return string.Join(",", parts);
+    }
+
+    private static string[] SplitChoices(string input) =>
+        input.Split([',', '，', ' ', ';', '；'], StringSplitOptions.RemoveEmptyEntries);
 
     private static bool TryParseChoiceIndex(string? input, int optionCount, out int index)
     {

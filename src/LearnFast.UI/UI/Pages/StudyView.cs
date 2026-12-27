@@ -25,10 +25,16 @@ public sealed class StudyView : Component
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public ArcMotionLevel MotionLevel { get; init; } = ArcMotionLevel.Full;
     public TutorPageState? EmbeddedTutorState { get; init; }
+    public Node? TutorPanel { get; init; }
+    public Action? OnToggleTutor { get; init; }
     public bool ShowTutorSidebar { get; set; }
     public Action? OnStateChanged { get; init; }
     public Action<string>? OnOpenSideQuestion { get; init; }
     public Action? OnReadAloudStep { get; init; }
+    public IReadOnlyList<TopicFilePayload> Lessons { get; init; } = [];
+    public IReadOnlyList<ExerciseCardState> PracticeCards { get; init; } = [];
+    public Action<ExerciseCardState>? OnSubmitPractice { get; init; }
+    public Action<string, string>? OnSelectLesson { get; init; }
 
     protected override Node Build()
     {
@@ -62,9 +68,25 @@ public sealed class StudyView : Component
             new(AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); })
         ]));
         rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.read_aloud"), UiButtonVariant.Secondary, () => OnReadAloudStep?.Invoke(), compact: true, icon: UiIconKind.Speaker));
-        rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.tutor"), ShowTutorSidebar ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => { ShowTutorSidebar = !ShowTutorSidebar; OnStateChanged?.Invoke(); }, compact: true, icon: UiIconKind.Owl));
+        rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.tutor"), ShowTutorSidebar ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () =>
+        {
+            if (OnToggleTutor is not null) OnToggleTutor();
+            else { ShowTutorSidebar = !ShowTutorSidebar; OnStateChanged?.Invoke(); }
+        }, compact: true, icon: UiIconKind.Owl));
         subBar.Children.Add(rightTools);
         root.Children.Add(subBar);
+        if (Lessons.Count > 0)
+        {
+            var choices = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px;" };
+            foreach (var topic in Lessons)
+            foreach (var lesson in topic.Lessons)
+            {
+                var active = topic.TopicId == State.Topic.TopicId && lesson.Id == State.Lesson.Id;
+                choices.Children.Add(UiPrimitives.Button(p, layout, lesson.Title, active ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
+                    () => OnSelectLesson?.Invoke(topic.TopicId, lesson.Id), compact: true));
+            }
+            root.Children.Add(choices);
+        }
 
         // 2. 主体双栏（宽屏左右顶齐，手机与竖屏平板纵向堆叠）
         var bodyRow = new Div
@@ -91,10 +113,6 @@ public sealed class StudyView : Component
             }
         }
 
-        var hasVisualBlock = blocks.Any(b => b.Type is LearnFastDomainConstants.BlockTypes.Diagram
-            or LearnFastDomainConstants.BlockTypes.FunctionPlot
-            or LearnFastDomainConstants.BlockTypes.Film);
-
         var sheetPad = layout.IsCompactPhone ? 20 : 30;
         var sheet = new Div
         {
@@ -105,25 +123,6 @@ public sealed class StudyView : Component
         {
             sheet.Children.Add(RenderEditorialBlock(p, layout, blocks[i], citationIndex));
 
-            // 若当前页为纯概念文字步（无自带图示/动画块），在首个正文块后插入无硬框水彩单位圆插画，少字多图。
-            if (!hasVisualBlock && i == 1)
-            {
-                sheet.Children.Add(new Div
-                {
-                    Style = "display: flex; justify-content: center; width: 100%; padding: 4px 0;",
-                    Children =
-                    {
-                        new ArcLivingFloat
-                        {
-                            MotionLevel = MotionLevel,
-                            Mode = LivingFloatMode.GentleBob,
-                            AmplitudePx = 2.6f,
-                            PeriodSeconds = 6.2,
-                            Child = WatercolorIllustrations.UnitCircleArt(p, angleDegrees: 35 + State.CurrentStepIndex * 25, widthPx: layout.IsCompactPhone ? 250 : 300, heightPx: layout.IsCompactPhone ? 184 : 218)
-                        }
-                    }
-                });
-            }
         }
 
         mainColumn.Children.Add(new ArcSpringStage
@@ -250,7 +249,7 @@ public sealed class StudyView : Component
                     Style = $"padding: 16px; border-radius: {UiDesignTokens.RadiusLg + 4}px; background-color: {p.CardGlass}; backdrop-filter: blur(10px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; box-sizing: border-box;",
                     Children =
                     {
-                        new TutorView
+                        TutorPanel ?? new TutorView
                         {
                             State = EmbeddedTutorState,
                             Palette = p,
@@ -265,6 +264,9 @@ public sealed class StudyView : Component
         }
 
         root.Children.Add(bodyRow);
+        if (State.Mode != StudyWalkMode.Reading && !State.CurrentStepHasBlockingAsk)
+            foreach (var card in PracticeCards)
+                root.Children.Add(ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), () => OnStateChanged?.Invoke()));
         return root;
     }
 

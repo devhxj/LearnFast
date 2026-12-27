@@ -35,6 +35,8 @@ public sealed class TutorPageState
 
     // 临时旁问独立存放于内存：不带工具、不带记忆、不写主历史，关闭即清空。
     public string? SideQuestionExcerpt { get; set; }
+    public string SidePrompt { get; set; } = string.Empty;
+    public int SideSession { get; private set; }
     public List<TutorMessagePayload> SideMessages { get; } = [];
     public MemorySelectionPreviewPayload? MemoryPreview { get; set; }
     public TutorApprovalRequestPayload? PendingBulkClearApproval { get; set; }
@@ -42,6 +44,12 @@ public sealed class TutorPageState
     public void BeginStreaming()
     {
         IsStreaming = true;
+        StreamingReplyText = string.Empty;
+    }
+
+    public void EndStreaming()
+    {
+        IsStreaming = false;
         StreamingReplyText = string.Empty;
     }
 
@@ -108,6 +116,8 @@ public sealed class TutorPageState
 
     public void CloseAndDiscardSideQuestion()
     {
+        SideSession++;
+        SidePrompt = string.Empty;
         SideQuestionExcerpt = null;
         SideMessages.Clear();
         PanelMode = TutorPanelMode.MainChat;

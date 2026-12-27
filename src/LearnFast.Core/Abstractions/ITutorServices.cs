@@ -36,6 +36,8 @@ public sealed record TutorReadOnlyToolCallbacks(
 /// <summary>导师回合执行请求（由 Infrastructure 组装并传入 Agent 层执行）。</summary>
 public sealed record TutorRoleRequest
 {
+    /// <summary>工具模式的临时显示文本。引用、审批和持久化仅使用宿主校验后的最终结果。</summary>
+    public Action<string>? OnTextDelta { get; init; }
     public required string ConversationId { get; init; }
     public required string CourseId { get; init; }
     public required string CourseOrigin { get; init; }
@@ -105,7 +107,8 @@ public interface ITutorService
     Task<TutorTurnResultPayload> SendTurnAsync(
         TutorTurnRequestPayload request,
         DateTimeOffset? utcNow = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Action<string>? onTextDelta = null);
 
     Task<TutorTurnResultPayload> AskSideQuestionAsync(
         TutorTurnRequestPayload request,
