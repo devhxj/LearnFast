@@ -150,7 +150,7 @@ public sealed class CookPipelineG7Tests
         }
     }
 
-    private static void DeleteDirectoryForce(DirectoryInfo dir)
+    internal static void DeleteDirectoryForce(DirectoryInfo dir)
     {
         if (!dir.Exists) return;
         foreach (var file in dir.EnumerateFiles("*", SearchOption.AllDirectories))

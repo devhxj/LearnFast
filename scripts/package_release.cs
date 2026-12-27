@@ -64,15 +64,26 @@ foreach (var file in Directory.EnumerateFiles(publishDir))
     copied++;
 }
 
+var speechDir = Path.Combine(publishDir, "speech");
+if (Directory.Exists(speechDir))
+{
+    Directory.CreateDirectory(Path.Combine(distDir, "speech"));
+    foreach (var file in Directory.EnumerateFiles(speechDir).Where(f => allowedExtensions.Contains(Path.GetExtension(f))))
+    {
+        File.Copy(file, Path.Combine(distDir, "speech", Path.GetFileName(file)));
+        copied++;
+    }
+}
+
 // 以 .txt 扩展名存放，Windows 上双击即可打开。
 File.Copy(licensePath, Path.Combine(distDir, "LICENSE.txt"), overwrite: true);
 File.Copy(additionalTermsPath, Path.Combine(distDir, "NOTICE.txt"), overwrite: true);
 File.Copy(thirdPartyNoticesPath, Path.Combine(distDir, "THIRD_PARTY_NOTICES.txt"), overwrite: true);
 
 var sumSb = new StringBuilder();
-foreach (var file in Directory.EnumerateFiles(distDir).OrderBy(Path.GetFileName, StringComparer.Ordinal))
+foreach (var file in Directory.EnumerateFiles(distDir, "*", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.Ordinal))
 {
-    var name = Path.GetFileName(file);
+    var name = Path.GetRelativePath(distDir, file).Replace('\\', '/');
     using var fs = File.OpenRead(file);
     var hash = Convert.ToHexStringLower(SHA256.HashData(fs));
     sumSb.AppendLine($"{hash}  {name}");

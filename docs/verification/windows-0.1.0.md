@@ -15,3 +15,7 @@ LEARNFAST_FAKE_AI=1 LEARNFAST_FAKE_DELAY_MS=2 dotnet test --solution LearnFast.s
 ## 验证边界
 
 模拟模型覆盖离线协议。真实在线供应商、学校账户、物理音频设备、真实讲义与手写照片的识别误差另行验证。早期 CI 52113397989 仅验证了改动前的 Windows 交付流程。
+
+## 分发检查
+
+Windows 运行 52116001750 中两条桌面流程在清理只读 Git 对象时抛出异常，现与已有的 G7 夹具共用清理路径。新增的 `LearnFast.SpeechWorker` 单独编译为 NativeAOT，独立加载其 Windows x64 运行库。CI 分别以 `avx2` 和 `base` 发布，验证 PE 类型、版本、递归文件清单和解压后的自检。第三方清单按两个工程的 win-x64 还原结果生成。上游补充文本见 `scripts/licenses/`，来自 AwAUI f3e0a5c、AwA.Arc 87e8422、Protobuf v30.2、PDFium 和 Apache License 2.0。

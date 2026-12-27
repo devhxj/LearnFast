@@ -91,7 +91,7 @@ public sealed class DesktopWorkspaceTests
             await reopened.SaveExamAsync();
             Assert.NotNull((await CourseWorkspace.OpenAsync(runtime, id, now)).Exam!.Report);
         }
-        finally { dir.Delete(true); }
+        finally { CookPipelineG7Tests.DeleteDirectoryForce(dir); }
     }
 
     [Fact]
@@ -109,7 +109,7 @@ public sealed class DesktopWorkspaceTests
             Assert.Equal(sample.Id, Assert.Single(runtime.CourseRepository.ListCourseIds()));
             Assert.NotEmpty(await runtime.RetrievalService.SearchAsync(sample.Id, "参考角", cancellationToken: TestContext.Current.CancellationToken));
         }
-        finally { dir.Delete(true); }
+        finally { CookPipelineG7Tests.DeleteDirectoryForce(dir); }
     }
 
     [Theory]

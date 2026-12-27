@@ -6,6 +6,7 @@
     <Project Path="src/LearnFast.Agent/LearnFast.Agent.csproj" />
     <Project Path="src/LearnFast.UI/LearnFast.UI.csproj" />
     <Project Path="src/LearnFast.App/LearnFast.App.csproj" />
+    <Project Path="src/LearnFast.SpeechWorker/LearnFast.SpeechWorker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/LearnFast.Tests/LearnFast.Tests.csproj" />

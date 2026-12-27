@@ -1,4 +1,7 @@
 using System.Text.RegularExpressions;
+using System.Security.Cryptography;
+using System.Reflection.PortableExecutable;
+using System.Diagnostics;
 
 // NativeAOT 发布产物存在性与零告警断言脚本（G1 / Release Gate）。
 // 用法：dotnet run --file scripts/verify_publish.cs -- <publishDir> [publishLogPath] [--dist]
@@ -54,6 +57,33 @@ if (distMode)
             errors.Add($"分发包缺少必需文件: {extraReq}");
         }
     }
+
+    foreach (var name in new[] { "speech/LearnFast.SpeechWorker.exe", "speech/sherpa-onnx-c-api.dll", "speech/onnxruntime.dll" })
+        if (!File.Exists(Path.Combine(publishDir, name))) errors.Add($"缺少语音组件 {name}");
+
+    var manifest = Path.Combine(publishDir, "SHA256SUMS.txt");
+    var expected = File.Exists(manifest) ? File.ReadAllLines(manifest) : [];
+    var actual = new List<string>();
+    foreach (var file in Directory.EnumerateFiles(publishDir, "*", SearchOption.AllDirectories).Where(f => f != manifest))
+    {
+        var name = Path.GetRelativePath(publishDir, file).Replace('\\', '/');
+        using var stream = File.OpenRead(file);
+        actual.Add($"{Convert.ToHexStringLower(SHA256.HashData(stream))}  {name}");
+        if (Path.GetExtension(file).ToLowerInvariant() is not (".dll" or ".exe")) continue;
+        stream.Position = 0;
+        using var reader = new PEReader(stream);
+        if (reader.PEHeaders.CoffHeader.Machine != Machine.Amd64 || reader.HasMetadata || forbiddenFiles.Contains(Path.GetFileName(file), StringComparer.OrdinalIgnoreCase))
+            errors.Add($"非 x64 原生文件 {name}");
+        if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var version = FileVersionInfo.GetVersionInfo(file);
+            var prefix = System.Xml.Linq.XDocument.Load("Directory.Build.props").Descendants("VersionPrefix").Single().Value;
+            if ($"{version.FileMajorPart}.{version.FileMinorPart}.{version.FileBuildPart}" != prefix)
+                errors.Add($"版本不匹配 {name} {version.FileVersion}");
+        }
+    }
+    if (!expected.Order(StringComparer.Ordinal).SequenceEqual(actual.Order(StringComparer.Ordinal)))
+        errors.Add("SHA256SUMS.txt 与分发文件不一致");
 
     foreach (var devFile in Directory.EnumerateFiles(publishDir, "*", SearchOption.AllDirectories)
         .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".pdb" or ".lib"))

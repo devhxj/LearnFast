@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 
 // 生成随包分发的第三方许可全文清单 THIRD_PARTY_NOTICES.txt（零外部依赖，纯单文件 C#）。
@@ -20,116 +21,57 @@ if (!File.Exists(propsPath))
     return 1;
 }
 
-var knownLicenses = new Dictionary<string, (string License, string Note)>(StringComparer.OrdinalIgnoreCase)
-{
-    ["AwAUI"] = ("MIT", "MIT License"),
-    ["AwAUI.Desktop.App"] = ("MIT", "MIT License"),
-    ["AwAUI.Headless"] = ("MIT", "MIT License"),
-    ["AwAUI.Svg"] = ("MIT", "MIT License"),
-    ["AwAUI.Arc.Core"] = ("MIT", "MIT License"),
-    ["AwAUI.Arc.StreamMark"] = ("MIT", "MIT License"),
-    ["AwAUI.Arc.StreamMark.Mermaid"] = ("MIT", "MIT License"),
-    ["AwAUI.Arc.StreamMark.RaTeX"] = ("MIT", "MIT License (bundles KaTeX SIL OFL 1.1 fonts)"),
-    ["RaTeX"] = ("MIT / SIL OFL 1.1", "Wrapper MIT (Sylinko), upstream erweixin/RaTeX MIT, KaTeX fonts SIL OFL 1.1, Rust deps MIT / Unicode-3.0"),
-    ["Microsoft.Data.Sqlite"] = ("MIT", "MIT License"),
-    ["sqlite-vec"] = ("MIT", "NuGet metadata declares MIT (upstream dual-licensed MIT / Apache-2.0)"),
-    ["Microsoft.ML.OnnxRuntime"] = ("MIT", "MIT License"),
-    ["Microsoft.ML.Tokenizers"] = ("MIT", "MIT License"),
-    ["LibGit2Sharp"] = ("MIT / GPL-2.0 with linking exception", "Managed wrapper MIT; bundled native libgit2 uses GPL-2.0 with linking exception"),
-    ["bblanchon.PDFium.Win32"] = ("Apache-2.0 / BSD-3-Clause", "NuGet metadata declares Apache-2.0; native pdfium.dll is Chromium PDFium (BSD-3-Clause)"),
-    ["Sdcb.SimdCodecs"] = ("MIT", "MIT License (optional HEIF/HEVC package excluded)"),
-    ["Sdcb.SimdPaddleOCR"] = ("Apache-2.0", "Apache License 2.0"),
-    ["Sdcb.SimdPaddleOCR.Models.ChineseV6Small"] = ("Apache-2.0", "Apache License 2.0 (PaddlePaddle ecosystem model weights)"),
-    ["Microsoft.Agents.AI"] = ("MIT", "MIT License"),
-    ["Microsoft.Agents.AI.Harness"] = ("MIT", "MIT License"),
-    ["Microsoft.Agents.AI.Workflows"] = ("MIT", "MIT License"),
-    ["Microsoft.Extensions.AI"] = ("MIT", "MIT License"),
-    ["Microsoft.Extensions.AI.Abstractions"] = ("MIT", "MIT License")
-};
-
-var doc = XDocument.Load(propsPath);
-var nugetRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
-
-var sb = new StringBuilder();
-sb.AppendLine("LearnFast - Third-Party Software Notices");
-sb.AppendLine("========================================");
-sb.AppendLine();
-sb.AppendLine("Generated deterministically from Directory.Packages.props and NuGet package cache.");
-sb.AppendLine("Note: aula (AGPL-3.0-only) and AwA.Code (no license) are strictly excluded.");
-sb.AppendLine();
-sb.AppendLine("Included Packages:");
-sb.AppendLine("------------------");
-
-var packages = doc.Descendants("PackageVersion")
-    .Select(e => (Id: e.Attribute("Include")?.Value ?? "", Version: e.Attribute("Version")?.Value ?? ""))
-    .Where(p => !string.IsNullOrEmpty(p.Id)
-        && !p.Id.StartsWith("xunit.", StringComparison.OrdinalIgnoreCase)
-        && !p.Id.Equals("Microsoft.Testing.Platform", StringComparison.OrdinalIgnoreCase))
-    .OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
-    .ToList();
-
-foreach (var (id, version) in packages)
-{
-    var (lic, note) = knownLicenses.TryGetValue(id, out var info) ? info : ("See NuGet package", "Verify before redistribution");
-    sb.AppendLine($"- {id} {version} | License: {lic} | {note}");
-}
-
-// 传递关键原生依赖列表
-var transitiveHints = new[]
-{
-    "libgit2sharp.nativebinaries",
-    "microsoft.ml.onnxruntime.managed",
-    "sqlitepclraw.bundle_e_sqlite3",
-    "sqlitepclraw.lib.e_sqlite3",
-    "markdig"
-};
-
-sb.AppendLine();
-sb.AppendLine("Package Metadata (.nuspec):");
-sb.AppendLine("---------------------------");
-
+var packages = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+var sb = new StringBuilder("LearnFast - Third-Party Software Notices\n");
+var embeddedSections = new StringBuilder();
 var embeddedCount = 0;
 var metadataCount = 0;
-var embeddedSections = new StringBuilder();
 
-foreach (var (id, version) in packages)
+// 仅依赖本次还原解析出的准确版本，不从本机缓存猜测哪个传递版本参与发布。
+foreach (var project in new[] { "LearnFast.App", "LearnFast.SpeechWorker" })
 {
-    var pkgDir = Path.Combine(nugetRoot, id.ToLowerInvariant(), version);
-    if (!Directory.Exists(pkgDir))
+    using var assets = JsonDocument.Parse(File.ReadAllBytes($"src/{project}/obj/project.assets.json"));
+    var document = assets.RootElement;
+    var folders = document.GetProperty("packageFolders").EnumerateObject().Select(x => x.Name).ToArray();
+    foreach (var value in document.GetProperty("targets").GetProperty("net11.0/win-x64").EnumerateObject())
     {
-        sb.AppendLine($"- {id} {version} | cache_missing");
-        continue;
+        if (value.Value.GetProperty("type").GetString() != "package"
+            || value.Name.StartsWith("bblanchon.PDFium.Linux/", StringComparison.Ordinal)) continue;
+        AddPackage(value.Name);
     }
+    if (project == "LearnFast.SpeechWorker")
+        AddPackage("org.k2fsa.sherpa.onnx/" + XDocument.Load(propsPath).Descendants("SherpaVersion").Single().Value);
 
+    void AddPackage(string name)
+    {
+        packages[name] = folders.Select(f => Path.Combine(f, name.ToLowerInvariant())).First(Directory.Exists);
+    }
+}
+foreach (var (name, pkgDir) in packages)
+{
+    var id = name.Split('/')[0];
+    var version = name.Split('/')[1];
     var meta = ReadNuspecMetadata(pkgDir);
+    if (id.StartsWith("AwAUI", StringComparison.OrdinalIgnoreCase) && meta.LicenseExpression is null)
+        meta = meta with { LicenseExpression = "MIT" };
+    if (meta.LicenseExpression is null && meta.LicenseFile is null)
+        throw new InvalidDataException($"缺少许可元数据 {name}");
     sb.AppendLine(FormatMetadataLine(id, version, meta, isTransitive: false));
     metadataCount++;
-
-    embeddedCount += AppendLicenseFiles(embeddedSections, id, version, pkgDir, meta.LicenseFile, isTransitive: false);
+    var count = AppendLicenseFiles(embeddedSections, id, version, pkgDir, meta.LicenseFile, false);
+    if (meta.LicenseFile is not null && !File.Exists(Path.Combine(pkgDir, meta.LicenseFile)))
+        throw new InvalidDataException($"缺少包声明的许可文件 {name}");
+    if (count == 0 && meta.LicenseExpression is not ("MIT" or "Apache-2.0" or "BSD-3-Clause"))
+        throw new InvalidDataException($"未找到许可全文 {name}");
+    embeddedCount += count;
 }
-
-foreach (var hint in transitiveHints)
+foreach (var license in new[] { "Apache-2.0", "AwA.Arc", "AwAUI", "PDFium", "Protobuf" })
 {
-    var pkgRoot = Path.Combine(nugetRoot, hint);
-    if (!Directory.Exists(pkgRoot))
-    {
-        continue;
-    }
-
-    var latest = Directory.EnumerateDirectories(pkgRoot).OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
-    if (latest is null)
-    {
-        continue;
-    }
-
-    var version = Path.GetFileName(latest);
-    var meta = ReadNuspecMetadata(latest);
-    sb.AppendLine(FormatMetadataLine(hint, version, meta, isTransitive: true));
-    metadataCount++;
-
-    embeddedCount += AppendLicenseFiles(embeddedSections, hint, version, latest, meta.LicenseFile, isTransitive: true);
+    var content = File.ReadAllText($"scripts/licenses/{license}.txt");
+    if (content.Length < 900) throw new InvalidDataException(license);
+    embeddedSections.AppendLine($"\n===== {license} =====").AppendLine(content);
+    embeddedCount++;
 }
-
 sb.Append(embeddedSections);
 
 var outDir = Path.GetDirectoryName(outputPath);
@@ -198,7 +140,7 @@ static int AppendLicenseFiles(StringBuilder target, string id, string version, s
     foreach (var file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
     {
         var info = new FileInfo(file);
-        if (info.Length is <= 0 or > 262_144)
+        if (info.Length is <= 0 or > 4_194_304)
         {
             continue;
         }
@@ -235,7 +177,7 @@ static IReadOnlyList<string> FindLicenseFiles(string packageDir)
         if (name.Contains("license", StringComparison.OrdinalIgnoreCase)
             || name.Contains("licence", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("COPYING", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("NOTICE", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("NOTICE", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("THIRD_PARTY_NOTICES", StringComparison.OrdinalIgnoreCase)
             || (name.Contains("MIT", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
             || (name.Contains("OFL", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
@@ -243,8 +185,8 @@ static IReadOnlyList<string> FindLicenseFiles(string packageDir)
             || (name.Contains("BSD", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)))
         {
             var info = new FileInfo(file);
-            // 仅内嵌合理体积的文本声明（上限 256 KB），跳过二进制文件。
-            if (info.Length is > 0 and <= 262_144)
+            // 仅内嵌合理体积的文本声明（上限 4 MB），跳过二进制文件。
+            if (info.Length is > 0 and <= 4_194_304)
             {
                 results.Add(file);
             }

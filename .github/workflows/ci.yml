@@ -13,6 +13,7 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
       LEARNFAST_FAKE_AI: 1
+      LEARNFAST_FAKE_DELAY_MS: 2
     steps:
       - uses: actions/checkout@v4
 
@@ -41,48 +42,44 @@ jobs:
             if [ "$status" -ne 1 ]; then exit "$status"; fi
           fi
 
-      - name: Generate third-party notices
-        run: dotnet run --file scripts/generate_notices.cs -- artifacts/THIRD_PARTY_NOTICES.txt
-
-      - name: Publish Release win-x64 NativeAOT (AVX2)
-        shell: pwsh
-        run: |
-          dotnet publish src/LearnFast.App/LearnFast.App.csproj -c Release -r win-x64 -o artifacts/win-x64-aot 2>&1 | Tee-Object -FilePath artifacts/win-x64-aot-publish.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Verify NativeAOT publish artifacts and zero IL/NU/CS/MAAI warnings
-        run: dotnet run --file scripts/verify_publish.cs -- artifacts/win-x64-aot artifacts/win-x64-aot-publish.log
-
-      - name: Run packaged offline smoke test
-        run: artifacts\win-x64-aot\LearnFast.exe --smoke-test
-
-      - name: Package and verify dist bundle (when LICENSE and NOTICE.md exist)
-        shell: pwsh
-        run: |
-          if ((Test-Path LICENSE) -and (Test-Path NOTICE.md)) {
-            dotnet run --file scripts/package_release.cs -- artifacts/win-x64-aot artifacts/dist-win-x64-core artifacts/THIRD_PARTY_NOTICES.txt
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            dotnet run --file scripts/verify_publish.cs -- artifacts/dist-win-x64-core artifacts/win-x64-aot-publish.log --dist
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            artifacts\dist-win-x64-core\LearnFast.exe --smoke-test
-          } else {
-            Write-Host "LICENSE/NOTICE.md not yet committed; skipping --dist packaging check."
-          }
-
-      - name: Archive tested Windows x64 distribution
+      - name: Publish isolated NativeAOT speech engine
         shell: bash
         run: |
           set -euo pipefail
-          cd artifacts/dist-win-x64-core
-          sha256sum --check SHA256SUMS.txt
-          7z a -tzip ../LearnFast-win-x64.zip ./*
-          cd ..
-          sha256sum LearnFast-win-x64.zip > LearnFast-win-x64.zip.sha256
+          mkdir -p artifacts
+          dotnet publish src/LearnFast.SpeechWorker -c Release -r win-x64 -o artifacts/speech -warnaserror 2>&1 | tee artifacts/speech.log
+          ./artifacts/speech/LearnFast.SpeechWorker.exe --smoke-test
+
+      - name: Generate third-party notices
+        run: dotnet run --file scripts/generate_notices.cs -- artifacts/THIRD_PARTY_NOTICES.txt
+
+      - name: Publish, verify and archive both NativeAOT distributions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for isa in avx2 base; do
+            publish=artifacts/publish-$isa
+            dist=artifacts/dist-$isa
+            log=artifacts/$isa.log
+            dotnet publish src/LearnFast.App -c Release -r win-x64 -p:IlcInstructionSet=$isa -p:NativeIntermediateOutputPath=obj/Release/net11.0/win-x64/$isa/ -o "$publish" -warnaserror 2>&1 | tee "$log"
+            cp -r artifacts/speech "$publish/"
+            cat artifacts/speech.log >> "$log"
+            dotnet run --file scripts/verify_publish.cs -- "$publish" "$log"
+            dotnet run --file scripts/package_release.cs -- "$publish" "$dist" artifacts/THIRD_PARTY_NOTICES.txt
+            dotnet run --file scripts/verify_publish.cs -- "$dist" "$log" --dist
+            name="LearnFast-win-x64-$isa.zip"
+            (cd "$dist" && sha256sum --check SHA256SUMS.txt && 7z a -tzip "../$name" ./*)
+            tmp=$(mktemp -d)
+            7z x "artifacts/$name" "-o$tmp" >/dev/null
+            (cd "$tmp" && sha256sum --check SHA256SUMS.txt && ./speech/LearnFast.SpeechWorker.exe --smoke-test && ./LearnFast.exe --smoke-test)
+            (cd artifacts && sha256sum "$name" > "$name.sha256")
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: LearnFast-win-x64
+          compression-level: 0
           path: |
-            artifacts/LearnFast-win-x64.zip
-            artifacts/LearnFast-win-x64.zip.sha256
+            artifacts/LearnFast-win-x64-*.zip
+            artifacts/LearnFast-win-x64-*.zip.sha256
           if-no-files-found: error
