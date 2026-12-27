@@ -21,6 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageDownload Include="Microsoft.Web.WebView2" Version="[$(WebViewVersion)]" />
     <PackageReference Include="AwAUI.Desktop.App" />
     <PackageReference Include="AwAUI.Headless" />
   </ItemGroup>

@@ -267,6 +267,7 @@ public sealed partial class MainPage : Component
         _selectedProtocol.Value = Runtime?.LlmConfig.Protocol ?? "chat_completions";
         _endpoint = Runtime?.LlmConfig.Endpoint ?? string.Empty;
         _model = Runtime?.LlmConfig.Model ?? string.Empty;
+        if (Runtime is not null) LoadPrices(Runtime.LlmConfig);
         _motionLevel.Value = Runtime?.Theme.MotionLevel ?? "system";
         _language.Value = InitialLanguage ?? Runtime?.Theme.Language ?? LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System;
     }
@@ -336,6 +337,9 @@ public sealed partial class MainPage : Component
                 Palette = palette,
                 Layout = layout,
                 StatusMessage = _statusBanner.Value,
+                OnSaveProvider = SaveProvider,
+                OnGenerate = _runtime?.BuildCapabilitySnapshot().ImageGenerationAvailable == true
+                    ? prompt => RunUiAction(() => GenerateIllustrationAsync(prompt)) : null,
                 OnToggleEnhancer = ToggleEnhancer,
                 OnToggleConsent = ToggleEnhancerConsent,
                 OnPreviewTts = () => RunUiAction(PreviewTtsAsync),
@@ -897,6 +901,8 @@ public sealed partial class MainPage : Component
             Layout = layout,
             OnStateChanged = () => _workflowVersion.Value++,
             OnProceedToOutline = () => RunUiAction(() => RunCookAsync(false)),
+            OnVisionPage = _runtime?.BuildCapabilitySnapshot().VisionAvailable == true
+                ? (source, number) => RunUiAction(() => RecognizePageAsync(source, number, vision: true)) : null,
             OnReOcrPage = (srcId, pageNo) => RunUiAction(() => RecognizePageAsync(srcId, pageNo))
         };
     }

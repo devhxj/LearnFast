@@ -108,6 +108,8 @@ public sealed record FilmScenePayload
     public required string Focus { get; init; }
     public required string Caption { get; init; }
     public string? Action { get; init; }
+    /// <summary>旋转动作的终止角，按数学正方向从正 x 轴起算，默认转一整圈。</summary>
+    public double? RotationDegrees { get; init; }
 }
 
 /// <summary>练习题目契约（覆盖全部 11 种受支持题型与复核状态）。</summary>

@@ -6,7 +6,8 @@ public sealed record FilmSceneSpec(
     string FocusAssetId,
     string Caption,
     string Action,
-    double? AudioDurationSeconds = null);
+    double? AudioDurationSeconds = null,
+    double? RotationDegrees = null);
 
 /// <summary>某个整数帧对应的确定性动画状态。</summary>
 public sealed record FilmFrameState(
@@ -121,7 +122,7 @@ public static class WatercolorFilmClock
             LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Rise => (10.0 * (1.0 - EaseOutCubic(reveal)), 1.0, 0.0, 0.0),
             LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Fall => (-10.0 * (1.0 - EaseOutCubic(reveal)), 1.0, 0.0, 0.0),
             LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Grow => (0.0, 0.65 + 0.35 * EaseOutCubic(reveal), 0.0, 0.0),
-            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Spin => (0.0, 1.0, 360.0 * phase, 0.0),
+            LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Spin => (0.0, 1.0, (scenes[sceneIndex].RotationDegrees ?? 360.0) * phase, 0.0),
             LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Glow => (0.0, 1.0, 0.0, 0.35 + 0.65 * Math.Sin(phase * Math.PI)),
             LearnFast.Contracts.LearnFastDomainConstants.FilmActions.Flow => (Math.Sin(phase * Math.PI * 2.0) * 2.5, 1.0, 0.0, 0.1),
             _ => (0.0, 1.0, 0.0, 0.0)

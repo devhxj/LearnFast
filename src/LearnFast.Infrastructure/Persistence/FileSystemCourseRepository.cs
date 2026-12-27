@@ -59,6 +59,26 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         return pending;
     }
 
+    /// <summary>跨课程读取当日已知开销，包含尚未定稿的运行。调用方另从当前运行自身的账本恢复其开销。</summary>
+    public async Task<decimal> ReadOtherRunCostsAsync(string date, string courseId, string runId, CancellationToken ct)
+    {
+        decimal sum = 0;
+        foreach (var id in ListDirectories())
+        {
+            var path = ResolveCourseFile(id, "runs");
+            if (!Directory.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) continue;
+            foreach (var dir in Directory.EnumerateDirectories(path, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
+            {
+                if (id == courseId && Path.GetFileName(dir) == runId) continue;
+                var file = Path.Combine(dir, "usage.json");
+                if (!File.Exists(file) || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) continue;
+                var usage = (await AtomicJsonStore.ReadAsync(file, ContractsJsonContext.Default.CookUsageSummaryPayload, ct).ConfigureAwait(false)).Value;
+                sum += usage?.DailyCosts.GetValueOrDefault(date) ?? 0;
+            }
+        }
+        return sum;
+    }
+
     private IEnumerable<string> ListDirectories()
     {
         if (!Directory.Exists(_coursesRoot)) yield break;

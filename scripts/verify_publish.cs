@@ -58,7 +58,7 @@ if (distMode)
         }
     }
 
-    foreach (var name in new[] { "speech/LearnFast.SpeechWorker.exe", "speech/sherpa-onnx-c-api.dll", "speech/onnxruntime.dll" })
+    foreach (var name in new[] { "LearnFast.School.dll", "speech/LearnFast.Media.dll", "speech/LearnFast.SpeechWorker.exe", "speech/sherpa-onnx-c-api.dll", "speech/onnxruntime.dll" })
         if (!File.Exists(Path.Combine(publishDir, name))) errors.Add($"缺少语音组件 {name}");
 
     var manifest = Path.Combine(publishDir, "SHA256SUMS.txt");

@@ -57,6 +57,9 @@ jobs:
       - name: Restore (G1)
         run: dotnet restore LearnFast.slnx
 
+      - name: Compile isolated Windows browser and audio decoder
+        run: dotnet run --file scripts/build_windows.cs -- artifacts/windows
+
       - name: Build zero warnings (G1)
         run: dotnet build LearnFast.slnx --no-restore -warnaserror
 
@@ -95,6 +98,7 @@ jobs:
             log=artifacts/$isa.log
             dotnet publish src/LearnFast.App -c Release -r win-x64 -p:IlcInstructionSet=$isa -p:NativeIntermediateOutputPath=obj/Release/net11.0/win-x64/$isa/ -o "$publish" -warnaserror 2>&1 | tee "$log"
             cp -r artifacts/speech "$publish/"
+            cp -r artifacts/windows/. "$publish/"
             cat artifacts/speech.log >> "$log"
             dotnet run --file scripts/verify_publish.cs -- "$publish" "$log"
             dotnet run --file scripts/package_release.cs -- "$publish" "$dist" artifacts/THIRD_PARTY_NOTICES.txt

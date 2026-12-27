@@ -133,55 +133,58 @@ public sealed partial class MainPage
         }
     }
 
-    private void ToggleEnhancer(string id)
+    private void UpdateEnhancer(string id, Func<EnhancerProviderCardPayload, EnhancerProviderCardPayload> update)
     {
-        if (_runtime is null)
-        {
-            return;
-        }
-
-        var cfg = _runtime.EnhancersConfig;
-        var next = id switch
-        {
-            "vision" => cfg with { Vision = ToggleCardEnabled(cfg.Vision) },
-            "image_gen" => cfg with { ImageGeneration = ToggleCardEnabled(cfg.ImageGeneration) },
-            "online_asr" => cfg with { OnlineAsr = ToggleCardEnabled(cfg.OnlineAsr) },
-            "tts" => cfg with { Tts = ToggleCardEnabled(cfg.Tts) },
-            _ => cfg
-        };
+        if (_runtime is null) return;
+        var config = _runtime.EnhancersConfig;
+        var next = config.WithCard(id, update(config.Card(id)));
         RunBackgroundSave(() => _runtime.SaveEnhancersConfigAsync(next));
         _workflowVersion.Value++;
     }
 
-    private void ToggleEnhancerConsent(string id)
+    private void ToggleEnhancer(string id) => UpdateEnhancer(id, card => card with
     {
-        if (_runtime is null)
+        Enabled = !card.Enabled,
+        ProviderType = card.ProviderType == "disabled" ? (id == "tts" ? "local" : "online") : card.ProviderType
+    });
+
+    private void ToggleEnhancerConsent(string id) => UpdateEnhancer(id, card => card with { OnlineConsent = !card.OnlineConsent });
+
+    private void SaveProvider(string id, string endpoint, string model, string key, string voice)
+    {
+        if (_runtime is null) return;
+        var old = _runtime.EnhancersConfig.Card(id);
+        var url = endpoint.Trim().TrimEnd('/');
+        var local = id == "tts" && url.Length == 0;
+        if (!local && (!LearnFast.Infrastructure.Llm.LlmEndpoint.TryValidatePublicHttpsUri(url, out _) || string.IsNullOrWhiteSpace(model)))
         {
+            SetStatusAndRefresh(AppStrings.Get("settings.replace_key"));
             return;
         }
-
-        var cfg = _runtime.EnhancersConfig;
-        var next = id switch
+        var same = old.Endpoint?.TrimEnd('/') == url;
+        if (!local && string.IsNullOrWhiteSpace(key) && (!same || string.IsNullOrWhiteSpace(old.ApiKey)))
         {
-            "vision" => cfg with { Vision = cfg.Vision with { OnlineConsent = !cfg.Vision.OnlineConsent } },
-            "image_gen" => cfg with { ImageGeneration = cfg.ImageGeneration with { OnlineConsent = !cfg.ImageGeneration.OnlineConsent } },
-            "online_asr" => cfg with { OnlineAsr = cfg.OnlineAsr with { OnlineConsent = !cfg.OnlineAsr.OnlineConsent } },
-            "tts" => cfg with { Tts = cfg.Tts with { OnlineConsent = !cfg.Tts.OnlineConsent } },
-            _ => cfg
-        };
-        RunBackgroundSave(() => _runtime.SaveEnhancersConfigAsync(next));
-        _workflowVersion.Value++;
+            SetStatusAndRefresh(AppStrings.Get("settings.replace_key"));
+            return;
+        }
+        UpdateEnhancer(id, card => card with
+        {
+            Endpoint = local ? null : url, Model = model.Trim(), Voice = string.IsNullOrWhiteSpace(voice) ? null : voice.Trim(),
+            ApiKey = local ? null : string.IsNullOrWhiteSpace(key) ? old.ApiKey : key.Trim(),
+            ProviderType = local ? "local" : "online", OnlineConsent = !local && same && card.OnlineConsent
+        });
     }
 
-    private static EnhancerProviderCardPayload ToggleCardEnabled(EnhancerProviderCardPayload card)
+    private async Task GenerateIllustrationAsync(string description)
     {
-        var enabled = !card.Enabled;
-        var nextType = !enabled
-            ? "disabled"
-            : string.Equals(card.ProviderType, "disabled", StringComparison.OrdinalIgnoreCase)
-                ? "local"
-                : card.ProviderType;
-        return card with { Enabled = enabled, ProviderType = nextType };
+        if (_runtime is null || !_runtime.BuildCapabilitySnapshot().ImageGenerationAvailable || string.IsNullOrWhiteSpace(description)) return;
+        var path = await _runtime.FileDialogs.PickSaveFileAsync(AppStrings.Get("share.image_gen_title"), "illustration.png", "png");
+        if (string.IsNullOrEmpty(path)) return;
+        var image = await _runtime.Enhancers.GenerateImageAsync(description);
+        if (image is null || !image.AsSpan().StartsWith([ (byte)137, (byte)80, (byte)78, (byte)71, (byte)13, (byte)10, (byte)26, (byte)10 ]))
+            throw new InvalidDataException("PNG");
+        await File.WriteAllBytesAsync(path, image);
+        SetStatusAndRefresh(AppStrings.Format("action.saved", Path.GetFileName(path)));
     }
 
     private async Task TranscribeAudioAsync()
@@ -201,7 +204,7 @@ public sealed partial class MainPage
 
         var path = await _runtime.FileDialogs.PickOpenFileAsync(
             AppStrings.Get("share.transcribe_audio"),
-            _runtime.AsrConfig.ProviderType == "local" ? ["wav"] : ["wav", "mp3", "m4a", "flac"]);
+            _runtime.BuildCapabilitySnapshot().OnlineAsrAvailable ? ["wav", "mp3", "m4a", "flac", "mp4"] : ["wav"]);
         if (string.IsNullOrWhiteSpace(path))
         {
             SetStatusAndRefresh(AppStrings.Get("action.cancelled"));

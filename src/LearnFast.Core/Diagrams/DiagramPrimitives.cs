@@ -218,7 +218,9 @@ public static class DiagramSerializer
         return new DiagramValidationResult(errors.Count == 0, errors);
     }
 
-    public static string RenderToSvg(DiagramSpec spec, WatercolorPalette palette)
+    /// <summary>仅对指定 part_id 应用已解析的动画状态，其他图元保持原位置。旋转围绕图形坐标原点。</summary>
+    public static string RenderToSvg(DiagramSpec spec, WatercolorPalette palette,
+        string? focus = null, Watercolor.FilmFrameState? frame = null)
     {
         var validation = Validate(spec);
         if (!validation.IsValid)
@@ -232,11 +234,16 @@ public static class DiagramSerializer
 
         foreach (var p in spec.Primitives)
         {
+            var animated = frame is not null && focus is not null && p.PartId == focus;
+            if (animated)
+            {
+                sb.Append($"<g transform=\"translate(0 {Fmt(frame!.OffsetY)}) scale({Fmt(frame.Scale)}) rotate({Fmt(frame.RotationDeg)})\" opacity=\"{Fmt(0.3 + frame.RevealProgress * 0.7)}\">");
+            }
             var stroke = palette.Resolve(p.StrokeToken);
             var fill = p.FillToken is null ? "none" : palette.Resolve(p.FillToken);
             var opacityAttr = p.Opacity < 0.999 ? $" opacity=\"{Fmt(p.Opacity)}\"" : string.Empty;
             var idAttr = !string.IsNullOrEmpty(p.PartId) ? $" id=\"{EscapeAttr(p.PartId)}\"" : string.Empty;
-            var sw = Fmt(p.StrokeWidth);
+            var sw = Fmt(p.StrokeWidth * (animated ? 1 + frame!.GlowIntensity : 1));
 
             switch (p)
             {
@@ -277,6 +284,7 @@ public static class DiagramSerializer
                     sb.Append($"<polygon{idAttr} points=\"{FormatPoints(pg.Points)}\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{opacityAttr} />");
                     break;
             }
+            if (animated) sb.Append("</g>");
         }
 
         sb.Append("</svg>");

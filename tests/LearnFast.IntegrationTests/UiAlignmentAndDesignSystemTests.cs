@@ -54,7 +54,14 @@ public sealed class UiAlignmentAndDesignSystemTests
             Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.OwlMascot(p));
             Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.CourseCoverArt(p));
             Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.UnitCircleArt(p, 45));
-            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.FilmFrameArt(p, 1, 8));
+            var film = new LearnFast.Contracts.Course.ContentBlockPayload
+            {
+                Type = "film", Primitives = [new("circle", [0, 0, 20], "sun")],
+                Scenes = [new() { Title = "日出", Focus = "sun", Caption = "太阳升起", Action = "rise" }]
+            };
+            var frame = LearnFast.Core.Watercolor.WatercolorFilmClock.Evaluate([new("日出", "sun", "太阳升起", "rise")], 2);
+            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.FilmFrameArt(p, film, frame));
+            Assert.Null(WatercolorIllustrations.FilmFrameArt(p, film with { Primitives = null }, frame));
 
             foreach (var kind in Enum.GetValues<UiIconKind>())
             {

@@ -12,6 +12,7 @@ if (args is ["--smoke-test"])
     NativeLibrary.Free(module);
     return 0;
 }
+if (args is ["decode", var file]) return Media.DecodeToPipe(Path.GetFullPath(file)) < 0 ? 1 : 0;
 if (args.Length < 2) return 2;
 var root = Path.GetFullPath(args[1]);
 string Model(string name) => Path.Combine(root, name);

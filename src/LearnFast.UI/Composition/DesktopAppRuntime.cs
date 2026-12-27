@@ -145,7 +145,7 @@ public sealed class DesktopAppRuntime : IDisposable
             };
 
         Dictation = new DictationController(audioProbe ?? new WindowsAudioCaptureProbe(), EffectiveAsr);
-        SpeechRecognizer = new HybridSpeechRecognizer(EffectiveAsr, _sharedHttpClient, DataDirectory);
+        SpeechRecognizer = new HybridSpeechRecognizer(EffectiveAsr, _sharedHttpClient, DataDirectory, EffectiveFileAsr);
         VadService = new SileroVadService(() => DetectedLocalVadModelPath);
 
         MemoryStore = new FileSystemMemoryStoreRepository(DataDirectory);
@@ -219,6 +219,15 @@ public sealed class DesktopAppRuntime : IDisposable
     {
         LocalModelDir = LocalModelLocator.ResolveStreamingModelDir(AsrConfig.LocalModelDir, DataDirectory)
     };
+    /// <summary>文件转写按用户单独授权切换。在线卡不改变 F9 本地麦克风的路由。</summary>
+    private AsrConfigPayload EffectiveFileAsr()
+    {
+        var card = EnhancersConfig.OnlineAsr;
+        if (!card.Enabled) return EffectiveAsr();
+        return AsrConfig with { ProviderType = "online", Endpoint = card.Endpoint, Model = card.Model,
+            ApiKey = card.ApiKey, OnlineConsent = EnhancerClients.IsCardReady(card) };
+    }
+
     public TtsService Tts { get; }
     public AudioIngestTranscriber AudioTranscriber { get; }
     public EnhancerClients Enhancers { get; }
@@ -256,7 +265,7 @@ public sealed class DesktopAppRuntime : IDisposable
         EmbeddingAvailable = IsEmbeddingActive,
         RerankAvailable = IsRerankActive,
         LocalAsrAvailable = SherpaOnnxRuntimeProbe.Probe(EffectiveAsr().LocalModelDir).IsReady,
-        OnlineAsrAvailable = string.Equals(AsrConfig.ProviderType, "online", StringComparison.OrdinalIgnoreCase) && AsrConfig.OnlineConsent,
+        OnlineAsrAvailable = EffectiveFileAsr() is { ProviderType: "online", OnlineConsent: true },
         VisionAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Vision),
         ImageGenerationAvailable = EnhancerClients.IsCardReady(EnhancersConfig.ImageGeneration),
         LocalTtsAvailable = LocalSpeech.IsReady && EnhancersConfig.Tts.Enabled && string.Equals(EnhancersConfig.Tts.ProviderType, "local", StringComparison.OrdinalIgnoreCase),

@@ -148,11 +148,12 @@ public static class BuiltinSampleCourseFactory
                             new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Formula, Latex = @"\theta_r = 180^\circ - \theta", SpokenText = "参考角等于一百八十度减去 theta", Refs = ["cit_ref"] },
                             new ContentBlockPayload
                             {
-                                Type = LearnFastDomainConstants.BlockTypes.Film, Title = "参考角旋转演示", Refs = ["cit_ref"],
+                                Type = LearnFastDomainConstants.BlockTypes.Film, Kind = LearnFastDomainConstants.AssetSourceKinds.Builtin,
+                                Variant = "unit_circle", Title = "参考角旋转演示", Refs = ["cit_ref"],
                                 Scenes =
                                 [
                                     new FilmScenePayload { Title = "画出单位圆", Focus = "circle", Caption = "先在原点画一个半径为 1 的圆。", Action = LearnFastDomainConstants.FilmActions.Grow },
-                                    new FilmScenePayload { Title = "旋转终边", Focus = "ray", Caption = "将终边逆时针旋转至 150°。", Action = LearnFastDomainConstants.FilmActions.Spin },
+                                    new FilmScenePayload { Title = "旋转终边", Focus = "ray", Caption = "将终边逆时针旋转至 150°。", Action = LearnFastDomainConstants.FilmActions.Spin, RotationDegrees = 150 },
                                     new FilmScenePayload { Title = "读出锐角", Focus = "arc", Caption = "终边与负 x 轴夹角即为 30°。", Action = LearnFastDomainConstants.FilmActions.Glow }
                                 ]
                             }

@@ -19,6 +19,10 @@ public sealed class EnhancersAndShareView : Component
     public string? StatusMessage { get; init; }
     public Action<string>? OnToggleEnhancer { get; init; }
     public Action<string>? OnToggleConsent { get; init; }
+    public Action<string, string, string, string, string>? OnSaveProvider { get; init; }
+    public Action<string>? OnGenerate { get; init; }
+    private string? _editor;
+    private string _description = "";
     public Action? OnPreviewTts { get; init; }
     public Action? OnTranscribeAudio { get; init; }
     public Action<bool>? OnExportLfpack { get; init; }
@@ -45,6 +49,38 @@ public sealed class EnhancersAndShareView : Component
                 BuildCardRow(p, layout, "online_asr", AppStrings.Get("share.online_asr_title"), Config.OnlineAsr),
                 BuildCardRow(p, layout, "tts", AppStrings.Get("share.tts_title"), Config.Tts)
             ]));
+
+        if (_editor is { } id)
+        {
+            var card = Config.Card(id);
+            var endpoint = card.Endpoint ?? "";
+            var model = card.Model ?? "";
+            var voice = card.Voice ?? "";
+            var key = "";
+            var fields = new List<Node>
+            {
+                Field("HTTPS", endpoint, s => endpoint = s),
+                Field(AppStrings.Get("settings.model_id"), model, s => model = s),
+                Field("API Key", "", s => key = s, true)
+            };
+            if (id == "tts") fields.Add(Field(AppStrings.Get("share.voice"), voice, s => voice = s));
+            fields.Add(UiPrimitives.Button(p, layout, AppStrings.Get("settings.save_model"), UiButtonVariant.Primary,
+                () => { OnSaveProvider?.Invoke(id, endpoint, model, key, voice); key = ""; _editor = null; }));
+            root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get($"share.{id}_title"),
+                subtitle: id == "tts" ? AppStrings.Get("share.tts_local") : null, children: fields.ToArray()));
+        }
+
+        if (OnGenerate is not null)
+            root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("share.image_gen_title"), children:
+                [Field(AppStrings.Get("share.image_prompt"), _description, value => _description = value),
+                 UiPrimitives.Button(p, layout, AppStrings.Get("share.image_save"), UiButtonVariant.Primary, () => OnGenerate(_description))]));
+
+        Input Field(string caption, string value, Action<string> set, bool hidden = false) => new()
+        {
+            Placeholder = caption, Value = value, InputType = hidden ? "password" : "text",
+            Style = $"padding:8px; width:100%; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border};",
+            OnInput = e => set(e.Value ?? "")
+        };
 
         // 2. 本地朗读与录音离线转写
         var mediaRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
@@ -78,6 +114,8 @@ public sealed class EnhancersAndShareView : Component
                 Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;",
                 Children =
                 {
+                    UiPrimitives.Button(p, layout, AppStrings.Get("nav.settings"), UiButtonVariant.Secondary,
+                        () => { _editor = _editor == id ? null : id; Invalidate(); }, compact: true),
                     UiPrimitives.Button(p, layout, card.Enabled ? AppStrings.Get("share.enabled") : AppStrings.Get("share.disabled"), card.Enabled ? UiButtonVariant.TintSuccess : UiButtonVariant.Secondary, () => OnToggleEnhancer?.Invoke(id), compact: true),
                     UiPrimitives.Button(p, layout, card.OnlineConsent ? AppStrings.Get("share.consent_yes") : AppStrings.Get("share.consent_no"), card.OnlineConsent ? UiButtonVariant.TintInfo : UiButtonVariant.TintDanger, () => OnToggleConsent?.Invoke(id), compact: true)
                 }

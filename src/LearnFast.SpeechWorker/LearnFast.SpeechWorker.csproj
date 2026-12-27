@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <PublishAot Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' == 'win-x64'">true</PublishAot>
     <OptimizationPreference>Size</OptimizationPreference>

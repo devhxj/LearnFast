@@ -15,9 +15,14 @@ using Xunit;
 
 namespace LearnFast.IntegrationTests;
 
+/// <summary>避免其他集成测试并行渲染、解码与建库时抢占微基准的 CPU。</summary>
+[CollectionDefinition("G5", DisableParallelization = true)]
+public sealed class BenchmarkCollection;
+
 /// <summary>
 /// G5 性能微基准基线回归（对应 docs/architecture/06-verification-roadmap-and-acceptance-gates.md）及文件对话框过滤器测试。
 /// </summary>
+[Collection("G5")]
 public sealed class G5PerformanceBenchmarkTests
 {
     private static readonly DateTimeOffset BaseUtc = new(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);

@@ -230,6 +230,9 @@ public sealed class CourseValidator : ICourseValidator
         if (block.Type == LearnFastDomainConstants.BlockTypes.Film)
         {
             var scenes = (block.Scenes ?? []).Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? LearnFastDomainConstants.FilmActions.Still)).ToList();
+            if (block.Primitives is not null && (LessonContent.ResolveDiagram(block) is not { } parts ||
+                scenes.Any(scene => !parts.Primitives.Any(part => part.PartId == scene.FocusAssetId))))
+                issues.Add(new CourseValidationIssue(path, "invalid_film_focus", "每幕焦点必须引用本块的图形部件。"));
             if (!WatercolorFilmClock.HasUniqueSceneTitles(scenes))
             {
                 issues.Add(new CourseValidationIssue($"{path}.scenes", "invalid_film_scenes", "水彩动画须包含 2–6 幕且各幕标题互不相同。"));

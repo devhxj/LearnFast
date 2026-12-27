@@ -249,8 +249,8 @@ public sealed class CookPanelState
     public bool IsPaused { get; set; }
     public string? PauseReason { get; set; }
     public int MaxWriteConcurrency { get; set; } = 3;
-    public int TotalInputTokens { get; set; }
-    public int TotalOutputTokens { get; set; }
+    public long TotalInputTokens { get; set; }
+    public long TotalOutputTokens { get; set; }
     public decimal? KnownCostSpent { get; set; }
     public bool HasUnknownPriceUsage { get; set; } = true;
     public IReadOnlyList<long> AppliedGlobalSequences => _appliedGlobalSequences;

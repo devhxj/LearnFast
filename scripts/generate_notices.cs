@@ -45,6 +45,8 @@ foreach (var project in new[] { "LearnFast.App", "LearnFast.SpeechWorker" })
         .Single(dep => dep.GetProperty("name").GetString() == "Microsoft.NETCore.App.Runtime.win-x64");
     var runtimeVersion = runtime.GetProperty("version").GetString()!.TrimStart('[').Split(',')[0];
     AddPackage($"Microsoft.NETCore.App.Runtime.win-x64/{runtimeVersion}");
+    if (project == "LearnFast.App")
+        AddPackage("Microsoft.Web.WebView2/" + XDocument.Load(propsPath).Descendants("WebViewVersion").Single().Value);
     if (project == "LearnFast.SpeechWorker")
         AddPackage("org.k2fsa.sherpa.onnx/" + XDocument.Load(propsPath).Descendants("SherpaVersion").Single().Value);
 

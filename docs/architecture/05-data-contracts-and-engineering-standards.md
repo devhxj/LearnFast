@@ -265,6 +265,8 @@
 
 ## 第三方许可
 
+Windows 的独立课件浏览窗口使用 Microsoft.Web.WebView2 1.0.4443.33 包内的 Win32 头文件和静态加载器，BSD-3-Clause，打包工具自动附带该包的 LICENSE.txt 与 NOTICE.txt。浏览器运行时由 Windows 提供。音视频读取调用系统 Media Foundation，不分发外部解码器。
+
 分发前逐一核对下表，并遵守三条随包要求：一是构建时自动生成**第三方许可全文文件**，列出包内全部依赖的名称、版本、许可和全文并随安装目录分发；二是对任何从宽松许可上游改编的文件，在声明清单与文件头**逐处列明来源**；三是 `scripts/package_release.cs` 把仓库根目录的 `LICENSE` 和 `NOTICE.md` 以 `LICENSE.txt`、`NOTICE.txt` 放进分发包，`scripts/verify_publish.cs --dist` 校验它们存在，发布页上二进制与同一标签的源码放在一处（GitHub Release 会自动附上源码包）。
 
 | 组件 | 许可 | 注意 |

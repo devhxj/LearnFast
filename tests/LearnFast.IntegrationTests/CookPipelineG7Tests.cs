@@ -129,6 +129,14 @@ public sealed class CookPipelineG7Tests
             Assert.Equal(callsBefore, fakeClient.TotalCalls);
             Assert.True(rerun.ReusedUnitsSkipped >= 7); // plan + 2*(lesson+exercises+cards)
 
+            var restored = (await AtomicJsonStore.ReadAsync(usagePath, ContractsJsonContext.Default.CookUsageSummaryPayload, TestContext.Current.CancellationToken)).Value;
+            Assert.NotNull(restored);
+            Assert.NotEmpty(restored.ByRole);
+            Assert.Equal(usage.ByRole.OrderBy(pair => pair.Key), restored.ByRole.OrderBy(pair => pair.Key));
+            Assert.Equal(usage.TotalInputTokens, restored.TotalInputTokens);
+            Assert.Equal(usage.TotalOutputTokens, restored.TotalOutputTokens);
+            Assert.True(restored.HasUnknownPriceUsage);
+
             // 4. 无工具调用模型回退路径（SupportsTools = false）。
             var noToolClient = new ScriptedCookFakeChatClient("cit_s01_p1", "s01", seedText);
             var noToolRunner = new CookPipelineRoleRunner(() => noToolClient, validator);

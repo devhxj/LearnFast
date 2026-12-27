@@ -26,6 +26,20 @@ public sealed record EnhancersConfigPayload
     public EnhancerProviderCardPayload OnlineAsr { get; init; } = new();
     public EnhancerProviderCardPayload Tts { get; init; } = new();
 
+    /// <summary>按配置卡标识读取，视图不根据展示文字推断供应商类型。</summary>
+    public EnhancerProviderCardPayload Card(string id) => id switch
+    {
+        "vision" => Vision, "image_gen" => ImageGeneration, "online_asr" => OnlineAsr, "tts" => Tts,
+        _ => throw new ArgumentOutOfRangeException(nameof(id))
+    };
+
+    public EnhancersConfigPayload WithCard(string id, EnhancerProviderCardPayload value) => id switch
+    {
+        "vision" => this with { Vision = value }, "image_gen" => this with { ImageGeneration = value },
+        "online_asr" => this with { OnlineAsr = value }, "tts" => this with { Tts = value },
+        _ => throw new ArgumentOutOfRangeException(nameof(id))
+    };
+
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }

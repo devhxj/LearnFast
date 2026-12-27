@@ -24,6 +24,9 @@ public sealed record LlmProviderConfigPayload
     public decimal? OutputPricePerMillion { get; init; }
     public decimal? CachedInputPricePerMillion { get; init; }
     public string PriceSource { get; init; } = LearnFastDomainConstants.PriceSources.Unknown;
+    public long? MaxRunTokens { get; init; }
+    public decimal? MaxRunCost { get; init; }
+    public decimal? MaxDailyCost { get; init; }
     public string? PriceVerifiedDate { get; init; }
 
     [JsonExtensionData]
@@ -140,6 +143,7 @@ public sealed record CookUsageSummaryPayload
     public long TotalOutputTokens { get; init; }
     public long TotalCachedInputTokens { get; init; }
     public decimal? KnownCostSpent { get; init; }
+    public Dictionary<string, decimal> DailyCosts { get; init; } = new(StringComparer.Ordinal);
     public bool HasUnknownPriceUsage { get; init; }
     public Dictionary<string, CookRoleUsagePayload> ByRole { get; init; } = [];
 

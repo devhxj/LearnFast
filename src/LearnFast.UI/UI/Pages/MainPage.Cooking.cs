@@ -114,10 +114,25 @@ public sealed partial class MainPage
         });
     }
 
-    private async Task RecognizePageAsync(string sourceId, int pageNo)
+    private async Task RecognizePageAsync(string sourceId, int pageNo, bool vision = false)
     {
         if (_runtime is null || _draftCourseId is null || _review is not { } review) return;
         var before = review.SelectedPage;
+        if (vision)
+        {
+            if (before?.ImagePath is not { } image || !_runtime.BuildCapabilitySnapshot().VisionAvailable) return;
+            var courseDir = _runtime.CourseRepository.GetCourseDirectory(_draftCourseId);
+            var path = LearnFast.Core.Security.PathSandbox.ResolveSafePath(courseDir, $"sources/{sourceId}/{image}");
+            var text = await _runtime.Enhancers.TranscribePageAsync(await File.ReadAllBytesAsync(path));
+            if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException(AppStrings.Get("share.vision_title"));
+            DispatchUi(() =>
+            {
+                if (review != _review || !ReferenceEquals(before, review.SelectedPage)) return;
+                review.ReplaceText(sourceId, pageNo, text);
+                _workflowVersion.Value++;
+            });
+            return;
+        }
         var lines = await _runtime.Ingest.ReOcrRegionAsync(_draftCourseId, sourceId, pageNo);
         DispatchUi(() =>
         {
@@ -166,10 +181,19 @@ public sealed partial class MainPage
         panel.PauseReason = null;
         NavigateTo(TabCookPanel);
         var subscriptions = new List<IDisposable>();
+        BudgetLedger? budget = null;
+        void ShowUsage()
+        {
+            if (budget is null) return;
+            panel.TotalInputTokens = budget.TotalInputTokens;
+            panel.TotalOutputTokens = budget.TotalOutputTokens;
+            panel.HasUnknownPriceUsage = budget.HasUnknownPriceUsage;
+            panel.KnownCostSpent = budget.KnownCostSpent;
+        }
         void Subscribe<T>(string channel, Func<T, bool> apply) =>
             subscriptions.Add(runtime.EventBus.Subscribe<T>(channel, evt => DispatchUi(() =>
             {
-                if (ReferenceEquals(panel, _panel) && apply(evt)) _workflowVersion.Value++;
+                if (ReferenceEquals(panel, _panel) && apply(evt)) { ShowUsage(); _workflowVersion.Value++; }
             })));
         try
         {
@@ -187,10 +211,18 @@ public sealed partial class MainPage
                     evt => evt.RunId == panel.RunId && panel.ApplyAgentEvent(evt));
 
             foreach (var source in sources) await runtime.CourseRepository.SaveSourceAsync(id, source, cancellation.Token);
+            var date = CourseWorkspace.LocalDate(DateTimeOffset.UtcNow);
+            var other = config.MaxDailyCost.HasValue
+                ? await runtime.CourseRepository.ReadOtherRunCostsAsync(date, id, panel.RunId, cancellation.Token) : 0;
+            var pricing = new ModelPricing(config.InputPricePerMillion, config.OutputPricePerMillion,
+                config.CachedInputPricePerMillion, config.PriceSource, config.PriceVerifiedDate);
+            budget = new BudgetLedger(pricing, config.MaxRunTokens, config.MaxRunCost, config.MaxDailyCost, other, date);
+            request = request with { Budget = budget };
             var runner = runtime.CreateCookOrchestrator(sources);
             var result = await runner.RunAsync(request, cancellation.Token);
             DispatchUi(() =>
             {
+                ShowUsage();
                 if (result.Outline is { } outline)
                 {
                     _editableOutline = outline;

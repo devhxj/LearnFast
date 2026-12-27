@@ -146,6 +146,13 @@ public sealed class CookOrchestrator
             throw new InvalidOperationException($"课程 {request.CourseId} 正在执行做熟运行，同一课程同时只允许一个运行实例。");
         try
         {
+            var usage = (await AtomicJsonStore.ReadAsync(usageJsonPath, ContractsJsonContext.Default.CookUsageSummaryPayload, cancellationToken).ConfigureAwait(false)).Value;
+            if (usage is not null)
+            {
+                if (usage.RunId != request.RunId) throw new InvalidDataException(nameof(usage.RunId));
+                budget.Restore(usage);
+                foreach (var pair in usage.ByRole) roleUsage[pair.Key] = pair.Value;
+            }
             // 规划、审批和断点续跑共用同一个事件文件，序号取最后一条已持久化记录。
             if (File.Exists(eventsPath) && File.ReadLines(eventsPath).LastOrDefault(line => !string.IsNullOrWhiteSpace(line)) is { } last)
                 eventSeq = JsonSerializer.Deserialize(last, ContractsJsonContext.Default.CookEventLogEntryPayload)?.Sequence
@@ -711,7 +718,7 @@ public sealed class CookOrchestrator
                 || outcome.ErrorMessage?.Contains("限流", StringComparison.Ordinal) == true;
             if (is429)
             {
-                if (attempt < maxRateLimitRetries)
+                if (attempt < maxRateLimitRetries && budget.CheckBeforeNextCall().Allowed)
                 {
                     await Task.Delay(backoff * (attempt + 1), cancellationToken).ConfigureAwait(false);
                     continue;
@@ -918,6 +925,7 @@ public sealed class CookOrchestrator
             TotalOutputTokens = budget.TotalOutputTokens,
             TotalCachedInputTokens = budget.TotalCachedInputTokens,
             KnownCostSpent = budget.KnownCostSpent,
+            DailyCosts = budget.DailyCosts,
             HasUnknownPriceUsage = budget.HasUnknownPriceUsage,
             ByRole = roleUsage.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal)
         };

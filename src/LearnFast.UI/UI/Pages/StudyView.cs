@@ -268,8 +268,19 @@ public sealed class StudyView : Component
 
         root.Children.Add(bodyRow);
         if (State.Mode != StudyWalkMode.Reading && !State.CurrentStepHasBlockingAsk)
-            foreach (var card in PracticeCards)
+        {
+            var next = PracticeCards.FirstOrDefault(c => !State.ConceptState.UsedExerciseIds.Contains(c.Exercise.Id));
+            if (State.ConceptState.NeedsReteach && next is not null)
+            {
+                var explanation = next.Exercise.Hints.FirstOrDefault() ?? State.Lesson.Steps.SelectMany(step => step)
+                    .FirstOrDefault(block => block.Type == LearnFastDomainConstants.BlockTypes.Text)?.Markdown;
+                root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("study.retry_concept") + " " + explanation, UiTone.Info));
+            }
+            else if (LearnFast.Core.Scheduling.ConceptMasteryTracker.IsMastered(State.ConceptState))
+                root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("study.mastered"), UiTone.Success));
+            foreach (var card in PracticeCards.OrderByDescending(c => State.ConceptState.NeedsReteach && c == next))
                 root.Children.Add(ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), () => OnStateChanged?.Invoke(), () => OnAnswerFocus?.Invoke(card)));
+        }
         return root;
     }
 
@@ -438,7 +449,8 @@ public sealed class StudyView : Component
                     }
                 });
 
-                filmBox.Children.Add(WatercolorIllustrations.FilmFrameArt(p, frame.SceneIndex, frame.GlobalFrame, widthPx: layout.IsCompactPhone ? 250 : 300, heightPx: layout.IsCompactPhone ? 184 : 218));
+                if (WatercolorIllustrations.FilmFrameArt(p, b, frame, widthPx: layout.IsCompactPhone ? 250 : 300,
+                    heightPx: layout.IsCompactPhone ? 184 : 218) is { } frameArt) filmBox.Children.Add(frameArt);
 
                 if (scene is not null)
                 {

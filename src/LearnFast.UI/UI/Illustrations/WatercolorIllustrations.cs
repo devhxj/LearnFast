@@ -1,6 +1,12 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using AwAUI.Svg;
+using LearnFast.App.State;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Core.Watercolor;
+using LearnFast.Core.Validation;
+using LearnFast.Core.Diagrams;
 using AwAUI.UI;
 using LearnFast.App.UI.Styles;
 
@@ -110,11 +116,26 @@ public static class WatercolorIllustrations
             : new Div { Style = $"width: {widthPx}px; height: {heightPx}px; border-radius: 14px; background-color: {p.Paper};" };
     }
 
-    /// <summary>渲染 8 FPS 水彩课本实时旋转动画帧（旋转角随帧平滑推进）。</summary>
-    public static Node FilmFrameArt(ThemePalette p, int sceneIndex, int globalFrame, int widthPx = 280, int heightPx = 204)
+    /// <summary>焦点只解析当前动画的图元或显式内置对象。旧课件缺少关联时仍展示旁白。</summary>
+    public static Node? FilmFrameArt(ThemePalette p, ContentBlockPayload block, FilmFrameState frame,
+        int widthPx = 280, int heightPx = 204)
     {
-        var angle = (30.0 + sceneIndex * 45.0 + globalFrame * 12.0) % 360.0;
-        return UnitCircleArt(p, angle, widthPx, heightPx);
+        if (block.Scenes is not { Count: > 0 } scenes || (uint)frame.SceneIndex >= scenes.Count) return null;
+        var scene = scenes[frame.SceneIndex];
+        if (LessonContent.ResolveDiagram(block) is { } spec && spec.Primitives.Any(part => part.PartId == scene.Focus))
+        {
+            // 数学坐标的旋转方向与 SVG 的 y 轴方向相反。
+            var markup = DiagramSerializer.RenderToSvg(spec, BuiltinWatercolorObjects.ToCorePalette(p.ModeId),
+                scene.Focus, frame with { RotationDeg = -frame.RotationDeg });
+            return SvgDocument.TryParse(markup, out var doc, out _) && doc is not null
+                ? new Svg(doc) { Width = widthPx, Height = heightPx } : null;
+        }
+        if (block.Kind != LearnFastDomainConstants.AssetSourceKinds.Builtin || block.Variant != "unit_circle") return null;
+        var angle = scenes.Take(frame.SceneIndex + 1).LastOrDefault(s => s.Action == LearnFastDomainConstants.FilmActions.Spin)?.RotationDegrees ?? 0;
+        if (scene.Action == LearnFastDomainConstants.FilmActions.Spin && frame.SceneLocalFrame < frame.SceneTotalFrames - 1)
+            angle = frame.RotationDeg;
+        var scale = frame.Scale * (1.0 + 0.04 * frame.GlowIntensity);
+        return UnitCircleArt(p, angle, (int)Math.Round(widthPx * scale), (int)Math.Round(heightPx * scale));
     }
 
     /// <summary>渲染无黑框圆融水彩晕染课本封面插画（晴空水彩晕 + 单位圆 + 朝阳 + 青山）。</summary>

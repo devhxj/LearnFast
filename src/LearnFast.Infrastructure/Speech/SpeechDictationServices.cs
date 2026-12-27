@@ -117,10 +117,14 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
 
     private readonly string? _dataDirectory;
 
-    public HybridSpeechRecognizer(Func<AsrConfigPayload> configProvider, HttpClient? httpClient = null, string? dataDirectory = null)
+    private readonly Func<AsrConfigPayload> _fileConfig;
+
+    public HybridSpeechRecognizer(Func<AsrConfigPayload> configProvider, HttpClient? httpClient = null,
+        string? dataDirectory = null, Func<AsrConfigPayload>? fileConfig = null)
     {
         ArgumentNullException.ThrowIfNull(configProvider);
         _configProvider = configProvider;
+        _fileConfig = fileConfig ?? configProvider;
         _dataDirectory = dataDirectory;
         if (httpClient is null)
         {
@@ -166,7 +170,7 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
         IReadOnlyList<string>? hotwords = null,
         CancellationToken cancellationToken = default)
     {
-        var cfg = _configProvider();
+        var cfg = _fileConfig();
         if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
         {
             var model = LocalSpeechWorker.Locate(cfg.LocalModelDir, LocalSpeechWorker.Offline, _dataDirectory);

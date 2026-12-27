@@ -1,4 +1,5 @@
 using LearnFast.Contracts;
+using LearnFast.Contracts.Cook;
 
 namespace LearnFast.Infrastructure.Cook;
 
@@ -30,16 +31,20 @@ public sealed class BudgetLedger
     private readonly long? _maxRunTokens;
     private readonly decimal? _maxRunCost;
     private readonly decimal? _maxDailyCost;
-    private decimal _dailyCostSpentBeforeRun;
+    private readonly decimal _dailyCostSpentBeforeRun;
+    private readonly string _date;
+    private Dictionary<string, decimal> _dailyCosts = new(StringComparer.Ordinal);
+    public Dictionary<string, decimal> DailyCosts { get { lock (_gate) return new(_dailyCosts, StringComparer.Ordinal); } }
 
     public BudgetLedger(
         ModelPricing pricing,
         long? maxRunTokens = null,
         decimal? maxRunCost = null,
         decimal? maxDailyCost = null,
-        decimal dailyCostSpentBeforeRun = 0m)
+        decimal dailyCostSpentBeforeRun = 0m, string? localDate = null)
     {
         _pricing = pricing;
+        _date = localDate ?? DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         _maxRunTokens = maxRunTokens;
         _maxRunCost = maxRunCost;
         _maxDailyCost = maxDailyCost;
@@ -52,6 +57,20 @@ public sealed class BudgetLedger
     public decimal? KnownCostSpent { get; private set; } = 0m;
     public bool HasUnknownPriceUsage { get; private set; }
     public string PriceSource => _pricing.Source;
+
+    /// <summary>以持久化账本为准。恢复同一实例时覆盖计数，审批、暂停和重开都不会重复扣费。</summary>
+    internal void Restore(CookUsageSummaryPayload previous)
+    {
+        lock (_gate)
+        {
+            TotalInputTokens = previous.TotalInputTokens;
+            TotalOutputTokens = previous.TotalOutputTokens;
+            TotalCachedInputTokens = previous.TotalCachedInputTokens;
+            HasUnknownPriceUsage = previous.HasUnknownPriceUsage;
+            KnownCostSpent = previous.KnownCostSpent;
+            _dailyCosts = new(previous.DailyCosts, StringComparer.Ordinal);
+        }
+    }
 
     public void RecordCall(int inputTokens, int outputTokens, int cachedInputTokens = 0)
     {
@@ -68,6 +87,7 @@ public sealed class BudgetLedger
                 return;
             }
 
+            cachedInputTokens = Math.Clamp(cachedInputTokens, 0, Math.Max(0, inputTokens));
             var billableUncached = Math.Max(0, inputTokens - Math.Max(0, cachedInputTokens));
             var cachedRate = _pricing.CachedInputPerMillion ?? _pricing.InputPerMillion!.Value;
             var callCost =
@@ -75,7 +95,8 @@ public sealed class BudgetLedger
                 + Math.Max(0, cachedInputTokens) / 1_000_000m * cachedRate
                 + Math.Max(0, outputTokens) / 1_000_000m * _pricing.OutputPerMillion!.Value;
 
-            KnownCostSpent = (KnownCostSpent ?? 0m) + callCost;
+            if (!HasUnknownPriceUsage) KnownCostSpent = (KnownCostSpent ?? 0m) + callCost;
+            _dailyCosts[_date] = _dailyCosts.GetValueOrDefault(_date) + callCost;
         }
     }
 
@@ -89,6 +110,8 @@ public sealed class BudgetLedger
                 return new BudgetDecision(false, $"已达单次运行 Token 预算上限（{totalTokens}/{tokenLimit}）。");
             }
 
+            if ((_maxRunCost.HasValue || _maxDailyCost.HasValue) && (!_pricing.IsKnown || HasUnknownPriceUsage))
+                return new BudgetDecision(false, "存在未知价格，无法按金额限制费用。请检查单价或改用 Token 上限。");
             if (KnownCostSpent is { } spent)
             {
                 if (_maxRunCost is { } runLimit && spent >= runLimit)
@@ -96,9 +119,9 @@ public sealed class BudgetLedger
                     return new BudgetDecision(false, $"已达单次运行金额预算上限（{spent:F4}/{runLimit:F4}）。");
                 }
 
-                if (_maxDailyCost is { } dailyLimit && _dailyCostSpentBeforeRun + spent >= dailyLimit)
+                if (_maxDailyCost is { } dailyLimit && _dailyCostSpentBeforeRun + _dailyCosts.GetValueOrDefault(_date) >= dailyLimit)
                 {
-                    return new BudgetDecision(false, $"已达全局每日金额上限（{_dailyCostSpentBeforeRun + spent:F4}/{dailyLimit:F4}）。");
+                    return new BudgetDecision(false, $"已达全局每日金额上限（{_dailyCostSpentBeforeRun + _dailyCosts.GetValueOrDefault(_date):F4}/{dailyLimit:F4}）。");
                 }
             }
 

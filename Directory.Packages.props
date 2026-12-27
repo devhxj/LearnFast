@@ -1,5 +1,6 @@
 <Project>
   <PropertyGroup>
+    <WebViewVersion>1.0.4443.33</WebViewVersion>
     <SherpaVersion>2.0.4</SherpaVersion>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>

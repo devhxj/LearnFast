@@ -21,6 +21,7 @@ public sealed class IngestReviewView : Component
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action? OnStateChanged { get; init; }
     public Action? OnProceedToOutline { get; init; }
+    public Action<string, int>? OnVisionPage { get; init; }
     public Action<string, int>? OnReOcrPage { get; init; }
 
     protected override Node Build()
@@ -182,6 +183,8 @@ public sealed class IngestReviewView : Component
         var leftGroup = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;" };
         leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.move_up"), UiButtonVariant.Secondary, () => { ReviewState.MovePageOrder(srcId, pageNo, -1); OnStateChanged?.Invoke(); }, compact: true));
         leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.move_down"), UiButtonVariant.Secondary, () => { ReviewState.MovePageOrder(srcId, pageNo, +1); OnStateChanged?.Invoke(); }, compact: true));
+        if (OnVisionPage is not null)
+            leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.vision_title"), UiButtonVariant.Secondary, () => OnVisionPage(srcId, pageNo), compact: true));
         leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.reocr"), UiButtonVariant.Secondary, () => OnReOcrPage?.Invoke(srcId, pageNo), compact: true));
         var isExcluded = page.Status == LearnFastDomainConstants.SourcePageStatuses.Excluded;
         leftGroup.Children.Add(UiPrimitives.Button(p, layout, isExcluded ? AppStrings.Get("ingest.restore") : AppStrings.Get("ingest.exclude"), UiButtonVariant.TintDanger, () => { ReviewState.ToggleExcludePage(srcId, pageNo); OnStateChanged?.Invoke(); }, compact: true));

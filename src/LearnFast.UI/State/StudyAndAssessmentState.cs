@@ -297,7 +297,7 @@ public sealed class StudyPageState
         WatercolorFilmClock.GetTotalFrames(Scenes(block), Manifest.Language);
 
     private static FilmSceneSpec[] Scenes(ContentBlockPayload block) => (block.Scenes ?? [])
-        .Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? LearnFastDomainConstants.FilmActions.Still))
+        .Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? LearnFastDomainConstants.FilmActions.Still, RotationDegrees: s.RotationDegrees))
         .ToArray();
 
     public FilmFrameState EvaluateFilmFrame(ContentBlockPayload filmBlock, bool reducedMotion = false)
