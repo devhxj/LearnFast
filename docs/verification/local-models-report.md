@@ -2,7 +2,11 @@
 
 [文档导航](../architecture/README.md) · [验证清单与闸门](../architecture/06-verification-roadmap-and-acceptance-gates.md) · [M0 验证报告](m0-report.md) · [离线加固报告](offline-hardening-report.md)
 
-> 记录原则：仅记录已实际执行的下载、校验和推理结果。语音识别与合成没有跑真实推理，因为应用的语音引擎尚未接入；这类事项单独列在「未执行」。
+## Linux x64 更新（2026-12-27）
+
+Ubuntu 24.04 CI 已在真实权重上验证 BGE、Silero VAD、Kokoro、Zipformer 和 SenseVoice。见 [Linux 测量记录](linux-0.1.0.md)。后面的 12 月 26 日结论保留当时的测试范围。
+
+Linux 包内的 `speech/` 提供独立解码器。按下表目录名把权重放在数据目录或可执行程序旁的 `models/` 中。Kokoro 上游解压目录需要加 `sherpa-onnx-` 前缀，并保留音色、语言数据和词典。使用 `./LearnFast --speech-test` 可运行本地语音验证。下载来源与哈希检查见 [语音验证步骤](../../.github/actions/test-speech/action.yml) 和 [检索验证步骤](../../.github/workflows/linux.yml)。
 
 ## 结论（2026-12-26 · 更新：检索嵌入/重排与 Silero VAD 已接入应用并实测通过）
 

@@ -27,6 +27,8 @@ public sealed partial class Phase3WorkspaceView : Component
     public Action? OnFitFsrs { get; init; }
     public Action? OnResetFsrs { get; init; }
 
+    private string _url = string.Empty;
+
     protected override Node Build()
     {
         var p = Palette;
@@ -34,21 +36,20 @@ public sealed partial class Phase3WorkspaceView : Component
         var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 2}px; width: 100%;" };
         root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("phase3.title")));
 
-        var url = string.Empty;
         var field = new Input
         {
             Style = $"padding:10px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border}; width:100%;",
-            OnInput = ev => url = ev.Value ?? string.Empty
+            Value = _url, OnInput = ev => _url = ev.Value ?? string.Empty
         };
         var lmsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
-        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Primary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Moodle, url)));
-        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Secondary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Canvas, url)));
+        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Primary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Moodle, _url)));
+        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Secondary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Canvas, _url)));
         if (OnBrowseLms is not null)
         {
             lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.login"), UiButtonVariant.Secondary,
-                () => OnBrowseLms(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Moodle, url)));
+                () => OnBrowseLms(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Moodle, _url)));
             lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.login"), UiButtonVariant.Secondary,
-                () => OnBrowseLms(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Canvas, url)));
+                () => OnBrowseLms(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Canvas, _url)));
         }
         root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.lms_heading"), subtitle: AppStrings.Get("action.lms_url"), children: [field, lmsRow]));
 

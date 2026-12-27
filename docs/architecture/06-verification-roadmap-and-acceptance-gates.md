@@ -2,6 +2,8 @@
 
 [文档导航](README.md) · [运行机制](04-module-architecture-and-boundaries.md) · [工程约定](05-data-contracts-and-engineering-standards.md) · [Android 与响应式适配](07-android-and-responsive-adaptation.md)
 
+**2026-12-27 平台调整**　v0.1.0 首发 Linux x64。下列历史批次与原始 Windows 验证目标保留用于追溯。Linux 命令、实测指标与未测项见 [Linux 验证记录](../verification/linux-0.1.0.md)。
+
 ## M0 技术验证
 
 写功能之前先做一轮技术验证，一到两周。每一项都有明确的通过标准。不通过的要在这里记录结论和替代方案，并回写到对应文档。
@@ -170,7 +172,7 @@ flowchart LR
 
 1. **本地提交门禁（Fast Gate，目标 < 2 分钟）。** 执行 G1（`dotnet build --no-restore` 零警告）与 `LearnFast.Tests` 全量单元测试（判分、FSRS-6、掌握度、今日计划、校验器、安全分类器）。
 2. **合入门禁（Merge Gate，每次 PR 必跑）。** 执行 G1 + G2 全量测试（含 `LearnFast.IntegrationTests`）、G3 红队与兼容性负面测试、G4 `AwAUI.Headless` 页面渲染与视觉性质断言、G7 `LEARNFAST_FAKE_AI=1` 端到端基线回归、仓库密钥格式扫描（覆盖主流 API Key / JWT / 私钥特征），以及 G6 文档改动核对。
-3. **发布门禁（Release Gate，打标签与改动原生依赖时必跑）。** 构建 `win-x64`（默认 AVX2 包与无 AVX2 兼容核心包）NativeAOT Release 产物：校验 `IL2xxx`/`IL3xxx` 裁剪与动态代码告警数为 `0`；断言白名单文件（`LearnFast.exe`、必需原生库、内置示例课、自动生成的第三方许可全文）存在且黑名单文件（`LearnFast.App.dll`、`coreclr.dll`、`.pdb` 泄漏密钥）不存在；在隔离临时目录运行 `LearnFast.exe --smoke-test`；校验包哈希一致性与 Ed25519 更新签名流程。
+3. **发布门禁**　Linux 在 Ubuntu 24.04 编译主程序和语音进程，检查零告警、ELF、许可、哈希、双进程自检和 Xvfb 窗口。发布分支另用独立下载的真实权重跑检索和语音测试。签名清单绑定版本、提交与归档摘要。发布后从 GitHub Release 下载原包，使用仓库公钥独立验签并重复解压验证。
 
 ## 改动与测试的对应关系
 
@@ -187,7 +189,7 @@ flowchart LR
 | 检索 | 配置切换、重建索引、事务失败回滚、没有嵌入时的词法检索 |
 | 语音 | 普通话与英语口述的字错率、中间结果的延迟、静音误触发。中文朗读的试听、缓存命中、边生成边播放 |
 | 界面 | 学习页、做熟面板、读取检查、复习和模拟考的无头渲染 |
-| 依赖与分发 | 重新发布 Windows x64 NativeAOT，检查告警，跑发布产物的自检 |
+| 依赖与分发 | 重新发布目标平台 NativeAOT，检查告警，跑发布产物的自检 |
 
 ## 风险登记
 
@@ -212,7 +214,7 @@ flowchart LR
 
 | 事项 | 选项 | 默认 |
 |---|---|---|
-| 首发平台 | Windows x64 优先，或三平台同时 | Windows x64 优先。架构上保留三平台，发布流程沿用 novelist |
+| 首发平台 | Linux x64 | v0.1.0 先发 Linux，其他平台单独验收 |
 | 「event harness」的含义 | 事件驱动的 Harness，即隔离的运行实例加进程内事件总线。或某个具体的项目 | 前者 |
 | AVX2 | 安装包默认要求 AVX2，或不要求 | 要求，另出不要求 AVX2 的核心包，以兼顾 OCR 的速度 |
 | 公式引擎 | Arc RaTeX 加上游原生库，或自研 TeX 子集排版 | 前者，V3 通过后确定 |

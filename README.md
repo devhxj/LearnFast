@@ -7,9 +7,9 @@
 <p>把讲义、课件、白板照片和讲课录音整理成本地课程包，打开就能直接学。</p>
 
 <p>
-  <a href="https://github.com/devhxj/LearnFast/actions/workflows/ci.yml"><img src="https://github.com/devhxj/LearnFast/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/devhxj/LearnFast/actions/workflows/linux.yml"><img src="https://github.com/devhxj/LearnFast/actions/workflows/linux.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/.NET-11.0%20NativeAOT-4A6B82?style=flat" alt=".NET 11 NativeAOT" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20x64-5B7A3B?style=flat" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20x64-5B7A3B?style=flat" alt="Linux x64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-C68B2C?style=flat" alt="AGPL-3.0-only" /></a>
 </p>
 
@@ -30,7 +30,7 @@
 设计之初定下了一条原则，**只要有一个普通文本模型，配合本机自带的识别、判分、调度和本地 SVG 绘图，所有功能就都必须能正常使用**。视觉理解、图像生成和在线语音都是可选项，由你按需逐项开启。不开它们，画面会朴素些，或者少一点自动化，但不会有任何功能因此失效。
 
 > [!NOTE]
-> **项目目前仍在早期阶段（2026-12-26）**。M0 技术验证以及一、二、三期的主要代码已经写完，全部工程编译通过，258 项自动化测试也在本机跑通（含本地 BGE 向量嵌入、BGE 重排与 Silero VAD 的真实 ONNX 权重端到端验收）。不过，真实桌面窗口的人工交互核对、接上真实的在线模型 API Key、接入 `sherpa-onnx` 语音识别/本地朗读引擎、连接真实的学习平台账号，以及编译 Android 安装包，这几项目前都还没有实测过。具体进展见[当前状态](#当前状态)。
+> **v0.1.0 首发平台为 Linux x64。** 可以用内置示例课离线试用。自己生成课程时请配置文本模型，本地语音与向量检索的权重需另行安装。见[快速开始](#快速开始)和[验证范围](docs/verification/linux-0.1.0.md)。
 
 ## 界面预览
 
@@ -57,7 +57,7 @@
 
 - **先核对原文，再开始生成**。支持导入 PDF（文本层与扫描页）、PPTX、DOCX、图片、字幕和纯文本，文档解析在独立的子进程里完成。正式生成前，会先展示识别结果供你核对，页图上标出文字框和置信度偏低的区域，你可以给公式补填 LaTeX、给插图加说明，也能调整页序、排除不需要的页面或重扫单页。只有确认过的页面才会用来生成课程。
 - **分阶段生成，随时暂停续跑**。整个生成流程由 Microsoft Agent Framework 的 Harness 和 Workflows 编排，依次完成规划、大纲确认、分别编写课程与习题、独立复核答案、组装和定稿。每一步都会按内容哈希保存缓存，中途停下可以从断点继续，运行期间也能随时查看进度和费用预算。
-- **每门课自带独立检索库**。课程目录下维护一份 `index.sqlite`，同时支持全文关键词检索（FTS5）与向量检索（`sqlite-vec`），合并排序后还预留了重排步骤。
+- **每门课自带独立检索库**。课程目录下维护一份 `index.sqlite`，同时支持全文关键词检索（FTS5）与向量检索（`sqlite-vec`），可选用本地 BGE 对合并结果重排。
 
 ### 学课、练习、复习与模考
 
@@ -69,17 +69,34 @@
 
 - **随时向导师提问**。看课时遇到不太理解的地方，可以直接在页边发起临时提问，也可以切到完整的导师对话（支持带资料检索或纯对话两种模式），回答同样附带原文引用。学习记忆分三层保存，凡是要写入课程或记忆的改动，都需要你逐条同意。
 - **稳妥地修改课程**。想调整已有课程时，程序会先列出修改计划，经你逐项确认后再保存；改得不满意可以通过三方合并撤销，也能随时翻看课程的历史版本。
-- **语音输入、朗读与可选增强**。输入框旁配有语音口述按钮，支持用课程里的专业词表纠正识别偏差；另外还准备了带缓存的本地朗读和录音离线转写（语音引擎尚未接入）。视觉理解、图像生成和在线语音都按项单独授权，没有开启时会自动回到纯文本与本地渲染方案。
+- **语音输入、朗读与可选增强**。输入框旁配有语音口述按钮，支持用课程里的专业词表纠正识别偏差；另外还准备了带缓存的本地朗读和录音离线转写（依赖另装的语音模型）。视觉理解、图像生成和在线语音都按项单独授权，没有开启时会自动回到纯文本与本地渲染方案。
 
 ### 学习平台、导出与多语言
 
-- **只读同步学习平台**。支持接入 Moodle 和 Canvas，只负责拉取课程资料，会拦截提交作业、作答和发帖等所有写入请求。学习日程可以导出为 `.ics` 日历文件。
+- **从学习平台获取资料**。Linux 通过系统浏览器打开 Moodle 或 Canvas 站点，你登录下载后，选择要导入的文件。应用不读取浏览器会话。学习日程可以导出为 `.ics` 日历文件。
 - **导出与课程包分享**。课程笔记、可打印试卷、CSV 表格和 Anki 牌组都可以直接导出，也能把整门课打包成 `.lfpack` 分享给别人；导入的外部课程包一律按非信任资料隔离处理。
 - **四种界面语言**。内置简体中文、日本語、한국어 和 English，既可以跟随系统语言，也能手动切换。简体中文界面显示「学得快」，其他语言显示 LearnFast。
 
 ## 快速开始
 
-本地构建需要 **.NET SDK 11.0.100**（已在 `global.json` 中锁定具体版本）和 **Windows x64** 环境。
+从 [GitHub Release](https://github.com/devhxj/LearnFast/releases/tag/v0.1.0) 下载 Linux x64 压缩包、校验文件和签名。正式包基于 Ubuntu 24.04 构建，无需安装 .NET。先按[签名验证步骤](docs/verification/linux-0.1.0.md#验证下载包)确认来源，再在下载目录执行以下命令。
+
+```bash
+sudo apt install zenity libsecret-1-0 gnome-keyring xdg-utils fonts-noto-cjk alsa-utils ffmpeg
+mkdir -p LearnFast-0.1.0
+sha256sum -c LearnFast-linux-x64.tar.gz.sha256
+tar -xzf LearnFast-linux-x64.tar.gz -C LearnFast-0.1.0
+cd LearnFast-0.1.0
+sha256sum -c SHA256SUMS.txt
+./LearnFast --smoke-test
+LEARNFAST_FAKE_AI=1 ./LearnFast
+```
+
+日常使用运行 `./LearnFast`。Zenity 提供文件选择，密钥持久化需要已解锁的 Secret Service。可选的 `alsa-utils` 用于录放音，FFmpeg 用于压缩音视频转写。默认配置在 `~/.config/LearnFast`，课程数据在 `~/.local/share/LearnFast`，可通过 XDG 环境变量调整。
+
+### 从源码运行
+
+构建需要 **.NET SDK 11.0.101**，发布 NativeAOT 还需 `clang` 和 `zlib1g-dev`。
 
 ```bash
 git clone https://github.com/devhxj/LearnFast.git
@@ -93,32 +110,30 @@ dotnet run --project src/LearnFast.App
 - **首次启动**会进入引导向导，带你选好数据目录、配置文本模型与口述设置，并载入一门内置的示例课程。
 - **没有 API Key 也能先试**，设置环境变量 `LEARNFAST_FAKE_AI=1` 后，整个应用会切换到内置的模拟模型，不联网也能完整体验一遍流程。
 - **常用启动参数**包括 `--software`（强制开启软件渲染）、`--smoke-test`（无窗口自检，通过时返回退出码 `0`）和 `--ingest-worker`（供文档解析子进程内部调用）。
-- **默认存储路径**在 Windows 上分别为 `%APPDATA%\LearnFast`（配置文件）和 `%LOCALAPPDATA%\LearnFast`（课程与学习数据）。
 
 ### NativeAOT 发布与自检
 
 ```bash
-dotnet publish src/LearnFast.App/LearnFast.App.csproj -c Release -r win-x64 -o artifacts/win-x64-aot
-dotnet run --file scripts/verify_publish.cs -- artifacts/win-x64-aot artifacts/win-x64-aot-publish.log
-artifacts/win-x64-aot/LearnFast.exe --smoke-test
+dotnet publish src/LearnFast.SpeechWorker -c Release -r linux-x64 -o artifacts/linux-x64/speech -warnaserror
+dotnet publish src/LearnFast.App -c Release -r linux-x64 -o artifacts/linux-x64 -warnaserror
+dotnet run --file scripts/generate_notices.cs -- artifacts/notices-linux.txt linux-x64
+dotnet run --file scripts/package_release.cs -- artifacts/linux-x64 artifacts/dist-linux-x64 artifacts/notices-linux.txt
+dotnet run --file scripts/verify_publish.cs -- artifacts/dist-linux-x64 --dist
+artifacts/dist-linux-x64/speech/LearnFast.SpeechWorker --smoke-test
+artifacts/dist-linux-x64/LearnFast --smoke-test
 ```
 
 ## 当前状态
 
-截至 **2026-12-26**，本机已经验证通过全部 8 个工程的零警告、零错误编译，以及 258 项自动化测试（单元测试 128 项，集成测试 130 项），其中包括关闭全部增强模型、仅用模拟文本模型的基线回归 G7，以及使用真实 `models/` 权重的本地 BGE 嵌入、BGE 重排与 Silero VAD 端到端集成测试。最近一次 Release `win-x64` NativeAOT 发布（`65.64 MB`）也通过了校验，没有出现 IL 裁剪或动态代码告警，`--smoke-test` 5/5 全部通过。
+Ubuntu 本机的 9 个工程构建零警告、零错误，284 项测试通过（128 项单元测试、156 项集成测试）。Linux NativeAOT 包含独立语音进程，主程序离线自检覆盖 7 项。详见 [Linux 验证记录](docs/verification/linux-0.1.0.md) 与 [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门)。
 
-每次合入代码和发布前，都会对照 [06 的七道验收闸门](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门)逐项检查（G1–G7，涵盖构建、全量测试、业务与安全、界面、性能、文档和基线回归）。下面这几块目前**还没有在真实环境里测过**，先把边界交代清楚，方便你评估它现在是否适合自己使用。
-
-- **桌面窗口与 Android 安装包**。目前的界面测试都跑在无窗口的 `AwAUI.Headless` 后端上，真实桌面窗口的打开效果、字体显示和交互细节还没有人工逐一核对；开发机上目前也没有安装 Android 工作负载，安装包尚未编译和上机测试。
-- **在线模型与真实学习平台**。五种在线 API 协议目前只验证过请求编码、安全拦截和模拟响应，还没有用真实 API Key 跑过线上请求，也没有实测过用 200 页真实讲义生成一门课需要花多少时间和费用。Moodle 与 Canvas 的只读同步同样只用模拟数据测过，还没有连过真实学校账号。
-- **语音引擎与真实硬件实测**。本地 BGE 向量嵌入、BGE 重排和 Silero VAD 已经接入组合根与设置页并通过真实权重端到端测试（缺省关闭以守 G7 基线），但语音识别库 `sherpa-onnx` 尚未随核心包一起分发，本地朗读（Kokoro）和录音转写（Zipformer / SenseVoice）也还没有接上真实解码引擎。真实环境下的口述字错率、朗读音质与延迟，以及扫描讲义和白板照片的 OCR 识别率，都还没有实测。
-- **许可原文与多语言细节**。第三方许可清单已经附带了 14 份完整的许可原文，其余部分依赖包在 NuGet 缓存里没有提供独立的许可文件；另外，服务层底层异常文本仍有少量中文。界面语言切换已支持即时同步宿主窗口标题，无需重启应用。
+X11 窗口、快捷键、文件选择和隔离的钥匙串与音频设备已验证。Ubuntu CI 用真实权重验证了检索、识别与朗读。真人麦克风字错率、真实扫描件识别率、Wayland 与物理相机、真实学校账户、在线模型密钥和 200 页付费制课仍待验证。下表保留各阶段当时的验证记录。
 
 ### 里程碑与验证报告
 
 | 阶段 | 内容 | 状态 | 验证报告 |
 |---|---|---|---|
-| M0 | 技术验证 V1–V15 | 完成（V1 真实桌面窗口启动待人工确认） | [M0](docs/verification/m0-report.md) |
+| M0 | 技术验证 V1–V15 | 分批验证，Linux 补测见上文 | [M0](docs/verification/m0-report.md) |
 | 一期 M1.1–M1.7 | 导入、读取检查、课程生成、学习、练习、复习、模拟考、今日、搜索、语音输入、设置 | 完成 | [M1.1/M1.2](docs/verification/m1-1-m1-2-report.md) · [M1.3](docs/verification/m1-3-report.md) · [M1.4](docs/verification/m1-4-report.md) · [M1.5](docs/verification/m1-5-report.md) · [M1.6](docs/verification/m1-6-report.md) · [M1.7](docs/verification/m1-7-report.md) |
 | 二期 M2.1 | 导师对话、页边提问、轻量学习记忆 | 完成 | [M2.1](docs/verification/m2-1-report.md) |
 | 二期 M2.2 | 增量修改课程、三方合并撤销、版本历史、多行输入框、全局快捷键 | 完成 | [M2.2](docs/verification/m2-2-report.md) |
@@ -129,14 +144,14 @@ artifacts/win-x64-aot/LearnFast.exe --smoke-test
 | CI 与发布打包 | GitHub Actions CI、AVX2 / 无 AVX2 双分发包、许可清单与原文内嵌、诊断本地化、原生文件对话框 | 完成 | [自动化验证](docs/verification/automated-completion-report.md) · [离线加固](docs/verification/offline-hardening-report.md) |
 | 全面代码评审与优化 | 统一外网地址校验、路径沙箱加固、并发与原子写入修复、关键路径性能优化 | 完成 | [代码评审](docs/verification/code-review-and-optimization-report.md) |
 | 水印木刻艺术界面与动效 | 「画中浮墨·无框诗卷」双主题活画卷、去框宣纸薄纱融合、原创矢量插画与 `AwA.Arc` 物理弹簧/呼吸动效 | 完成（无头实机渲染与隔帧动态验证通过；真实 GPU 窗口手测待做） | [界面设计](docs/verification/ui-alignment-redesign-report.md) |
-| 本地模型 | 六类模型下载到 `models/` 并逐个核验；嵌入、重排与 Silero VAD 已接入应用并实测通过 | 检索嵌入/重排/VAD 已接入（默认关守 G7）；`sherpa-onnx` ASR/TTS 待接入 | [本地模型](docs/verification/local-models-report.md) |
+| 本地模型 | 六类模型下载到 `models/` 并逐个核验；嵌入、重排与 Silero VAD 已接入应用并实测通过 | 检索、VAD 与独立语音进程已接入 | [本地模型](docs/verification/local-models-report.md) |
 
 ## 本地模型
 
 > [!NOTE]
-> **本地嵌入（BGE Small INT8）、本地重排（BGE Reranker Base INT8）与 Silero VAD 已接入应用与设置页。** 为守住 G7 纯词法基线，向量嵌入与重排默认关闭；当本地 `models/` 目录就绪时，可在设置页一键切换为本地混合检索与重排（实时生效）。语音识别（Zipformer / SenseVoice）与本地朗读（Kokoro）的 `sherpa-onnx` 运行库与解码链路仍在待接入状态。
+> **本地嵌入（BGE Small INT8）、本地重排（BGE Reranker Base INT8）与 Silero VAD 已接入应用与设置页。** 为守住 G7 纯词法基线，向量嵌入与重排默认关闭；当本地 `models/` 目录就绪时，可在设置页一键切换为本地混合检索与重排（实时生效）。Linux 包中的 `speech/` 提供 `sherpa-onnx` 运行库和独立解码进程，支持 Zipformer、SenseVoice 与 Kokoro。
 
-向量嵌入、结果重排、语音识别、静音检测和本地朗读，未来都会由本地 ONNX 模型完成。这些权重文件不会提交到 Git 仓库，开发时放在根目录的 `models/` 下（已在 `.gitignore` 中忽略），合计约 936 MB。各模型的来源仓库、锁定版本、SHA-256 校验值和单独测试记录，都整理在[本地模型验证报告](docs/verification/local-models-report.md)里。
+向量嵌入、结果重排、语音识别、静音检测和本地朗读，可由本地 ONNX 模型完成。将下列模型目录放在数据目录的 `models/` 下。这些权重文件不会提交到 Git 仓库，开发时放在根目录的 `models/` 下（已在 `.gitignore` 中忽略），合计约 936 MB。各模型的来源仓库、锁定版本、SHA-256 校验值和单独测试记录，都整理在[本地模型验证报告](docs/verification/local-models-report.md)里。
 
 <details>
 <summary>展开查看 6 类本地模型目录与上游许可</summary>
@@ -162,7 +177,8 @@ src/
   LearnFast.Infrastructure/   文件、SQLite、Git、模型客户端、文档解析、OCR、检索与课程生成编排
   LearnFast.Agent/            MAF Harness 工厂、工具注册表、各角色运行器与工作流
   LearnFast.UI/               共享界面层（服务装配、多语言文案、界面状态与平台适配，桌面与 Android 共用）
-  LearnFast.App/              Windows 桌面入口（窗口、页面、事件分发与 NativeAOT 发布）
+  LearnFast.App/              桌面入口、文件选择与 NativeAOT 发布
+  LearnFast.SpeechWorker/     语音识别和合成的独立 NativeAOT 进程
 tests/
   LearnFast.Tests/            领域与契约单元测试
   LearnFast.IntegrationTests/ 文件、SQLite、Git、检查点、模拟模型端到端测试与 AwAUI.Headless 界面测试
@@ -172,19 +188,19 @@ models/                       本地 ONNX 模型（不入库）
 docs/                         架构文档、验证报告、研讨记录、参考项目分析
 ```
 
-工程之间的依赖严格保持单向，依次为 `Contracts ← Core ← Agent / Infrastructure ← UI ← App`。`Contracts` 不依赖其他任何工程；`Core` 只依赖 `Contracts`，不引入界面框架和代理框架；`Agent` 在此基础上接入三个 Microsoft Agent Framework 包；`Infrastructure` 通过 `Core` 定义的接口与代理协作；`UI` 汇集前面四个工程，最终由 `App` 统一引用并作为 Windows 桌面入口启动。
+工程之间的依赖严格保持单向，依次为 `Contracts ← Core ← Agent / Infrastructure ← UI ← App`。`Contracts` 不依赖其他任何工程；`Core` 只依赖 `Contracts`，不引入界面框架和代理框架；`Agent` 在此基础上接入三个 Microsoft Agent Framework 包；`Infrastructure` 通过 `Core` 定义的接口与代理协作；`UI` 汇集前面四个工程，最终由 `App` 统一引用并作为桌面入口启动。
 
 | 组件 | 版本 | 用途 | 许可 |
 |---|---|---|---|
-| .NET SDK | 11.0.100 | 运行时与 NativeAOT | 工具链 |
-| AwAUI | 0.3.20 | 自绘界面、离屏后端、SVG | MIT |
-| AwA.Arc | 0.3.9 | Markdown、Mermaid、公式 | MIT |
+| .NET SDK | 11.0.101 | 运行时与 NativeAOT | 工具链 |
+| AwAUI | 0.3.27 | 自绘界面、离屏后端、SVG | MIT |
+| AwA.Arc | 0.3.11 | Markdown、Mermaid、公式 | MIT |
 | RaTeX | 1.0.0 | 公式排版原生库 | MIT |
 | Microsoft Agent Framework | 1.29.0 | Harness、Workflows、检查点 | MIT |
 | Sdcb.SimdPaddleOCR | 3.0.0 | 本地 OCR | Apache-2.0 |
-| bblanchon.PDFium.Win32 | 162.0.8230 | PDF 渲染与文本层 | MIT / BSD-3-Clause |
+| bblanchon.PDFium.Linux | 162.0.8230 | PDF 渲染与文本层 | MIT / BSD-3-Clause |
 | Microsoft.Data.Sqlite / sqlite-vec | 11.0.1 / 0.1.7-alpha.2.1 | 索引与向量存储 | MIT / Apache-2.0 |
-| Microsoft.ML.OnnxRuntime / Tokenizers | 1.32.0 / 2.0.0 | 本地嵌入与重排 | MIT |
+| Microsoft.ML.OnnxRuntime / Tokenizers | 1.32.0 / 3.0.0 | 本地嵌入与重排 | MIT |
 | LibGit2Sharp | 0.32.0 | 课程包版本历史 | MIT |
 
 完整的依赖清单与许可注意事项见 [05 · 第三方许可](docs/architecture/05-data-contracts-and-engineering-standards.md#第三方许可)。

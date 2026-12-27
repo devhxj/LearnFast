@@ -107,10 +107,8 @@ public static class WatercolorFilmClock
         var sceneFrames = counts[sceneIndex];
         var variant = reducedMotion ? 0 : (clampedFrame / 2) % HandDrawnVariants;
 
-        if (reducedMotion)
-        {
-            return new FilmFrameState(clampedFrame, sceneIndex, sceneFrames - 1, sceneFrames, 1.0, 1.0, 0, 1.0, 0, 0.25, 0);
-        }
+        // 减少动效时保留该幕最后一帧的几何关系，尤其是示意图的目标旋转角。
+        if (reducedMotion) cursor = sceneFrames - 1;
 
         // 前 7 帧描线入场，第 3 帧起 5 帧水彩晕开。
         var reveal = Math.Clamp(cursor / 7.0, 0.0, 1.0);

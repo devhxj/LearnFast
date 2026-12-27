@@ -368,7 +368,7 @@ public sealed partial class MainPage : Component
                 CalendarEvents = CalendarEvents ?? [],
                 FitResult = _liveFsrsFit ?? FsrsFitResult,
                 StatusMessage = _statusBanner.Value,
-                OnBrowseLms = LearnFast.Infrastructure.Lms.WindowsSchoolBrowser.Available
+                OnBrowseLms = LearnFast.Infrastructure.Lms.DesktopSchoolBrowser.Available
                     ? (platform, url) => RunUiAction(() => SyncLmsAsync(platform, url, interactive: true)) : null,
                 OnSyncLms = (platform, url) => RunUiAction(() => SyncLmsAsync(platform, url)),
                 OnExportIcs = () => RunUiAction(ExportIcsAsync),
@@ -944,7 +944,7 @@ public sealed partial class MainPage : Component
             OutputPricePerMillion = _runtime?.LlmConfig.OutputPricePerMillion,
             OnSelectScale = tier => _scaleTier.Value = tier,
             OnToggleSeedMode = seed => _topicSeedMode.Value = seed,
-            OnCapturePhoto = () => RunUiAction(CapturePhotoForCourseAsync),
+            OnCapturePhoto = _runtime?.MediaCapture.IsCameraCaptureAvailable == true ? () => RunUiAction(CapturePhotoForCourseAsync) : null,
             OnProceedToReview = () => RunUiAction(() => PrepareMaterialsAsync(_topicSeedMode.Value ? _seed : null,
                 _topicSeedMode.Value ? [] : _files.ToArray())),
             OnAdjustTopicWeight = (topicId, delta) =>

@@ -143,6 +143,7 @@ internal static class StringsJa
         ["share.tts_local"] = "HTTPS を空欄にすると端末で読み上げます。",
         ["share.image_prompt"] = "イラストの説明",
         ["share.image_save"] = "生成して PNG を保存",
+        ["phase3.pick_download"] = "ブラウザーでログインし、ダウンロードした教材を選択してください",
         ["phase3.login"] = "ログインして教材を取得",
         ["exercise.submit"] = "採点する",
         ["exercise.hint"] = "ヒント",

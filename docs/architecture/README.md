@@ -30,21 +30,21 @@ LearnFast（中文名「学得快」）是本地优先的桌面学习应用。�
 
 ## 事实基线
 
-以下事实在 2026-12-25 核对过版本、许可和源码。标「待验证」的条目已列入 [06 的 M0 清单](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证)。
+初次核对于 2026-12-25，2026-12-27 按 NuGet 索引与实际还原图更新。首发为 [Linux x64 v0.1.0](../verification/linux-0.1.0.md)。标「待验证」的条目已列入 [06 的 M0 清单](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证)。
 
 | 组件 | 版本 | 许可 | 核对结论 |
 |---|---|---|---|
-| .NET SDK | 11.0.100，本机已安装 | — | AwAUI、AwA.Arc、MAF 都以 net11.0 为目标 |
-| AwAUI | 0.3.20，2026-12-24 发布 | MIT | 自绘 UI 引擎，`.awaui` 加 CSS 动画，支持 NativeAOT。自带无窗口离屏后端 `AwAUI.Headless`，以及安全存储、文件选择、托盘、全局快捷键和媒体播放等平台服务 |
+| .NET SDK | 11.0.101，本机已安装 | — | AwAUI、AwA.Arc、MAF 都以 net11.0 为目标 |
+| AwAUI | 0.3.27 | MIT | 自绘 UI 引擎，`.awaui` 加 CSS 动画，支持 NativeAOT。自带无窗口离屏后端 `AwAUI.Headless`，以及安全存储、文件选择、托盘、全局快捷键和媒体播放等平台服务 |
 | AwAUI.Svg | 随 AwAUI 发布 | MIT | 支持图形、路径、线性与径向渐变、裁剪、透明度、变换、`use`/`symbol` 和位图。不支持文本、滤镜、蒙版、图案、标记 |
-| AwA.Arc | 0.3.9 | MIT | 61 个包，`net10.0;net11.0`，全部 `IsAotCompatible` 与 `IsTrimmable`。依赖 AwAUI 0.3.20 |
-| Arc StreamMark 与 Mermaid | 0.3.9 | MIT | 流式 Markdown 引擎。纯托管 Mermaid 引擎，24 种图表输出 SVG，不依赖浏览器和 Skia |
-| Arc StreamMark.RaTeX | 0.3.9 | MIT | LaTeX 公式排版的托管层，内嵌 KaTeX 字体（SIL OFL），需要原生库 `libratex_ffi`。Arc 官方只发布了 macOS arm64 的原生包 |
-| 上游 RaTeX | 1.0.0，Sylinko/RaTeX.Net | 许可证为包内文件，正文待核对 | 含 win-x64、linux-x64、linux-arm64、osx-x64、osx-arm64 五个平台的原生库。在 Windows 上驱动 Arc 公式渲染的效果待验证 |
+| AwA.Arc | 0.3.11 | MIT | 与 AwAUI 0.3.27 一同通过 Linux x64 NativeAOT 构建 |
+| Arc StreamMark 与 Mermaid | 0.3.11 | MIT | 流式 Markdown 引擎。纯托管 Mermaid 引擎，24 种图表输出 SVG，不依赖浏览器和 Skia |
+| Arc StreamMark.RaTeX | 0.3.11 | MIT | LaTeX 公式排版的托管层，内嵌 KaTeX 字体（SIL OFL），需要原生库 `libratex_ffi`。Arc 官方只发布了 macOS arm64 的原生包 |
+| 上游 RaTeX | 1.0.0，Sylinko/RaTeX.Net | MIT | Linux 使用 `libratex_ffi.so`，主程序自检包括原生公式排版 |
 | Microsoft Agent Framework | 1.29.0，`Microsoft.Agents.AI`、`.Workflows`、`.Harness` | MIT | 2026-04-02 发布 1.0。工程声明 `IsAotCompatible`。Workflows 带事件流与检查点 |
-| Sdcb.SimdPaddleOCR | 3.0.0 | Apache-2.0 | 纯 C# 推理，无原生依赖，支持 NativeAOT。x64 发布须设 `IlcInstructionSet=avx2`。手写识别质量、.NET 11 上的 GPU 后端待验证 |
-| 本地语音合成 | KokoroSharp 0.8.5、ElBruno.QwenTTS 1.11.0 | 均为 MIT | 都基于 ONNX Runtime 加纯 C#。KokoroSharp 自带 Kokoro 82M 的 v1.1-zh 中文模型和音色，模型为 Apache-2.0，全精度约 320 MB。中文自然度和 NativeAOT 发布是否干净待验证 |
-| 本地语音识别 | org.k2fsa.sherpa.onnx 2.0.4 及各平台 runtime 包 | Apache-2.0 | 官方 .NET 绑定，经 P/Invoke 调用原生库，完全离线。流式与非流式识别都支持，覆盖中英日韩粤。同一套库还提供语音合成与静音检测。普通话和英语的口述准确率、NativeAOT 发布待验证 |
+| Sdcb.SimdPaddleOCR | 3.0.0 | Apache-2.0 | 纯 C# 推理，无原生依赖，支持 NativeAOT。当前 Linux x64 包未强制 AVX2。手写识别质量、.NET 11 上的 GPU 后端待验证 |
+| 本地语音合成 | sherpa-onnx 2.0.4，Kokoro INT8 v1.1 | 见 [05](05-data-contracts-and-engineering-standards.md#第三方许可) | Linux 独立语音进程，权重与语言数据单独安装 |
+| 本地语音识别 | org.k2fsa.sherpa.onnx 2.0.4 及各平台 runtime 包 | Apache-2.0 | 官方 .NET 绑定，经 P/Invoke 调用原生库，完全离线。流式与非流式识别都支持，覆盖中英日韩粤。同一套库还提供语音合成与静音检测。Linux NativeAOT 真实权重推理已验证，普通话和英语真人口述准确率待验证 |
 | novelist | 主分支 | MITNC-1.0 | 五个工程全部 `IsAotCompatible`，Release win-x64 默认 `PublishAot`。已在 NativeAOT 下使用 MAF 1.29.0、ONNX Runtime 1.32.0、sqlite-vec、LibGit2Sharp 0.32.0 |
 | aula | 仅作功能参考 | AGPL-3.0-only | 第 7 条附加条款禁止衍生版本使用其名称与图标。只借鉴功能与交互 |
 | AwA.Code | 仅作结构参考 | 无许可证文件 | 只参考 Git 与 Markdown 的分层思路，不复制代码 |
@@ -61,7 +61,6 @@ LearnFast（中文名「学得快」）是本地优先的桌面学习应用。�
 
 以下决策需要作者确认，当前按括号里的默认值推进。完整的清单在 [06 · 待确认的决策](06-verification-roadmap-and-acceptance-gates.md#待确认的决策)。
 
-- 首发平台（Windows x64 优先，架构上保留三平台）
 - 「event harness」的含义（按「事件驱动的 Harness」理解：隔离的 Harness 运行实例加进程内事件总线）
 - x64 安装包是否默认要求 AVX2（默认要求，另出不要求 AVX2 的核心包）
 - 朗读排在哪一期（默认二期，本地语音合成）

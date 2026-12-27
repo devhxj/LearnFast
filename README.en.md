@@ -7,9 +7,9 @@
 <p>Turn handouts, slides, whiteboard photos, and lecture recordings into local course packs ready to study.</p>
 
 <p>
-  <a href="https://github.com/devhxj/LearnFast/actions/workflows/ci.yml"><img src="https://github.com/devhxj/LearnFast/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/devhxj/LearnFast/actions/workflows/linux.yml"><img src="https://github.com/devhxj/LearnFast/actions/workflows/linux.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/.NET-11.0%20NativeAOT-4A6B82?style=flat" alt=".NET 11 NativeAOT" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20x64-5B7A3B?style=flat" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20x64-5B7A3B?style=flat" alt="Linux x64" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-C68B2C?style=flat" alt="AGPL-3.0-only" /></a>
 </p>
 
@@ -30,7 +30,7 @@ That is what led to this local-first desktop app. You bring in your handouts, sl
 From the start, the design followed one clear principle: **every feature must work with nothing more than a standard text model, built-in local capabilities, and local SVG drawing.** Vision models, image generation, and cloud speech are strictly optional upgrades you turn on one by one. Leaving them off may make visuals simpler or reduce automation, yet no feature ever stops working because of it.
 
 > [!NOTE]
-> **Early-stage notice (2026-12-26).** M0 technical verification and the main codebase for Phases 1–3 are written, with a clean build and 258 passing automated tests on one development machine (including end-to-end real-weight verification for local BGE embedding, BGE reranking, and Silero VAD). However, live desktop window manual review, real online API keys, `sherpa-onnx` ASR/TTS decoding engines, real LMS accounts, and Android APK builds have not been tested on real hardware yet. See [Current Status](#current-status) for details.
+> **v0.1.0 targets Linux x64.** Try the sample course offline. Configure a text model to generate courses from your materials. Speech and vector search weights are separate downloads. See [Quick Start](#quick-start).
 
 ## Interface Preview
 
@@ -69,17 +69,34 @@ Designed around **modern Chinese watermark woodblock prints and serene open-canv
 
 - **Ask questions right where you get stuck.** Open a quick question beside any lesson step or switch to a full tutor conversation (with or without material search). Answers cite source pages, learning memory is kept in three layers, and anything written back to a course or memory requires item-by-item approval.
 - **Reversible course edits.** Incremental edits present a clear plan and ask for item-by-item confirmation before saving. You can undo changes cleanly via three-way merge and browse the course's version history at any time.
-- **Voice input, read-aloud, and optional enhancers.** Input boxes include a dictation button backed by course-term correction, alongside cached local read-aloud and offline recording transcription into reviewable pages (speech engines are not wired in yet). Vision, image generation, and cloud speech each require explicit opt-in and fall back to the text-model and local-rendering path when disabled.
+- **Voice input, read-aloud, and optional enhancers.** Input boxes include a dictation button backed by course-term correction, alongside cached local read-aloud and offline recording transcription into reviewable pages (requires separately installed speech models). Vision, image generation, and cloud speech each require explicit opt-in and fall back to the text-model and local-rendering path when disabled.
 
 ### Integrations, Exports, and Languages
 
-- **Read-only LMS sync.** Connects to Moodle and Canvas strictly to fetch course files while blocking every write request such as submitting assignments, answering quizzes, or posting. Study schedules export to `.ics` calendars.
+- **Course materials from Moodle and Canvas.** Linux opens the school site in the system browser. Sign in, download a file and select it for import. LearnFast does not read browser sessions. Study schedules export to `.ics` calendars.
 - **Exports and course-pack sharing.** Export Markdown notes, printable exam papers, CSV files, and Anki decks, or share entire courses as `.lfpack` bundles (imported packs are always quarantined as untrusted external data).
 - **Four UI languages.** Built-in Simplified Chinese (简体中文), Japanese (日本語), Korean (한국어), and English, following the system locale or switched manually. The Chinese UI displays as「学得快」; other locales use LearnFast.
 
 ## Quick Start
 
-Building locally requires **.NET SDK 11.0.100** (exact version pinned in `global.json`) on **Windows x64**.
+Download the Linux x64 archive, checksums and signature from the [GitHub release](https://github.com/devhxj/LearnFast/releases/tag/v0.1.0). The Ubuntu 24.04 build runs without a separate .NET installation. [Verify the signature](docs/verification/linux-0.1.0.md#验证下载包) before extracting it.
+
+```bash
+sudo apt install zenity libsecret-1-0 gnome-keyring xdg-utils fonts-noto-cjk alsa-utils ffmpeg
+mkdir -p LearnFast-0.1.0
+sha256sum -c LearnFast-linux-x64.tar.gz.sha256
+tar -xzf LearnFast-linux-x64.tar.gz -C LearnFast-0.1.0
+cd LearnFast-0.1.0
+sha256sum -c SHA256SUMS.txt
+./LearnFast --smoke-test
+LEARNFAST_FAKE_AI=1 ./LearnFast
+```
+
+Run `./LearnFast` for normal use. File selection uses Zenity. Key storage needs an unlocked Secret Service. Audio capture and playback use `alsa-utils`. Compressed media transcription uses FFmpeg. Configuration defaults to `~/.config/LearnFast`, and data to `~/.local/share/LearnFast`, respecting XDG overrides.
+
+### From Source
+
+Install **.NET SDK 11.0.101**. For NativeAOT publishing, also install `clang` and `zlib1g-dev`.
 
 ```bash
 git clone https://github.com/devhxj/LearnFast.git
@@ -93,32 +110,30 @@ dotnet run --project src/LearnFast.App
 - **First launch** opens a setup wizard to pick a data folder, configure a text model and dictation settings, and load a built-in sample course.
 - **Try it without an API key.** Set `LEARNFAST_FAKE_AI=1` to switch the entire app to a built-in simulated model so you can explore the full flow offline.
 - **Useful CLI flags** include `--software` (force software rendering), `--smoke-test` (windowless self-check exiting `0` on pass), and `--ingest-worker` (internal reader subprocess).
-- **Default folders** on Windows are `%APPDATA%\LearnFast` for configuration and `%LOCALAPPDATA%\LearnFast` for courses and study data.
 
 ### NativeAOT Publish and Self-Check
 
 ```bash
-dotnet publish src/LearnFast.App/LearnFast.App.csproj -c Release -r win-x64 -o artifacts/win-x64-aot
-dotnet run --file scripts/verify_publish.cs -- artifacts/win-x64-aot artifacts/win-x64-aot-publish.log
-artifacts/win-x64-aot/LearnFast.exe --smoke-test
+dotnet publish src/LearnFast.SpeechWorker -c Release -r linux-x64 -o artifacts/linux-x64/speech -warnaserror
+dotnet publish src/LearnFast.App -c Release -r linux-x64 -o artifacts/linux-x64 -warnaserror
+dotnet run --file scripts/generate_notices.cs -- artifacts/notices-linux.txt linux-x64
+dotnet run --file scripts/package_release.cs -- artifacts/linux-x64 artifacts/dist-linux-x64 artifacts/notices-linux.txt
+dotnet run --file scripts/verify_publish.cs -- artifacts/dist-linux-x64 --dist
+artifacts/dist-linux-x64/speech/LearnFast.SpeechWorker --smoke-test
+artifacts/dist-linux-x64/LearnFast --smoke-test
 ```
 
 ## Current Status
 
-As of **2026-12-26**, local verification on one development machine passes across all 8 projects with zero warnings and zero errors, 258 passing automated tests (128 unit, 130 integration), baseline regression gate G7 (all enhancement models off, simulated text model only), and real-weight end-to-end tests for local BGE embedding, BGE reranking, and Silero VAD. The latest Release `win-x64` NativeAOT publish (`65.64 MB`) also passes verification with zero IL trimming or dynamic-code warnings and 5/5 on `--smoke-test`.
+The local Ubuntu build passed across all nine projects with zero warnings and errors. All 284 tests passed (128 unit and 156 integration). The Linux NativeAOT package includes an isolated speech process and seven offline application checks. See the [Linux verification report](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
 
-Every merge and release checks the [seven acceptance gates in 06](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门) (G1–G7 covering build, full tests, domain and security, UI, performance, docs, and baseline regression). Several areas have **not yet been verified in real-world use**, laid out clearly below so you can judge whether it fits your needs today.
-
-- **Desktop window and Android builds.** All UI tests so far run on the windowless `AwAUI.Headless` backend, so live desktop rendering, typography, and interaction details still need manual review. The Android workload is not installed on the development machine yet, so the APK has not been built or tested on a device.
-- **Live API keys and real LMS accounts.** All five LLM protocols have only been tested for request encoding, safety checks, and simulated responses, with no live paid API calls or real 200-page course-generation time and cost measurements yet. Read-only Moodle and Canvas sync has likewise been tested only against mocked data.
-- **Speech engines and real-hardware accuracy.** Local BGE vector embedding, BGE cross-encoder reranking, and Silero VAD are now wired into the composition root and Settings UI and verified end-to-end against real weights (off by default to preserve the G7 lexical baseline). However, `sherpa-onnx` is not yet bundled with the core package, and local read-aloud (Kokoro) and transcription (Zipformer / SenseVoice) are not connected to real decoders yet. Real dictation error rates, speech quality and latency, and OCR accuracy on real handouts and whiteboard photos remain unmeasured.
-- **License texts and localization details.** The third-party notice file embeds 14 full license texts while remaining packages carried none in the NuGet cache. Some internal service-layer exception messages are still in Chinese. Switching the UI language now updates the host window title immediately without restarting.
+Local checks cover X11 windows, shortcuts, file selection, a temporary keyring and a virtual audio device. Ubuntu CI ran retrieval, speech recognition and synthesis with real weights. Microphone accuracy, real scanned documents, Wayland, camera hardware, school accounts, paid APIs and a 200-page paid course run remain unverified. The reports below describe individual milestones.
 
 ### Milestones and Verification Reports
 
 | Phase | Scope | Status | Verification Report |
 |---|---|---|---|
-| M0 | Technical verification V1–V15 | Complete (V1 live desktop launch awaits manual check) | [M0](docs/verification/m0-report.md) |
+| M0 | Technical verification V1–V15 | See Linux verification above | [M0](docs/verification/m0-report.md) |
 | Phase 1, M1.1–M1.7 | Import, read check, course generation, study, exercises, review, mock exams, today, search, dictation, settings | Complete | [M1.1/M1.2](docs/verification/m1-1-m1-2-report.md) · [M1.3](docs/verification/m1-3-report.md) · [M1.4](docs/verification/m1-4-report.md) · [M1.5](docs/verification/m1-5-report.md) · [M1.6](docs/verification/m1-6-report.md) · [M1.7](docs/verification/m1-7-report.md) |
 | Phase 2, M2.1 | Tutor chat, in-lesson questions, lightweight learning memory | Complete | [M2.1](docs/verification/m2-1-report.md) |
 | Phase 2, M2.2 | Incremental course edits, three-way merge undo, version history, multi-line inputs, global shortcuts | Complete | [M2.2](docs/verification/m2-2-report.md) |
@@ -129,12 +144,12 @@ Every merge and release checks the [seven acceptance gates in 06](docs/architect
 | CI and release packaging | GitHub Actions CI, AVX2 and no-AVX2 bundles, license manifest with embedded texts, localized diagnostics, native Windows file dialogs | Complete | [Automated checks](docs/verification/automated-completion-report.md) · [Offline hardening](docs/verification/offline-hardening-report.md) |
 | Full-repo review and hardening | Unified outbound URL validation, path sandboxing, concurrency and atomic-write fixes, performance work on critical paths | Complete | [Code review](docs/verification/code-review-and-optimization-report.md) |
 | Watermark woodblock UI & Arc motion | Dual-theme animated full-canvas art, frameless translucent xuan-paper layouts, original vector illustrations, and `AwA.Arc` spring/ambient motion | Complete (headless renders & live motion verified; live GPU window check pending) | [UI design](docs/verification/ui-alignment-redesign-report.md) |
-| Local models | Six model sets downloaded to `models/` and checksum-verified; embedding, reranking, and Silero VAD wired and verified with real weights | Embedding/rerank/VAD wired (off by default for G7); `sherpa-onnx` ASR/TTS pending | [Local models](docs/verification/local-models-report.md) |
+| Local models | Six model sets downloaded to `models/` and checksum-verified; embedding, reranking, and Silero VAD wired and verified with real weights | Retrieval, VAD and speech connected | [Local models](docs/verification/local-models-report.md) |
 
 ## Local Models
 
 > [!NOTE]
-> **Local BGE embedding (`bge-small-zh-v1.5-int8`), BGE reranking (`bge-reranker-base-int8`), and Silero VAD are now wired into the app and Settings UI.** Embedding and reranking stay off by default to preserve the G7 lexical FTS5 baseline, and can be switched on live in Settings whenever the local `models/` weights are present. The `sherpa-onnx` runtime and decoders for streaming/offline ASR (Zipformer / SenseVoice) and local read-aloud (Kokoro) are still pending.
+> **Local BGE embedding (`bge-small-zh-v1.5-int8`), BGE reranking (`bge-reranker-base-int8`), and Silero VAD are now wired into the app and Settings UI.** Embedding and reranking stay off by default to preserve the G7 lexical FTS5 baseline, and can be switched on live in Settings whenever the local `models/` weights are present. The `speech/` directory includes a separate `sherpa-onnx` worker for Zipformer, SenseVoice and Kokoro. Place the model folders under `models/` in the data directory.
 
 Vector embedding, reranking, speech recognition, silence detection, and local read-aloud are designed to run on local ONNX models. These weight files stay out of Git and live under `models/` at the repository root (listed in `.gitignore`), totaling roughly 936 MB. Source repositories, pinned revisions, SHA-256 digests, and standalone test notes are collected in the [local models report](docs/verification/local-models-report.md) (Chinese).
 
@@ -162,7 +177,8 @@ src/
   LearnFast.Infrastructure/   Files, SQLite, Git, model clients, document parsing, OCR, search, and course-generation pipeline
   LearnFast.Agent/            MAF Harness factory, tool registry, per-role runners, and workflows
   LearnFast.UI/               Shared UI layer (service wiring, language catalogs, UI state, and platform adapters for desktop and Android)
-  LearnFast.App/              Windows desktop entry point (windows, pages, event dispatch, and NativeAOT publish)
+  LearnFast.App/              Desktop entry point, file dialogs and NativeAOT publishing
+  LearnFast.SpeechWorker/     Isolated NativeAOT speech recognition and synthesis process
 tests/
   LearnFast.Tests/            Domain and contract unit tests
   LearnFast.IntegrationTests/ Files, SQLite, Git, checkpoints, simulated end-to-end flows, and AwAUI.Headless UI tests
@@ -172,19 +188,19 @@ models/                       Local ONNX models (git-ignored)
 docs/                         Architecture docs, verification reports, workshop notes, reference analysis
 ```
 
-Project dependencies stay strictly one-way, moving along `Contracts ← Core ← Agent / Infrastructure ← UI ← App`. `Contracts` references nothing. `Core` references `Contracts` alone, keeping UI and agent frameworks out of business logic. `Agent` adds the three Microsoft Agent Framework packages. `Infrastructure` communicates with agents through interfaces in `Core`. `UI` brings those four layers together, and `App` references all five as the Windows desktop entry point.
+Project dependencies stay strictly one-way, moving along `Contracts ← Core ← Agent / Infrastructure ← UI ← App`. `Contracts` references nothing. `Core` references `Contracts` alone, keeping UI and agent frameworks out of business logic. `Agent` adds the three Microsoft Agent Framework packages. `Infrastructure` communicates with agents through interfaces in `Core`. `UI` brings those four layers together, and `App` references all five as the desktop entry point.
 
 | Component | Version | Role | License |
 |---|---|---|---|
-| .NET SDK | 11.0.100 | Runtime and NativeAOT | Toolchain |
-| AwAUI | 0.3.20 | Self-drawn UI, offscreen backend, SVG | MIT |
-| AwA.Arc | 0.3.9 | Markdown, Mermaid, formulas | MIT |
+| .NET SDK | 11.0.101 | Runtime and NativeAOT | Toolchain |
+| AwAUI | 0.3.27 | Self-drawn UI, offscreen backend, SVG | MIT |
+| AwA.Arc | 0.3.11 | Markdown, Mermaid, formulas | MIT |
 | RaTeX | 1.0.0 | Native formula typesetting | MIT |
 | Microsoft Agent Framework | 1.29.0 | Harness, Workflows, checkpoints | MIT |
 | Sdcb.SimdPaddleOCR | 3.0.0 | Local OCR | Apache-2.0 |
-| bblanchon.PDFium.Win32 | 162.0.8230 | PDF rendering and text extraction | MIT / BSD-3-Clause |
+| bblanchon.PDFium.Linux | 162.0.8230 | PDF rendering and text extraction | MIT / BSD-3-Clause |
 | Microsoft.Data.Sqlite / sqlite-vec | 11.0.1 / 0.1.7-alpha.2.1 | Indexing and vector search | MIT / Apache-2.0 |
-| Microsoft.ML.OnnxRuntime / Tokenizers | 1.32.0 / 2.0.0 | Local embedding and reranking | MIT |
+| Microsoft.ML.OnnxRuntime / Tokenizers | 1.32.0 / 3.0.0 | Local embedding and reranking | MIT |
 | LibGit2Sharp | 0.32.0 | Course pack version history | MIT |
 
 For the complete dependency list and license notes, see [05 · Third-Party Licenses](docs/architecture/05-data-contracts-and-engineering-standards.md#第三方许可) (Chinese).

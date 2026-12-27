@@ -42,9 +42,10 @@ public sealed class FlashcardImportService(ICourseRepository repository, IGradin
         var manifest = new CourseManifestPayload { Id = id, Title = title, Origin = LearnFastDomainConstants.CourseOrigins.External,
             Topics = summaries, Citations = citations };
         var allowed = citations.Keys.ToHashSet(StringComparer.Ordinal);
+        var accepted = new CourseValidator.CourseIds();
         foreach (var topic in topics)
         {
-            var validation = validator.ValidateTopic(manifest, topic, allowed);
+            var validation = validator.ValidateNextTopic(manifest, topic, allowed, accepted);
             if (!validation.IsValid) throw new InvalidDataException(validation.Issues[0].Message);
         }
 

@@ -4,7 +4,7 @@
 
 ## 工程结构与依赖
 
-工程分层与 novelist 相同，五个产品工程加两个测试工程。
+当前解决方案包含七个产品工程和两个测试工程。Linux 平台验证与分发命令见 [v0.1.0 验证记录](../verification/linux-0.1.0.md)。
 
 ```
 LearnFast.slnx
@@ -13,7 +13,9 @@ src/
   LearnFast.Core/             服务接口与纯领域逻辑：判分、FSRS、表达式等价、课程校验器、SVG 子集校验、切片器
   LearnFast.Infrastructure/   文件、SQLite、Git、模型客户端、读取、OCR、检索、后台任务、做熟运行的编排
   LearnFast.Agent/            MAF Harness 工厂、工具注册表、各角色的运行器、工作流定义
-  LearnFast.App/              组合根、窗口、平台对话框、界面状态、.awaui 组件、事件分发
+  LearnFast.UI/               组合根、界面状态、页面与组件、事件分发
+  LearnFast.App/              桌面窗口、平台文件选择与自检
+  LearnFast.SpeechWorker/     独立语音识别和合成进程
 tests/
   LearnFast.Tests/            领域与契约的单元测试
   LearnFast.IntegrationTests/ 文件、SQLite、Git、检查点、模拟模型驱动的全流程、AwAUI.Headless 界面测试
@@ -25,7 +27,9 @@ tests/
 | Core | Contracts | 其余全部，包括 AwAUI 和 MAF |
 | Agent | Contracts、Core，以及 `Microsoft.Agents.AI`、`.Workflows`、`.Harness` 三个包 | Infrastructure、App |
 | Infrastructure | Contracts、Core | Agent、App。需要代理时通过 Core 里的接口 |
-| App | 其余四个 | — |
+| UI | Contracts、Core、Agent、Infrastructure | App、SpeechWorker |
+| App | UI 与其依赖的四个工程 | SpeechWorker 通过进程通信调用 |
+| SpeechWorker | sherpa-onnx | 其他产品工程 |
 
 - 界面直接调用强类型服务，并订阅进程内事件总线。
 - 不创建也不运行 PowerShell 脚本文件。自动化用单文件 C#，从仓库根目录以 `dotnet run --file scripts/Name.cs -- <参数>` 运行。
@@ -62,7 +66,7 @@ src/
     Llm/                LlmEndpoint、五协议流式客户端、AotJson、供应商运行态记忆、FakeChatClient
     Ingest/             IngestWorkerProcessManager、--ingest-worker 子模式入口、PDF/PPTX/图片/字幕抽取、SimdPaddleOCR 队列
     Retrieval/          HybridEmbeddingClient、BGE 本地 ONNX 会话、重排服务、RRF 混合检索实现
-    Speech/             WASAPI 16kHz 采集、sherpa-onnx 流式/离线识别、TTS 分派与 tts-cache 管理
+    Speech/             桌面 16 kHz 采集、sherpa-onnx 流式/离线识别、TTS 分派与 tts-cache 管理
     Cook/               CookOrchestrator、ReuseKey 计算、预算账本、工具审批协调器
   LearnFast.Agent/
     Harness/            HarnessAgentFactory（精简做熟与二期改课配置）、MafChatClientAdapter、上下文 75% 裁剪器
@@ -71,13 +75,15 @@ src/
     Workflows/          MAF Workflows 阶段编排、大纲人工确认暂停点与 JSON 检查点桥接
   LearnFast.App/
     Program.cs          启动参数路由（--desktop / --ingest-worker / --smoke-test / --software / --devtools）
+    Platform/           桌面文件对话框与系统服务注册
+  LearnFast.UI/
     Composition/        DesktopAppRuntime 组合根、CoordinatedAppInitializationService、进程内事件总线分发
     State/              各顶层入口的强类型 ViewState 与请求版本号协调
     UI/
       Pages/            Today、Library、CourseHome、IngestReview、CookPanel、Study、Review、Exam、Settings
       Components/       练习答题卡、公式与图表块、引用侧栏、口述麦克风按钮、大纲编辑器
       Watercolor/       8 FPS 整帧水彩动画播放器、内置水彩矢量对象库、函数绘图表面
-      Localization/     简体中文文案映射（AwAUI.Localization）
+      Localization/     中日韩英文案映射（AwAUI.Localization）
       Styles/           暖纸/松墨语义色令牌与 app.css
 ```
 
@@ -457,7 +463,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 | 项 | 约定 |
 |---|---|
 | 接口 | `ITtsService.SynthesizeAsync(text, voice, speed)` 返回音频流。实现按 `provider_type` 在本地与在线之间分派，做法与 `HybridEmbeddingClient` 相同 |
-| 本地引擎 | 两个候选，在 [M0 的 V5](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证) 里比较后确定。一是 sherpa-onnx 的 Kokoro 或 MeloTTS 模型，与语音识别共用同一个原生库。二是 KokoroSharp，复用已有的 ONNX Runtime，分音用纯 C# 的 MisakiSharp，不需要 espeak。模型与音色随完整包提供，或按需下载 |
+| 本地引擎 | 使用 sherpa-onnx 的 Kokoro，复用独立语音进程。模型与音色需单独安装 |
 | 在线引擎 | OpenAI 兼容的 `audio/speech` 接口，需要单独同意 |
 | 播放 | `AwAUI.Arc.Audio` 的 `AudioPlayer`，或 `AwAUI.Media` 的 `IMediaDataSource` 边生成边播放 |
 | 文本预处理 | 本地按句切分。数字、单位和符号按规则读出。公式块在写作阶段由文本模型附带一份读法，没有读法的公式不朗读 |
@@ -465,7 +471,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 | 缓存 | 生成的音频按引擎、音色、语速和文本的哈希缓存在数据目录的 `tts-cache/`，不进导出包 |
 | 线程 | 合成放进后台队列，按句流式产出，不阻塞界面 |
 
-- KokoroSharp 依赖 NumSharp、NAudio 和 Silk.NET。M0 V5 探针还发现三方 `onnxruntime.dll` 版本冲突：`KokoroSharp.CPU 0.8.5` 带 `1.22.0` + `soft_oal.dll`，`sherpa-onnx 2.0.4` 带 `1.28.2`，而 BGE 检索拟用 `1.32.0`。因此默认优先使用 `sherpa-onnx` 统一承担语音识别与合成，避免混装冲突（待真实权重 AOT 推理压测与听感对比确认）。
+- KokoroSharp 依赖 NumSharp、NAudio 和 Silk.NET。M0 V5 探针还发现三方 `onnxruntime.dll` 版本冲突：`KokoroSharp.CPU 0.8.5` 带 `1.22.0` + `soft_oal.dll`，`sherpa-onnx 2.0.4` 带 `1.28.2`，而 BGE 检索拟用 `1.32.0`。因此默认优先使用 `sherpa-onnx` 统一承担语音识别与合成，避免混装冲突（Linux 真实权重推理已验证，听感待核对）。
 - Qwen3-TTS 的中文效果更好，但模型约 5.5 GB，只作为可选下载，不随包分发。
 
 ## 判分与调度
@@ -499,28 +505,27 @@ new HarnessAgent(client, new HarnessAgentOptions
 - 二期增量改课的自动修改支持按内容哈希做三方合并撤销：用户后续修改不冲突则保留，冲突处以用户为准并提示；撤销中途中断时下次启动回滚到底。用户手动进度不进入变更历史。
 - 导出 `.lfpack` 时不带 `.git`。
 
+## Linux 桌面边界
+
+- 默认使用 XDG 配置与数据目录。配置加密所用密钥由 `LinuxSecretServiceKeyProvider` 经 libsecret 存取，钥匙串故障时不写明文密钥。文件选择使用 Zenity。
+- `DesktopSchoolBrowser` 检查学校站点与解析地址，仅向 `xdg-open` 传递 HTTPS 站点根地址。登录、跳转和下载由系统浏览器负责，选中文件按 `LmsMaterialReader` 的格式与 64 MiB 限制复制到本次读取目录。
+- `DesktopAudio` 通过 ALSA 录放音。压缩媒体由系统 FFmpeg 从管道解码。宿主只从安装目录启动 `speech/LearnFast.SpeechWorker`，语音与检索各自加载独立版本的 ONNX Runtime。
+- `DesktopAppRuntime` 把 `FormulaView.CanRender` 注入课程校验器，学习页与制课共享 Arc RaTeX 排版。旧课包公式可回退为文本。减少动效时水彩时钟使用本幕最后一帧，保留图形的目标角度。
+
 ## NativeAOT 发布
 
 | 项 | 约定 |
 |---|---|
-| 工程 | 五个产品工程全部 `IsAotCompatible`。`LearnFast.App` 在 Release win-x64 下默认 `PublishAot`，`OptimizationPreference` 为 `Size` |
-| JSON | 每层一个源生成的 `JsonSerializerContext`。新类型必须注册实际使用的输入、输出和集合。请求体沿用 novelist 的 `AotJson` 直接写 |
-| 指令集 | x64 发布设 `IlcInstructionSet=avx2`。不设的话 Sdcb.SimdPaddleOCR 的 AVX2 内核会被裁掉，推理明显变慢。没有 AVX2 的机器另出不设此项的核心包 |
+| 工程 | 产品工程启用 `IsAotCompatible`。主程序与独立语音进程在 Release linux-x64 和 win-x64 下默认 `PublishAot` |
+| JSON | 每层使用源生成的 `JsonSerializerContext`，新类型必须注册实际使用的输入、输出和集合 |
+| 指令集 | Linux x64 核心包不强制 AVX2，Windows 默认设置 `IlcInstructionSet=avx2` |
 | 全球化 | 关闭 `InvariantGlobalization`，中文按系统规则排序和格式化 |
-| 原生库 | ONNX Runtime、sqlite-vec、libgit2、`ratex_ffi.dll`、PDFium 与可执行文件放在一起 |
-| 检查 | 发布日志里不能有 IL 裁剪告警和动态代码告警。产物里应有 `LearnFast.exe`，不应出现 `LearnFast.App.dll` 和 `coreclr.dll` |
+| 原生库 | Linux 主目录包括 ONNX Runtime、SQLite、sqlite-vec、libgit2、`libratex_ffi.so` 与 PDFium。保留整个 `speech/` 子目录 |
+| 检查 | 禁止 IL 裁剪与动态代码告警。Linux 包校验 ELF64 x86-64、执行位、文件白名单、许可和逐文件 SHA-256 |
 
 ### 分包
 
-沿用 novelist 的做法，把体积大且可选的部分拆开。
-
-| 包 | 内容 |
-|---|---|
-| 核心包 | 主程序、SQLite、sqlite-vec、libgit2、公式的原生库、OCR 模型 |
-| ONNX 运行库 | 解压到核心包同一目录后，本地的嵌入与重排才可用 |
-| 本地嵌入模型 | BGE Small 的权重、词表和许可 |
-
-重排模型不随包分发，第一次启用时下载。
+Linux 主归档含两个 NativeAOT 程序、对应运行库和内置 OCR 模型。BGE、Silero、Kokoro、Zipformer 与 SenseVoice 权重单独安装。目录结构与来源见[本地模型报告](../verification/local-models-report.md)。未启用向量与重排时仍可使用词法检索。
 
 ## 测试策略
 

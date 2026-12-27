@@ -73,12 +73,16 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
             var input = FeedAsync();
             IReadOnlyList<SpeechTranscriptSegment> result;
             try { result = await CollectAsync(decoder.StandardOutput.BaseStream).ConfigureAwait(false); }
-            finally
+            catch
             {
-                // 识别中断时先关闭解码进程，以免输入任务因输出侧无人读取而永久阻塞。
-                if (!decoder.HasExited && !input.IsCompleted) Stop(decoder);
-                await input.ConfigureAwait(false);
+                // 识别中断时先终止解码器再回收写端，不让管道关闭异常覆盖原始识别错误。
+                Stop(decoder);
+                try { await input.ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
+                ct.ThrowIfCancellationRequested();
+                throw;
             }
+            await input.ConfigureAwait(false);
             await decoder.WaitForExitAsync(ct).ConfigureAwait(false);
             if (decoder.ExitCode != 0) throw new InvalidDataException(decoder.StartInfo.FileName);
             return result;

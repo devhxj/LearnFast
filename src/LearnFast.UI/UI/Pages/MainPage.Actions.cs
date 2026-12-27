@@ -267,7 +267,6 @@ public sealed partial class MainPage
         }
 
         var manifest = await _runtime.Lfpack.ImportAsync(path);
-        await _runtime.IndexSourcesAsync(manifest);
         await OpenCourseAsync(manifest.Id);
         SetStatusAndRefresh(AppStrings.Format("action.imported_pack", manifest.Title));
     }
@@ -282,8 +281,10 @@ public sealed partial class MainPage
         {
             var granted = DateTimeOffset.UtcNow;
             var path = interactive
-                ? await WindowsSchoolBrowser.DownloadAsync(platform, fileUrl, directory.FullName, CancellationToken.None)
+                ? await DesktopSchoolBrowser.DownloadAsync(platform, fileUrl, directory.FullName, _runtime.FileDialogs,
+                    AppStrings.Get("phase3.pick_download"), CancellationToken.None)
                 : await LmsMaterialReader.DownloadAsync(fileUrl, directory.FullName, CancellationToken.None);
+            if (path is null) { SetStatusAndRefresh(AppStrings.Get("action.cancelled")); return; }
             var id = $"c-{Guid.NewGuid():N}";
             SourceManifestPayload source;
             if (Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase))

@@ -22,18 +22,36 @@ public sealed class CourseValidator : ICourseValidator
     private readonly IGradingEngine _grading;
     private readonly CourseScaleLimits _limits;
 
-    public CourseValidator(IGradingEngine grading, CourseScaleLimits? limits = null)
+    private readonly Func<string, bool>? _formulaCheck;
+
+    public CourseValidator(IGradingEngine grading, CourseScaleLimits? limits = null, Func<string, bool>? formulaCheck = null)
     {
         ArgumentNullException.ThrowIfNull(grading);
         _grading = grading;
+        _formulaCheck = formulaCheck;
         _limits = limits ?? CourseScaleLimits.Default;
+    }
+
+    /// <summary>同一课程逐主题验收时使用。只有通过整体验收的主题才占用课次、题目和闪卡编号。</summary>
+    /// <remarks>在串行装配阶段使用，不能在并行草稿或不同课程之间复用。</remarks>
+    public sealed class CourseIds
+    {
+        internal HashSet<string> Lessons { get; } = new(StringComparer.Ordinal);
+        internal HashSet<string> Exercises { get; } = new(StringComparer.Ordinal);
+        internal HashSet<string> Cards { get; } = new(StringComparer.Ordinal);
     }
 
     public CourseValidationResult ValidateTopic(
         CourseManifestPayload manifest,
         TopicFilePayload topic,
         IReadOnlySet<string> allowedEvidenceCitationIds,
-        IReadOnlySet<string>? existingExerciseFingerprints = null)
+        IReadOnlySet<string>? existingExerciseFingerprints = null) =>
+        ValidateNextTopic(manifest, topic, allowedEvidenceCitationIds, null, existingExerciseFingerprints);
+
+    /// <summary>附带已验收主题的编号集合，防止跨主题复习记录或答题记录串用。</summary>
+    public CourseValidationResult ValidateNextTopic(
+        CourseManifestPayload manifest, TopicFilePayload topic, IReadOnlySet<string> allowedEvidenceCitationIds,
+        CourseIds? accepted, IReadOnlySet<string>? existingExerciseFingerprints = null, bool preserveUnknownBlocks = false)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(topic);
@@ -68,7 +86,7 @@ public sealed class CourseValidator : ICourseValidator
             {
                 issues.Add(new CourseValidationIssue(lPath, "missing_lesson_meta", "课编号与标题不能为空。"));
             }
-            else if (!seenLessonIds.Add(lesson.Id))
+            else if (!seenLessonIds.Add(lesson.Id) || accepted?.Lessons.Contains(lesson.Id) == true)
             {
                 issues.Add(new CourseValidationIssue(lPath, "duplicate_lesson_id", $"课编号重复：{lesson.Id}。"));
             }
@@ -83,6 +101,7 @@ public sealed class CourseValidator : ICourseValidator
                 var step = lesson.Steps[s];
                 for (var b = 0; b < step.Count; b++)
                 {
+                    if (preserveUnknownBlocks && !LearnFastDomainConstants.BlockTypes.IsKnown(step[b].Type)) continue;
                     ValidateBlock(manifest, step[b], $"{lPath}.steps[{s}][{b}]", allowedEvidenceCitationIds, _limits.MaxBlockChars, issues);
                 }
             }
@@ -104,7 +123,7 @@ public sealed class CourseValidator : ICourseValidator
                 continue;
             }
 
-            if (!seenExerciseIds.Add(ex.Id))
+            if (!seenExerciseIds.Add(ex.Id) || accepted?.Exercises.Contains(ex.Id) == true)
             {
                 issues.Add(new CourseValidationIssue(ePath, "duplicate_exercise_id", $"练习编号重复：{ex.Id}。"));
             }
@@ -163,7 +182,7 @@ public sealed class CourseValidator : ICourseValidator
             {
                 issues.Add(new CourseValidationIssue(cPath, "missing_card_field", "闪卡编号、正面与背面均不能为空。"));
             }
-            else if (!seenCardIds.Add(card.Id))
+            else if (!seenCardIds.Add(card.Id) || accepted?.Cards.Contains(card.Id) == true)
             {
                 issues.Add(new CourseValidationIssue(cPath, "duplicate_card_id", $"闪卡编号重复：{card.Id}。"));
             }
@@ -176,6 +195,12 @@ public sealed class CourseValidator : ICourseValidator
             ValidateRefs(manifest, card.Refs, $"{cPath}.refs", allowedEvidenceCitationIds, issues);
         }
 
+        if (issues.Count == 0 && accepted is not null)
+        {
+            accepted.Lessons.UnionWith(seenLessonIds);
+            accepted.Exercises.UnionWith(seenExerciseIds);
+            accepted.Cards.UnionWith(seenCardIds);
+        }
         return new CourseValidationResult(issues.Count == 0, issues);
     }
 
@@ -186,7 +211,7 @@ public sealed class CourseValidator : ICourseValidator
         return $"sha256:{Convert.ToHexStringLower(bytes)}";
     }
 
-    private static void ValidateBlock(
+    private void ValidateBlock(
         CourseManifestPayload manifest,
         ContentBlockPayload block,
         string path,
@@ -217,6 +242,11 @@ public sealed class CourseValidator : ICourseValidator
         if (block.Type == LearnFastDomainConstants.BlockTypes.Formula && string.IsNullOrWhiteSpace(block.Latex))
         {
             issues.Add(new CourseValidationIssue($"{path}.latex", "missing_formula", "公式块缺少 LaTeX 内容。"));
+        }
+        else if (block.Type == LearnFastDomainConstants.BlockTypes.Formula && block.Latex is { } latex
+            && (latex.Length > maxBlockChars || _formulaCheck?.Invoke(latex) == false))
+        {
+            issues.Add(new CourseValidationIssue(path, "invalid_formula", "公式超出预算或无法排版。"));
         }
 
         if (block.Type == LearnFastDomainConstants.BlockTypes.Ask && !LessonContent.TryCreateQuestion(block, out _))

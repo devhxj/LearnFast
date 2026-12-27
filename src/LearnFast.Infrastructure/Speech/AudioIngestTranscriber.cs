@@ -14,7 +14,7 @@ namespace LearnFast.Infrastructure.Speech;
 /// </remarks>
 public sealed class AudioIngestTranscriber
 {
-    /// <summary>文件选择与导入分派共用的音视频格式。压缩格式需要 Windows 媒体组件或在线转写。</summary>
+    /// <summary>文件选择与导入分派共用的音视频格式。压缩格式由 Linux FFmpeg、Windows 媒体组件或已授权的在线转写处理。</summary>
     public static IReadOnlyList<string> Extensions { get; } = ["wav", "mp3", "m4a", "flac", "mp4", "wma", "wmv", "aac", "mov"];
 
     private readonly ISpeechRecognizer _recognizer;

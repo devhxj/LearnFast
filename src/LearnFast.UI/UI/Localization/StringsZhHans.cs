@@ -143,6 +143,7 @@ internal static class StringsZhHans
         ["share.tts_local"] = "留空 HTTPS 地址可切换到本地朗读。",
         ["share.image_prompt"] = "用文字描述要绘制的插画",
         ["share.image_save"] = "生成并保存 PNG",
+        ["phase3.pick_download"] = "请在浏览器登录并下载课件，再选择下载的文件",
         ["phase3.login"] = "登录后下载课件",
         ["exercise.submit"] = "提交判分",
         ["exercise.hint"] = "显示提示",

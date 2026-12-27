@@ -9,8 +9,8 @@ public static class LmsMaterialReader
 {
     public const long MaxBytes = 64L * 1024 * 1024;
 
-    internal static bool Supported(string name) =>
-        Path.GetExtension(name).ToLowerInvariant() is ".srt" or ".vtt" or ".pdf" or ".docx" or ".pptx" or ".png" or ".jpeg" or ".jpg" or ".txt";
+    internal static IReadOnlyList<string> Extensions { get; } = [".srt", ".vtt", ".pdf", ".docx", ".pptx", ".png", ".jpeg", ".jpg", ".txt"];
+    internal static bool Supported(string name) => Extensions.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase);
 
     public static async Task<string> DownloadAsync(string url, string directory, CancellationToken ct)
     {
@@ -45,18 +45,24 @@ public static class LmsMaterialReader
             var ext = Path.GetExtension(name).ToLowerInvariant();
             if (!Supported(name))
                 throw new InvalidDataException("LMS · unsupported_media");
-            var path = Path.Combine(directory, $"material{ext}");
-            await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             await using var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            var buffer = new byte[65536];
-            while (await input.ReadAsync(buffer, timeout.Token).ConfigureAwait(false) is var count && count != 0)
-            {
-                if (output.Length + count > MaxBytes) throw new InvalidDataException("LMS · size");
-                await output.WriteAsync(buffer.AsMemory(0, count), timeout.Token).ConfigureAwait(false);
-            }
-            if (output.Length == 0) throw new InvalidDataException("LMS · empty");
-            return path;
+            return await SaveAsync(input, ext, directory, timeout.Token).ConfigureAwait(false);
         }
         throw new InvalidDataException("LMS · redirects");
+    }
+
+    internal static async Task<string> SaveAsync(Stream input, string ext, string directory, CancellationToken ct)
+    {
+        var path = Path.Combine(directory, $"material{ext}");
+        await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+        var buffer = new byte[65536];
+        while (await input.ReadAsync(buffer, ct).ConfigureAwait(false) is var count && count != 0)
+        {
+            if (output.Length + count > MaxBytes) throw new InvalidDataException("LMS · size");
+            await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+        }
+        if (output.Length == 0) throw new InvalidDataException("LMS · empty");
+        return path;
     }
 }

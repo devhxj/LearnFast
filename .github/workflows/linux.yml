@@ -72,6 +72,17 @@ jobs:
           dotnet build LearnFast.slnx --no-restore -warnaserror
           dotnet test --solution LearnFast.slnx --no-build
           cat artifacts/G5.txt
+          (
+            homeTest=$(mktemp -d)
+            export DOTNET_CLI_HOME="$HOME" NUGET_PACKAGES="$HOME/.nuget/packages"
+            export HOME="$homeTest" XDG_RUNTIME_DIR="$homeTest" XDG_CONFIG_HOME="$homeTest/config" XDG_DATA_HOME="$homeTest/data"
+            export LEARNFAST_ISOLATED_KEYRING=1 LEARNFAST_ISOLATED_ALSA=1 ALSA_CONFIG_PATH="$homeTest/alsa.conf"
+            echo 'pcm.!default { type null }' > "$ALSA_CONFIG_PATH"
+            dbus-run-session -- bash -ec '
+              printf "temporary" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              dotnet test --project tests/LearnFast.IntegrationTests --no-build --filter-class "*LinuxPlatformTests" --output Detailed
+            '
+          )
           if git grep -lE 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}' -- src scripts tests; then exit 1; else test "$?" = 1; fi
           mkdir -p artifacts/linux-x64
           pub=artifacts/linux-x64
@@ -86,7 +97,7 @@ jobs:
           tar --owner=0 --group=0 -czf artifacts/LearnFast-linux-x64.tar.gz -C "$dist" .
           (cd artifacts && sha256sum LearnFast-linux-x64.tar.gz > LearnFast-linux-x64.tar.gz.sha256)
           version=$(sed -n 's:.*<VersionPrefix>\([^<]*\)</VersionPrefix>.*:\1:p' Directory.Build.props)
-          (cd artifacts && { echo "# LearnFast v$version $GITHUB_SHA"; cat LearnFast-linux-x64.tar.gz.sha256; } > SHA256SUMS.txt)
+          (cd artifacts && { echo "# LearnFast v$version $GITHUB_SHA"; cat LearnFast-linux-x64.tar.gz.sha256; } | tee SHA256SUMS.txt)
       - name: Download and authenticate the published archive
         if: github.event_name == 'release'
         shell: bash

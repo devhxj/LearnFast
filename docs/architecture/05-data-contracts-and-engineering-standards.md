@@ -243,9 +243,15 @@
 - 中文显示名称在 `LearnFast.App/UI/Localization` 里映射，枚举和标识在服务层保持稳定。
 - 哈希从原始字节计算。解码 UTF-8 后去掉开头的 BOM，把 CRLF 和 CR 归一成 LF。偏移按规范化文本里从 0 起的 UTF-16 代码单元计算，区间左闭右开。
 
+## 课程装配与交换
+
+`CourseValidator.ValidateNextTopic` 逐主题核对同一课程内的课次、题目、卡片编号。并行草稿不预占编号，只有通过校验的主题才在串行装配时占用编号。导入闪卡和外部课包同样检查跨主题冲突。
+
+`.lfpack` 的声明与实际条目须一一对应，大小、摘要和进度开关须匹配。导入时先在同一文件系统的暂存目录中验证内容、标记外部来源并建立索引，再移动到目标目录。失败时丢弃暂存目录。保留未知块和字段，允许分享只含引用摘录的课包。导出遍历跳过符号链接。
+
 ## 构建配置与源生成序列化
 
-- **工具链与包版本锁定。** 仓库根目录放置 `global.json`（锁定 .NET SDK `11.0.100`）、`Directory.Build.props`（统一 `TargetFramework=net11.0`、`Nullable=enable`、`ImplicitUsings=enable`、`IsAotCompatible=true`、`Deterministic=true`、`InvariantGlobalization=false`）和 `Directory.Packages.props`（启用 Central Package Management 精确锁定全部 NuGet 包版本，禁止浮动版本号）。
+- **工具链与包版本锁定。** 仓库根目录放置 `global.json`（锁定 .NET SDK `11.0.101`）、`Directory.Build.props`（统一 `TargetFramework=net11.0`、`Nullable=enable`、`ImplicitUsings=enable`、`IsAotCompatible=true`、`Deterministic=true`、`InvariantGlobalization=false`）和 `Directory.Packages.props`（启用 Central Package Management 和 `CentralPackageTransitivePinningEnabled` 锁定直接与传递依赖，禁止浮动版本号）。
 - **分层源生成 JSON 上下文。** 禁止反射式 `JsonSerializer` 调用，按层固定四个 `JsonSerializerContext`（统一 `JsonKnownNamingPolicy.SnakeCaseLower`，读取开启容错与注释跳过，写出保持确定性字段顺序）：
   - `ContractsJsonContext`（`LearnFast.Contracts`）：课程包、资料、进度、复习、考试、配置与事件总线全部跨层契约。
   - `InfrastructureJsonContext`（`LearnFast.Infrastructure`）：内部检查点存储、单价目录、本地缓存清单与子进程内部帧。
@@ -260,10 +266,12 @@
 - 主题配置为窗口、Arc 和 Shadcn 设置语义色，`Styles/app.css` 定义样式与状态色。自绘表面订阅调色板的变化，同一明暗模式下换色也要重画。
 - 正文排版：标题衬线，正文无衬线，数字等宽。行距使用实际行高。
 - 记录可诊断的错误，并向用户显示中文提示。不得用空的异常处理隐藏失败。
-- 五个产品工程启用 `IsAotCompatible`。新 JSON 类型在所属层的 `JsonSerializerContext` 里注册。保持已有的字段名、数据库快照和哈希计算方式。改动后检查发布日志里的裁剪和动态代码告警。
+- 七个产品工程启用 `IsAotCompatible`。新 JSON 类型在所属层的 `JsonSerializerContext` 里注册。保持已有的字段名、数据库快照和哈希计算方式。改动后检查发布日志里的裁剪和动态代码告警。
 - AwAUI 的源生成器在 0.3.16 有一个已知问题：为 `.awaui` 生成的分部类没有发射可空上下文，合法的可空 `[State]` 字段会误报 CS8669。novelist 用 `NoWarn` 压掉了它，升级 AwAUI 后再核对是否还需要。
 
 ## 第三方许可
+
+Linux 使用系统提供的 Zenity、libsecret、ALSA 工具、xdg-open 和 FFmpeg。发布工具按两个可执行工程的 Linux 还原图生成第三方声明。仅声明 SPDX 表达式的包引用共享许可正文，保留各自的版权元数据。模型权重、词典和音色不进入分发包。
 
 Windows 的独立课件浏览窗口使用 Microsoft.Web.WebView2 1.0.4443.33 包内的 Win32 头文件和静态加载器，BSD-3-Clause，打包工具自动附带该包的 LICENSE.txt 与 NOTICE.txt。浏览器运行时由 Windows 提供。音视频读取调用系统 Media Foundation，不分发外部解码器。
 

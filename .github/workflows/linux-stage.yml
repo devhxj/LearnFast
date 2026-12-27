@@ -1,0 +1,48 @@
+name: Stage a signed Linux release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Linux release branch run
+        required: true
+        type: string
+      signature:
+        description: Base64 encoded detached signature for SHA256SUMS.txt
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check provenance and create a draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          SIGNATURE: ${{ inputs.signature }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e --arg sha "$GITHUB_SHA" \
+            '.head_sha==$sha and .event=="push" and .path==".github/workflows/linux.yml" and .conclusion=="success" and (.head_branch|startswith("release/"))'
+          tag=v$(sed -n 's:.*<VersionPrefix>\([^<]*\)</VersionPrefix>.*:\1:p' Directory.Build.props)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh run download "$RUN_ID" -n LearnFast-linux-x64 -D packages
+          cp scripts/release-ed25519.pub packages/
+          cd packages
+          printf '%s' "$SIGNATURE" | base64 -d > SHA256SUMS.txt.sig
+          openssl pkeyutl -verify -pubin -inkey release-ed25519.pub -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
+          name=LearnFast-linux-x64.tar.gz
+          sha256sum "$name" | cmp - "$name.sha256"
+          { echo "# LearnFast $tag $GITHUB_SHA"; cat "$name.sha256"; } | cmp - SHA256SUMS.txt
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "LearnFast $tag · Linux x64" --notes "" \
+            "$name" "$name.sha256" SHA256SUMS.txt SHA256SUMS.txt.sig release-ed25519.pub

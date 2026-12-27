@@ -108,7 +108,7 @@ public sealed class DesktopAppRuntime : IDisposable
         GitHistory = historyService ?? DefaultHistoryServiceFactory();
         HistoryReader = GitHistory as ICourseHistoryReader ?? new FileSnapshotCourseHistoryService();
         Grading = new GradingEngine();
-        Validator = new CourseValidator(Grading);
+        Validator = new CourseValidator(Grading, formulaCheck: OperatingSystem.IsAndroid() ? null : UI.Components.FormulaView.CanRender);
         Fsrs = new Fsrs6Scheduler();
         Mastery = new BetaMasteryCalculator();
         DailyPlan = new DailyPlanScheduler(Mastery);
@@ -458,7 +458,7 @@ public sealed class DesktopAppRuntime : IDisposable
                 first.Source.SourceId, first.Page.Text, TimeSpan.FromMilliseconds(Math.Clamp(delay, 0, 10000)))
             : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
         return new CookOrchestrator(CourseRepository, RetrievalService, new CookPipelineRoleRunner(CreateClient, Validator),
-            Grading, GitHistory, EventBus);
+            Grading, GitHistory, EventBus, Validator);
     }
 
     /// <summary>用户主动检测时才发送工具探测请求。失败时保留上次可用配置。</summary>

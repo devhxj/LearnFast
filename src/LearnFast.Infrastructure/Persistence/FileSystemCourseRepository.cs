@@ -86,6 +86,7 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         foreach (var directory in Directory.EnumerateDirectories(_coursesRoot, "*", options))
         {
             var id = Path.GetFileName(directory);
+            if (id.StartsWith(".staging-", StringComparison.Ordinal) && Guid.TryParseExact(id.AsSpan(9), "N", out _)) continue;
             try { PathSandbox.ValidateSafeIdentifier(id, nameof(id)); }
             catch (ArgumentException) { continue; }
             yield return id;

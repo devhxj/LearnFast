@@ -68,6 +68,7 @@ public sealed class CookOrchestrator
     private readonly IRetrievalService _retrieval;
     private readonly ICookDraftExecutor _executor;
     private readonly IGradingEngine _grading;
+    private readonly CourseValidator _validator;
     private readonly ICourseGitService? _git;
     private readonly IBridgeEventSink? _eventSink;
 
@@ -77,7 +78,8 @@ public sealed class CookOrchestrator
         ICookDraftExecutor executor,
         IGradingEngine grading,
         ICourseGitService? git = null,
-        IBridgeEventSink? eventSink = null)
+        IBridgeEventSink? eventSink = null,
+        CourseValidator? validator = null)
     {
         ArgumentNullException.ThrowIfNull(repository);
         ArgumentNullException.ThrowIfNull(retrieval);
@@ -87,6 +89,7 @@ public sealed class CookOrchestrator
         _retrieval = retrieval;
         _executor = executor;
         _grading = grading;
+        _validator = validator ?? new CourseValidator(grading);
         _git = git;
         _eventSink = eventSink;
     }
@@ -320,6 +323,7 @@ public sealed class CookOrchestrator
 
             string? fatalPauseReason = null;
             string? fatalEndReason = null;
+            var publishedIds = new CourseValidator.CourseIds();
             var readyTopics = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             CourseManifestPayload BuildManifest() => (existingManifest ?? new CourseManifestPayload
             {
@@ -483,8 +487,8 @@ public sealed class CookOrchestrator
                     if (!readyTopics.ContainsKey(tid) && state.IsReadyToPublish())
                     {
                         var topicPayload = state.ToTopicFilePayload();
-                        var validation = new CourseValidator(_grading).ValidateTopic(BuildManifest(), topicPayload,
-                            mergedCitations.Keys.ToHashSet(StringComparer.Ordinal));
+                        var validation = _validator.ValidateNextTopic(BuildManifest(), topicPayload,
+                            mergedCitations.Keys.ToHashSet(StringComparer.Ordinal), publishedIds);
                         if (!validation.IsValid)
                         {
                             RecordFatalStop("failed", validation.Issues[0].Message);

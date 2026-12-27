@@ -24,7 +24,7 @@ if (!Directory.Exists(publishDir))
 
 var linux = File.Exists(Path.Combine(publishDir, "LearnFast"));
 var requiredFiles = linux
-    ? new[] { "LearnFast", "libe_sqlite3.so", "vec0.so", "libpdfium.so", "libonnxruntime.so", "libonnxruntime_providers_shared.so" }
+    ? new[] { "LearnFast", "libratex_ffi.so", "libe_sqlite3.so", "vec0.so", "libpdfium.so", "libonnxruntime.so", "libonnxruntime_providers_shared.so" }
     : new[] { "LearnFast.exe", "e_sqlite3.dll", "vec0.dll", "pdfium.dll", "onnxruntime.dll" };
 var forbiddenFiles = new[] { "LearnFast.App.dll", "LearnFast.dll", "coreclr.dll", "hostfxr.dll" };
 

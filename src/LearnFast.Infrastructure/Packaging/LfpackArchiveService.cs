@@ -11,6 +11,7 @@ using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Security;
+using LearnFast.Core.Grading;
 using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Persistence;
 
@@ -63,7 +64,10 @@ public sealed class LfpackArchiveService
         var exportManifest = manifest with { Origin = LearnFastDomainConstants.CourseOrigins.Local };
         collected.Add(("course.json", JsonSerializer.SerializeToUtf8Bytes(exportManifest, ContractsJsonContext.Default.CourseManifestPayload)));
 
-        foreach (var file in Directory.EnumerateFiles(courseDir, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+        foreach (var file in Directory.EnumerateFiles(courseDir, "*", new EnumerationOptions
+        {
+            RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false
+        }).OrderBy(f => f, StringComparer.Ordinal))
         {
             var rel = Path.GetRelativePath(courseDir, file).Replace('\\', '/');
             if (string.Equals(rel, "course.json", StringComparison.OrdinalIgnoreCase))
@@ -167,6 +171,7 @@ public sealed class LfpackArchiveService
             throw new SchemaVersionMismatchException(lfpackPath, packManifest.SchemaVersion, LearnFastDomainConstants.CurrentCourseSchemaVersion);
         }
 
+        ValidateArchiveEntrySafety(manifestEntry);
         var declared = new Dictionary<string, LfpackEntryPayload>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in packManifest.Entries)
         {
@@ -207,17 +212,21 @@ public sealed class LfpackArchiveService
                 throw new InvalidOperationException($"课程包包含重复压缩条目：{normalized}");
             }
 
-            if (!declared.TryGetValue(normalized, out var expectedMeta))
+            if (!declared.Remove(normalized, out var expectedMeta) || expectedMeta.RelativePath != normalized)
             {
                 throw new InvalidOperationException($"课程包包含未在封闭清单声明的文件：{normalized}");
             }
 
-            if (!IsAllowedPackEntry(normalized, includeProgress: true))
+            if (!IsAllowedPackEntry(normalized, packManifest.IncludesProgress))
             {
                 throw new InvalidOperationException($"课程包包含禁止导入的路径：{normalized}");
             }
 
-            var bytes = await ReadWithLimitAsync(entry, maxSingleEntryBytes, cancellationToken).ConfigureAwait(false);
+            if (entry.Length != expectedMeta.SizeBytes)
+                throw new InvalidOperationException($"课程包文件长度声明不一致：{normalized}");
+            var bytes = await ReadWithLimitAsync(entry, Math.Min(maxSingleEntryBytes, maxTotalBytes - totalBytesRead), cancellationToken).ConfigureAwait(false);
+            if (bytes.LongLength != expectedMeta.SizeBytes)
+                throw new InvalidOperationException($"课程包文件实际长度不一致：{normalized}");
             totalBytesRead += bytes.LongLength;
             if (totalBytesRead > maxTotalBytes)
             {
@@ -250,7 +259,8 @@ public sealed class LfpackArchiveService
             stagedFiles.Add((normalized, bytes));
         }
 
-        var courseFile = stagedFiles.FirstOrDefault(f => string.Equals(f.RelPath, "course.json", StringComparison.OrdinalIgnoreCase));
+        if (declared.Count != 0) throw new InvalidOperationException($"课程包缺少声明的文件：{declared.Keys.First()}");
+        var courseFile = stagedFiles.FirstOrDefault(f => f.RelPath == "course.json");
         if (courseFile.Bytes is null)
         {
             throw new InvalidOperationException("课程包缺少 course.json。");
@@ -259,6 +269,7 @@ public sealed class LfpackArchiveService
         var rawManifest = JsonSerializer.Deserialize(courseFile.Bytes, ContractsJsonContext.Default.CourseManifestPayload)
             ?? throw new InvalidOperationException("course.json 解析失败。");
 
+        if (rawManifest.Id != packManifest.CourseId) throw new InvalidOperationException("清单与课程编号不一致。");
         // 不变量 3：所有导入的课程包必须强制标记 origin = "external"。
         var importedManifest = rawManifest with
         {
@@ -269,7 +280,8 @@ public sealed class LfpackArchiveService
         // 先落盘到临时暂存目录再整体原子移入目标课程目录，失败时彻底清理不留半成品目录。
         var parentRoot = Path.GetDirectoryName(targetDir)!;
         Directory.CreateDirectory(parentRoot);
-        var stagingDir = Path.Combine(parentRoot, $".staging-{targetCourseId}-{Guid.NewGuid():N}");
+        var stagingId = $".staging-{Guid.NewGuid():N}";
+        var stagingDir = _repository.GetCourseDirectory(stagingId);
         Directory.CreateDirectory(stagingDir);
         try
         {
@@ -290,6 +302,14 @@ public sealed class LfpackArchiveService
                 await File.WriteAllBytesAsync(absTarget, bytes, cancellationToken).ConfigureAwait(false);
             }
 
+            // 所有可能失败的操作都在同一文件系统的暂存区完成。最终目录一旦可见就可直接打开。
+            var sources = await ValidateStagingAsync(stagingId, importedManifest, cancellationToken).ConfigureAwait(false);
+            if (_retrievalService is not null && sources.Count > 0)
+                await _retrievalService.RebuildCourseIndexAsync(stagingId, sources, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await AtomicJsonStore.WriteAsync(Path.Combine(stagingDir, "course.json"), importedManifest,
+                ContractsJsonContext.Default.CourseManifestPayload, LearnFastDomainConstants.CurrentCourseSchemaVersion,
+                importedManifest.SchemaVersion, cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(stagingDir, targetDir);
         }
         catch
@@ -302,32 +322,47 @@ public sealed class LfpackArchiveService
             throw;
         }
 
-        await _repository.SaveManifestAsync(importedManifest, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return importedManifest;
+    }
 
-        // 导入后在本机重建检索索引。
-        if (_retrievalService is not null)
+    /// <summary>使用正式仓储的加载规则读回暂存文件，外部来源不能沿用原机器的本地信任。</summary>
+    private async Task<List<SourceManifestPayload>> ValidateStagingAsync(string stagingId, CourseManifestPayload manifest, CancellationToken ct)
+    {
+        var sources = new List<SourceManifestPayload>();
+        var directory = Path.Combine(_repository.GetCourseDirectory(stagingId), "sources");
+        if (Directory.Exists(directory))
         {
-            var sourcesDir = Path.Combine(targetDir, "sources");
-            var loadedSources = new List<SourceManifestPayload>();
-            if (Directory.Exists(sourcesDir))
+            foreach (var file in Directory.EnumerateFiles(directory, "source.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
             {
-                foreach (var srcJson in Directory.EnumerateFiles(sourcesDir, "source.json", SearchOption.AllDirectories))
-                {
-                    var res = await AtomicJsonStore.ReadAsync(srcJson, ContractsJsonContext.Default.SourceManifestPayload, cancellationToken).ConfigureAwait(false);
-                    if (res.Value is not null)
-                    {
-                        loadedSources.Add(res.Value);
-                    }
-                }
-            }
-
-            if (loadedSources.Count > 0)
-            {
-                await _retrievalService.RebuildCourseIndexAsync(targetCourseId, loadedSources, cancellationToken: cancellationToken).ConfigureAwait(false);
+                var id = Path.GetFileName(Path.GetDirectoryName(file))!;
+                var source = await _repository.LoadSourceAsync(stagingId, id, ct).ConfigureAwait(false);
+                if (file != Path.Combine(directory, id, "source.json") || source?.SourceId != id)
+                    throw new InvalidOperationException($"资料路径与编号不一致：{id}");
+                source = source with { TrustLevel = LearnFastDomainConstants.TrustLevels.ExternalUntrusted };
+                await _repository.SaveSourceAsync(stagingId, source, ct).ConfigureAwait(false);
+                sources.Add(source);
             }
         }
 
-        return importedManifest;
+        // 分享包可以只带摘录而不带原始资料。引用必须在清单登记并有可用的来源编号和 quote。
+        foreach (var citation in manifest.Citations.Values)
+            PathSandbox.ValidateSafeIdentifier(citation.SourceId, nameof(citation.SourceId));
+        var evidence = manifest.Citations.Keys.ToHashSet(StringComparer.Ordinal);
+        var ids = new CourseValidator.CourseIds();
+        var topics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // 共享包可以是只有闪卡的卡组。教学内容仍通过与做熟阶段相同的引用、题目和 SVG 校验。
+        var validator = new CourseValidator(new GradingEngine(), CourseScaleLimits.Default with { MinExercises = 0, MinCards = 0 });
+        foreach (var item in manifest.Topics)
+        {
+            if (!topics.Add(item.Id) || item.File != $"topics/{item.Id}.json")
+                throw new InvalidOperationException($"主题路径或编号重复：{item.Id}");
+            var topic = await _repository.LoadTopicAsync(stagingId, item.Id, ct).ConfigureAwait(false);
+            if (topic is null && item.Status == LearnFastDomainConstants.TopicStatuses.NeedsReview) continue;
+            if (topic is null || topic.TopicId != item.Id) throw new InvalidOperationException($"主题文件缺失或编号不一致：{item.Id}");
+            var result = validator.ValidateNextTopic(manifest, topic, evidence, ids, preserveUnknownBlocks: true);
+            if (!result.IsValid) throw new InvalidOperationException(result.Issues[0].Message);
+        }
+        return sources;
     }
 
     private static bool IsAllowedPackEntry(string relPath, bool includeProgress)

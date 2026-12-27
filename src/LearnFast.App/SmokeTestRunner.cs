@@ -35,7 +35,8 @@ public static class SmokeTestRunner
             Console.WriteLine("[smoke] 1/7 校验契约源生成 JSON 往返...");
             VerifySourceGeneratedJson();
 
-            Console.WriteLine("[smoke] 2/7 校验 AwA.Arc Mermaid 渲染...");
+            Console.WriteLine("[smoke] 2/7 校验 AwA.Arc Mermaid 与 RaTeX 渲染...");
+            if (!UI.Components.FormulaView.CanRender(@"\frac{1}{2}")) throw new InvalidOperationException("RaTeX");
             var svg = MermaidRenderer.RenderSvg("flowchart LR\n  A[原始资料] --> B[课程包]");
             if (string.IsNullOrWhiteSpace(svg) || !svg.Contains("<svg", StringComparison.OrdinalIgnoreCase))
             {

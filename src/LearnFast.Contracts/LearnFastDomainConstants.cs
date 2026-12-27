@@ -231,6 +231,9 @@ public static class LearnFastDomainConstants
         public const string Callout = "callout";
         public const string Ask = "ask";
         public const string Film = "film";
+
+        /// <summary>导入时原样保留更新版本的未知块，只有当前能解释的块进入教学内容校验。</summary>
+        public static bool IsKnown(string type) => type is Heading or Text or Formula or Diagram or FunctionPlot or Callout or Ask or Film;
     }
 
     /// <summary>一期与二期练习题型。</summary>

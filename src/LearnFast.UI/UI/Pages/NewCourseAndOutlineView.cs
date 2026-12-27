@@ -94,7 +94,7 @@ public sealed partial class NewCourseAndOutlineView : Component
                 nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.mode_files"),
                     UiButtonVariant.Secondary, () => OnAddFile?.Invoke()));
             }
-            if (!TopicSeedMode && (layout.IsTouchLayout || OnCapturePhoto is not null))
+            if (!TopicSeedMode && OnCapturePhoto is not null)
             {
                 nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.capture_photo"), UiButtonVariant.Secondary, () => OnCapturePhoto?.Invoke()));
             }

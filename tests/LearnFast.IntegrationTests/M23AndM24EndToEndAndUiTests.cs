@@ -169,6 +169,73 @@ public sealed class M23AndM24EndToEndAndUiTests
     }
 
     [Fact]
+    public async Task ImportPublishesOnlyAfterIndexCommitAndPreservesUnknownBlocks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var dir = Directory.CreateTempSubdirectory("learnfast-import-");
+        try
+        {
+            var repo = new FileSystemCourseRepository(dir.FullName);
+            var (manifest, topics, source, _) = BuiltinSampleCourseFactory.Create();
+            await repo.SaveManifestAsync(manifest, cancellationToken: ct);
+            await repo.SaveSourceAsync(manifest.Id, source, ct);
+            var lesson = topics[0].Lessons[0];
+            ContentBlockPayload unknown = new() { Type = "future_block", ExtraFields = new() { ["future"] = System.Text.Json.JsonDocument.Parse("42").RootElement.Clone() } };
+            var updated = lesson with { Steps = [.. lesson.Steps, new[] { unknown }] };
+            await repo.SaveTopicAsync(manifest.Id, topics[0] with { Lessons = [updated, .. topics[0].Lessons.Skip(1)] }, cancellationToken: ct);
+            foreach (var topic in topics.Skip(1)) await repo.SaveTopicAsync(manifest.Id, topic, cancellationToken: ct);
+            var path = Path.Combine(dir.FullName, "course.lfpack");
+            var pack = new LfpackArchiveService(repo);
+            await pack.ExportAsync(manifest.Id, path, cancellationToken: ct);
+            using var rerank = new RerankService(new RerankConfigPayload { Mode = "disabled" });
+            var retrieval = new HybridRetrievalService(repo, new DisabledEmbeddingClient(), () =>
+            {
+                Assert.False(Directory.Exists(repo.GetCourseDirectory("imported")));
+                throw new IOException("index failed");
+            }, rerank);
+            var failing = new LfpackArchiveService(repo, retrieval);
+            var error = await Assert.ThrowsAsync<IOException>(() => failing.ImportAsync(path, "imported", cancellationToken: ct));
+            Assert.Equal("index failed", error.Message);
+            Assert.Single(Directory.GetDirectories(Path.Combine(dir.FullName, "Courses")));
+            await pack.ImportAsync(path, "imported", cancellationToken: ct);
+            Assert.Equal(LearnFastDomainConstants.TrustLevels.ExternalUntrusted, (await repo.LoadSourceAsync("imported", source.SourceId, ct))!.TrustLevel);
+            var block = (await repo.LoadTopicAsync("imported", topics[0].TopicId, ct))!.Lessons[0].Steps[^1][0];
+            Assert.Equal("future_block", block.Type);
+            Assert.Equal(42, block.ExtraFields!["future"].GetInt32());
+
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+                zip.GetEntry($"sources/{source.SourceId}/source.json")!.Delete();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => pack.ImportAsync(path, "missing", cancellationToken: ct));
+            Assert.False(Directory.Exists(repo.GetCourseDirectory("missing")));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void CourseValidationRejectsCrossTopicCollisionsWithoutReservingRejectedIds()
+    {
+        var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
+        var validator = new LearnFast.Core.Validation.CourseValidator(new LearnFast.Core.Grading.GradingEngine());
+        var ids = new LearnFast.Core.Validation.CourseValidator.CourseIds();
+        var evidence = manifest.Citations.Keys.ToHashSet(StringComparer.Ordinal);
+        var first = topics[0];
+        var next = topics[1];
+        Assert.True(validator.ValidateNextTopic(manifest, first, evidence, ids).IsValid);
+        var collision = next with
+        {
+            Lessons = [.. next.Lessons, first.Lessons[0]],
+            Exercises = [.. next.Exercises, first.Exercises[0]],
+            Cards = [.. next.Cards, first.Cards[0]]
+        };
+        var result = validator.ValidateNextTopic(manifest, collision, evidence, ids);
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Issues, issue => issue.Code == "duplicate_lesson_id");
+        Assert.Contains(result.Issues, issue => issue.Code == "duplicate_exercise_id");
+        Assert.Contains(result.Issues, issue => issue.Code == "duplicate_card_id");
+        Assert.True(validator.ValidateNextTopic(manifest, next, evidence, ids).IsValid);
+    }
+
+    [Fact]
     public async Task LfpackExportImport_StripsSecretsGitRebuildsIndexMarksExternalAndRejectsRedTeamZips()
     {
         var ct = TestContext.Current.CancellationToken;

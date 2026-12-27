@@ -71,6 +71,60 @@ public sealed class UiAlignmentAndDesignSystemTests
     }
 
     [Fact]
+    public void FilmRotationMovesTheRayCounterclockwiseAndReducedMotionShowsTheFinalAngle()
+    {
+        var block = new ContentBlockPayload
+        {
+            Type = "film", Primitives = [new("line", [0, 0, 40, 0], "ray")],
+            Scenes = [new() { Title = "直角", Focus = "ray", Caption = "转过直角", Action = "spin", RotationDegrees = 90 }]
+        };
+        LearnFast.Core.Watercolor.FilmSceneSpec[] scenes = [new("直角", "ray", "转过直角", "spin", RotationDegrees: 90)];
+        var last = LearnFast.Core.Watercolor.WatercolorFilmClock.GetTotalFrames(scenes) - 1;
+
+        (bool Right, bool Up) Render(int index, bool reduced = false)
+        {
+            var frame = LearnFast.Core.Watercolor.WatercolorFilmClock.Evaluate(scenes, index, reducedMotion: reduced);
+            var platform = new HeadlessPlatform();
+            var options = new WindowOptions { Size = new Size(220, 220) };
+            using var backend = new SoftwareRenderBackend();
+            var host = new UIHost(platform.CreateWindow(options), backend, new TestTextEngine(),
+                platform.Dispatcher, platform.HeadlessSettings, options);
+            host.Mount(Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.FilmFrameArt(ThemePalette.WarmPaper, block, frame, 220, 220)));
+            host.RunFrame();
+            using var image = host.CaptureSnapshot(1);
+            Assert.NotNull(image);
+            VisualEvidence.Capture(image, $"ray-{index}-{reduced}");
+            var paper = image.GetPixel(50, 50);
+            return (image.GetPixel(160, 110) != paper, image.GetPixel(110, 60) != paper);
+        }
+
+        Assert.Equal((true, false), Render(0));
+        Assert.Equal((false, true), Render(last));
+        Assert.Equal((false, true), Render(0, reduced: true));
+    }
+
+    [Fact]
+    public void FormulaPaintsNumeratorAndDenominatorAndKeepsFallback()
+    {
+        const string expression = @"\frac{1}{2}";
+        var platform = new HeadlessPlatform();
+        var options = new WindowOptions { Size = new Size(220, 100) };
+        var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        var surface = Assert.IsType<DrawingSurface>(FormulaView.Build(expression, ThemePalette.WarmPaper));
+        host.Mount(new Div { Style = "background-color:#ffffff; width:100%; height:100%;", Children = { surface } });
+        host.RunFrame();
+        using var image = host.CaptureSnapshot(1);
+        Assert.NotNull(image);
+        VisualEvidence.Capture(image, "formula");
+        var rows = Enumerable.Range(0, image.Height).Where(y =>
+            Enumerable.Range(0, image.Width).Any(x => image.GetPixel(x, y) != image.GetPixel(image.Width - 1, y))).ToArray();
+        Assert.True(rows.Length > 15);
+        Assert.IsType<Text>(FormulaView.Build(null, ThemePalette.WarmPaper));
+    }
+
+    [Fact]
     public void UiPrimitives_FormatMathDisplayAndLocalizeStatus_EliminateRawJargon()
     {
         Assert.Equal("θᵣ = 180° - θ", UiPrimitives.FormatMathDisplay(@"\theta_r = 180^\circ - \theta"));

@@ -345,11 +345,7 @@ public sealed partial class StudyView : Component
 
             case LearnFastDomainConstants.BlockTypes.Formula:
             {
-                var prettyFormula = UiPrimitives.FormatMathDisplay(b.Latex);
-                var formulaNodes = new List<Node>
-                {
-                    new Text(prettyFormula) { Style = $"font-size: 20px; font-weight: 700; color: {p.Indigo}; letter-spacing: 0.4px;" }
-                };
+                var formulaNodes = new List<Node> { FormulaView.Build(b.Latex, p) };
                 if (!string.IsNullOrWhiteSpace(b.SpokenText))
                 {
                     formulaNodes.Add(new Text(b.SpokenText)

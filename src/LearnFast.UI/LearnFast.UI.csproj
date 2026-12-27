@@ -23,5 +23,7 @@
     <PackageReference Include="AwAUI.Arc.Core" />
     <PackageReference Include="AwAUI.Arc.StreamMark" />
     <PackageReference Include="AwAUI.Arc.StreamMark.Mermaid" />
+    <PackageReference Include="AwAUI.Arc.StreamMark.RaTeX" />
+    <PackageReference Include="RaTeX" />
   </ItemGroup>
 </Project>
