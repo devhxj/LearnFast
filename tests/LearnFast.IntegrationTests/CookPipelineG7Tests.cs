@@ -169,7 +169,15 @@ public sealed class CookPipelineG7Tests
             }
         }
 
-        dir.Delete(recursive: true);
+        // Windows 索引器会短暂持有刚写出的 JSON。仅重试临时目录的共享冲突，持续占用仍使测试失败。
+        for (var attempt = 0; ; attempt++)
+        {
+            try { dir.Delete(recursive: true); return; }
+            catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) == 32 && attempt < 6)
+            {
+                Thread.Sleep(25 << attempt);
+            }
+        }
     }
 
     [Fact]
