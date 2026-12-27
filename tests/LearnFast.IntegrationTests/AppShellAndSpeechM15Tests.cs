@@ -31,6 +31,8 @@ public sealed class AppShellAndSpeechM15Tests
             Assert.True(ThemePalette.ContrastRatio(p.Card, p.Indigo) >= 4.5, $"{p.ModeId} Card/Indigo 按钮对比度不足");
         }
 
+        // Windows CI 和开发机的系统语言可能不同，中文文案断言仅覆盖当前测试上下文。
+        using var culture = AppStrings.PushScopedCulture(LearnFast.Contracts.LearnFastDomainConstants.UiLocales.ZhHans);
         Assert.Equal("今日", AppStrings.Get("nav.today"));
         Assert.Equal("设置", AppStrings.Get("settings.title"));
         Assert.Equal("按住 F9 说话", AppStrings.Get("mic.hold_hint"));

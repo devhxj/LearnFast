@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
   pull_request:
     branches: [ main ]
 
@@ -66,3 +66,21 @@ jobs:
           } else {
             Write-Host "LICENSE/NOTICE.md not yet committed; skipping --dist packaging check."
           }
+
+      - name: Archive tested Windows x64 distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts/dist-win-x64-core
+          sha256sum --check SHA256SUMS.txt
+          7z a -tzip ../LearnFast-win-x64.zip ./*
+          cd ..
+          sha256sum LearnFast-win-x64.zip > LearnFast-win-x64.zip.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LearnFast-win-x64
+          path: |
+            artifacts/LearnFast-win-x64.zip
+            artifacts/LearnFast-win-x64.zip.sha256
+          if-no-files-found: error

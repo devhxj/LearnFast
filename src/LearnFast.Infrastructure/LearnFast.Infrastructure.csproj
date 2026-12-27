@@ -32,6 +32,8 @@
     <PackageReference Include="sqlite-vec" />
     <PackageReference Include="LibGit2Sharp" />
     <PackageReference Include="bblanchon.PDFium.Win32" />
+    <!-- Linux 调试时由同一子进程调用 PDFium。按发布 RID 排除跨平台包。 -->
+    <PackageReference Include="bblanchon.PDFium.Linux" Condition="$([MSBuild]::IsOSPlatform('Linux')) And '$(RuntimeIdentifier)' == ''" />
   </ItemGroup>
 
   <!-- Android 原生 PDFium（libpdfium.so，与 PdfiumDocumentReader 共享同一 LibraryImport("pdfium")）。 -->
