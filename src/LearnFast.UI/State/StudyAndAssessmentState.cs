@@ -8,6 +8,7 @@ using LearnFast.Core.Diagrams;
 using LearnFast.Core.Grading;
 using LearnFast.Core.Scheduling;
 using LearnFast.Core.Watercolor;
+using LearnFast.Core.Validation;
 using StreamMark.Mermaid;
 
 namespace LearnFast.App.State;
@@ -202,7 +203,8 @@ public sealed class StudyPageState
     public LessonPayload Lesson { get; }
     public StudyWalkMode Mode { get; set; } = StudyWalkMode.Guided;
     public int CurrentStepIndex { get; private set; }
-    public bool AskAnsweredInCurrentStep { get; private set; }
+    private readonly Dictionary<ContentBlockPayload, GradingResult> _answers = new(ReferenceEqualityComparer.Instance);
+    public bool AskAnsweredInCurrentStep => CurrentBlocks.Where(b => LessonContent.TryCreateQuestion(b, out _)).All(_answers.ContainsKey);
     public string? ActiveCitationId { get; set; }
     public bool FilmStepPageMode { get; set; }
     public int FilmGlobalFrame { get; set; }
@@ -219,7 +221,17 @@ public sealed class StudyPageState
     public CitationPayload? ActiveCitation =>
         ActiveCitationId is not null && Manifest.Citations.TryGetValue(ActiveCitationId, out var c) ? c : null;
 
-    public void AnswerAsk() => AskAnsweredInCurrentStep = true;
+    public GradingResult? AnswerFor(ContentBlockPayload block) => _answers.GetValueOrDefault(block);
+
+    public void AnswerAsk(ContentBlockPayload block, int index)
+    {
+        if (!CurrentBlocks.Any(b => ReferenceEquals(b, block)) || !LessonContent.TryCreateQuestion(block, out var question)) return;
+        var result = new GradingEngine().Grade(question, index.ToString(CultureInfo.InvariantCulture));
+        if (result.Outcome == LearnFastDomainConstants.GradingOutcomes.FormatError) return;
+        var id = $"{Lesson.Id}:ask:{CurrentStepIndex}:{Array.FindIndex(CurrentBlocks.ToArray(), b => ReferenceEquals(b, block))}";
+        if (!_answers.ContainsKey(block)) RecordConceptCheck(id, result.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct);
+        _answers[block] = result;
+    }
 
     public bool TryNextStep()
     {
@@ -234,7 +246,6 @@ public sealed class StudyPageState
         }
 
         CurrentStepIndex++;
-        AskAnsweredInCurrentStep = false;
         return true;
     }
 
@@ -246,7 +257,6 @@ public sealed class StudyPageState
         }
 
         CurrentStepIndex--;
-        AskAnsweredInCurrentStep = true;
         return true;
     }
 
@@ -380,6 +390,7 @@ public sealed class ExamSessionState
         var eligible = pool.Where(e => e.Review.Status != "disputed").ToList();
         var rng = new Random(seed);
         var chosenIds = new List<string>();
+        var points = new Dictionary<string, int>(StringComparer.Ordinal);
         var dict = new Dictionary<string, ExercisePayload>(StringComparer.Ordinal);
 
         foreach (var section in template.Sections)
@@ -393,6 +404,7 @@ public sealed class ExamSessionState
             {
                 dict[ex.Id] = ex;
                 chosenIds.Add(ex.Id);
+                points[ex.Id] = Math.Max(1, section.PointsPerQuestion);
             }
         }
 
@@ -403,6 +415,7 @@ public sealed class ExamSessionState
             Seed = seed,
             Status = "in_progress",
             RemainingSeconds = Math.Max(60, template.DurationMinutes * 60),
+            QuestionPoints = points,
             QuestionIds = chosenIds
         };
 
@@ -440,12 +453,17 @@ public sealed class ExamSessionState
 
         foreach (var id in Instance.QuestionIds)
         {
-            if (!Exercises.TryGetValue(id, out var ex)) continue;
-            var draft = Instance.DraftAnswers.TryGetValue(id, out var a) ? a : string.Empty;
-            var res = grading.Grade(ex, draft);
-            items.Add(new ExamQuestionReport(id, ex.TopicId, res.Outcome, res.Score, 1.0));
-            topicEarned[ex.TopicId] = topicEarned.TryGetValue(ex.TopicId, out var e) ? e + res.Score : res.Score;
-            topicPossible[ex.TopicId] = topicPossible.TryGetValue(ex.TopicId, out var p) ? p + 1.0 : 1.0;
+            var max = Math.Max(1, Instance.QuestionPoints.GetValueOrDefault(id, 1));
+            if (!Instance.Results.TryGetValue(id, out var result))
+            {
+                if (!Exercises.TryGetValue(id, out var ex)) continue;
+                var grade = grading.Grade(ex, Instance.DraftAnswers.GetValueOrDefault(id, ""));
+                result = new ExamResultPayload(ex.TopicId, grade.Outcome, grade.Score * max);
+            }
+            var topic = result.TopicId;
+            items.Add(new ExamQuestionReport(id, topic, result.Outcome, result.Earned, max));
+            topicEarned[topic] = topicEarned.GetValueOrDefault(topic) + result.Earned;
+            topicPossible[topic] = topicPossible.GetValueOrDefault(topic) + max;
         }
 
         var ratios = topicPossible.ToDictionary(
@@ -455,7 +473,8 @@ public sealed class ExamSessionState
 
         var totalEarned = items.Sum(i => i.Score);
         var totalMax = items.Sum(i => i.MaxScore);
-        Instance = Instance with { Status = "submitted", TotalScore = totalEarned, TopicScores = ratios };
+        Instance = Instance with { Status = "submitted", TotalScore = totalEarned, TopicScores = ratios,
+            Results = items.ToDictionary(i => i.ExerciseId, i => new ExamResultPayload(i.TopicId, i.Outcome, i.Score)) };
         Report = new ExamReportSummary(totalEarned, totalMax, ratios, items);
         return Report;
     }

@@ -83,17 +83,8 @@ public static class SherpaOnnxRuntimeProbe
 {
     public static SherpaModelReadiness Probe(string? localModelDir)
     {
-        var baseDir = AppContext.BaseDirectory;
-        var hasRuntime = File.Exists(Path.Combine(baseDir, "sherpa-onnx-c-api.dll"))
-            || (!string.IsNullOrWhiteSpace(localModelDir) && File.Exists(Path.Combine(localModelDir, "sherpa-onnx-c-api.dll")));
-
-        var hasModel = false;
-        if (!string.IsNullOrWhiteSpace(localModelDir) && Directory.Exists(localModelDir))
-        {
-            var hasTokens = File.Exists(Path.Combine(localModelDir, "tokens.txt"));
-            var hasOnnx = Directory.EnumerateFiles(localModelDir, "*.onnx").Any();
-            hasModel = hasTokens && hasOnnx;
-        }
+        var hasRuntime = LocalSpeechWorker.Installed;
+        var hasModel = LocalSpeechWorker.Locate(localModelDir, LocalSpeechWorker.Streaming, null) is not null;
 
         if (!hasRuntime)
         {
@@ -124,10 +115,13 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
 
-    public HybridSpeechRecognizer(Func<AsrConfigPayload> configProvider, HttpClient? httpClient = null)
+    private readonly string? _dataDirectory;
+
+    public HybridSpeechRecognizer(Func<AsrConfigPayload> configProvider, HttpClient? httpClient = null, string? dataDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(configProvider);
         _configProvider = configProvider;
+        _dataDirectory = dataDirectory;
         if (httpClient is null)
         {
             _http = SafeHttpClientFactory.CreatePublicHttpsClient();
@@ -154,16 +148,12 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
 
         if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
         {
-            var readiness = SherpaOnnxRuntimeProbe.Probe(cfg.LocalModelDir);
-            if (!readiness.IsReady)
-            {
-                throw new SpeechUnavailableException(
-                    readiness.RuntimeLibraryPresent ? "missing_asr_model" : "missing_asr_runtime",
-                    readiness.Message);
-            }
-
-            // 待独立分包提供 sherpa-onnx-c-api.dll 与 Zipformer 权重后接入真实逐帧推流解码。
-            await Task.CompletedTask;
+            var model = LocalSpeechWorker.Locate(cfg.LocalModelDir, LocalSpeechWorker.Streaming, _dataDirectory);
+            var readiness = SherpaOnnxRuntimeProbe.Probe(model);
+            if (!readiness.IsReady || model is null)
+                throw new SpeechUnavailableException(readiness.RuntimeLibraryPresent ? "missing_asr_model" : "missing_asr_runtime", readiness.Message);
+            await foreach (var segment in LocalSpeechWorker.Recognize(pcm16kMonoStream, model, null, cancellationToken).ConfigureAwait(false))
+                yield return segment;
             yield break;
         }
 
@@ -179,13 +169,15 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
         var cfg = _configProvider();
         if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
         {
-            var readiness = SherpaOnnxRuntimeProbe.Probe(cfg.LocalModelDir);
-            if (!readiness.IsReady)
-            {
-                throw new SpeechUnavailableException("missing_asr_model", readiness.Message);
-            }
-
-            throw new SpeechUnavailableException("local_transcribe_pending", "本地 SenseVoice 离线转写将在二期 M2.4 接入。");
+            var model = LocalSpeechWorker.Locate(cfg.LocalModelDir, LocalSpeechWorker.Offline, _dataDirectory);
+            if (!LocalSpeechWorker.Installed || model is null)
+                throw new SpeechUnavailableException(LocalSpeechWorker.Installed ? "missing_asr_model" : "missing_asr_runtime", "SenseVoice");
+            await using var file = File.OpenRead(mediaFilePath);
+            await using var pcm = WavePcmReader.Open(file);
+            var result = new List<SpeechTranscriptSegment>();
+            await foreach (var segment in LocalSpeechWorker.Recognize(pcm, model, language, cancellationToken).ConfigureAwait(false))
+                result.Add(segment);
+            return result;
         }
 
         if (!string.Equals(cfg.ProviderType, "online", StringComparison.OrdinalIgnoreCase)

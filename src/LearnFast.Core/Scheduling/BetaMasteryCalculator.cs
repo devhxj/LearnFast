@@ -335,9 +335,9 @@ public static class ConceptMasteryTracker
         string exerciseId,
         bool isFirstTryIndependentCorrect)
     {
-        var used = current.UsedExerciseIds.Contains(exerciseId, StringComparer.Ordinal)
-            ? current.UsedExerciseIds
-            : [.. current.UsedExerciseIds, exerciseId];
+        // 重做同一道题不能成为第二次独立验证，也不能把首答错误改写成首答正确。
+        if (current.UsedExerciseIds.Contains(exerciseId, StringComparer.Ordinal)) return current;
+        IReadOnlyList<string> used = [.. current.UsedExerciseIds, exerciseId];
 
         if (isFirstTryIndependentCorrect)
         {

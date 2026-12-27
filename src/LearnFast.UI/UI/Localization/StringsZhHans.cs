@@ -78,6 +78,7 @@ internal static class StringsZhHans
         ["settings.probe_tools"] = "检测工具调用",
         ["settings.restore_sample"] = "一键恢复内置示例课",
         ["settings.preview_url"] = "请求地址预览",
+        ["mic.stop"] = "结束口述",
         ["mic.hold_hint"] = "按住 F9 说话",
         ["mic.undo"] = "撤销纠偏",
         ["new_course.title"] = "新建课程",

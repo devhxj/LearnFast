@@ -78,6 +78,7 @@ internal static class StringsEn
         ["settings.probe_tools"] = "Probe Tool Calling",
         ["settings.restore_sample"] = "Restore Built-in Sample Course",
         ["settings.preview_url"] = "Request URL Preview",
+        ["mic.stop"] = "Stop dictation",
         ["mic.hold_hint"] = "Hold F9 to speak",
         ["mic.undo"] = "Undo Correction",
         ["new_course.title"] = "New Course",

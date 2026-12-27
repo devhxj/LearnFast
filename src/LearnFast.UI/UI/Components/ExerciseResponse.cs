@@ -13,7 +13,7 @@ namespace LearnFast.App.UI.Components;
 internal static class ExerciseResponse
 {
     public static Node Editor(ThemePalette p, AdaptiveLayoutProfile layout, ExercisePayload exercise,
-        string draft, Action<string> save, Action refresh)
+        string draft, Action<string> save, Action refresh, Action? focus = null)
     {
         var controls = new Div { Style = "display:flex; flex-direction:column; gap:8px; width:100%;" };
         var choice = exercise.Type is LearnFastDomainConstants.ExerciseTypes.SingleChoice or LearnFastDomainConstants.ExerciseTypes.MultiChoice;
@@ -45,6 +45,7 @@ internal static class ExerciseResponse
             controls.Children.Add(new Input
             {
                 Value = draft,
+                OnFocus = _ => focus?.Invoke(),
                 Style = $"padding:10px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border}; border-radius:8px; width:100%;",
                 OnInput = ev => save(ev.Value ?? string.Empty)
             });
@@ -53,10 +54,10 @@ internal static class ExerciseResponse
     }
 
     public static Node Practice(ThemePalette p, AdaptiveLayoutProfile layout, ExerciseCardState card,
-        Action<ExerciseCardState> submit, Action refresh)
+        Action<ExerciseCardState> submit, Action refresh, Action? focus = null)
     {
         var ex = card.Exercise;
-        var children = new List<Node> { Editor(p, layout, ex, card.InputText, text => card.InputText = text, refresh) };
+        var children = new List<Node> { Editor(p, layout, ex, card.InputText, text => card.InputText = text, refresh, focus) };
         var actions = new Div { Style = "display:flex; flex-direction:row; gap:8px; flex-wrap:wrap;" };
         actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.submit"), UiButtonVariant.Primary, () => submit(card)));
         if (card.RevealedHintCount < ex.Hints.Count)

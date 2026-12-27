@@ -219,6 +219,14 @@ public sealed class CourseValidator : ICourseValidator
             issues.Add(new CourseValidationIssue($"{path}.latex", "missing_formula", "公式块缺少 LaTeX 内容。"));
         }
 
+        if (block.Type == LearnFastDomainConstants.BlockTypes.Ask && !LessonContent.TryCreateQuestion(block, out _))
+            issues.Add(new CourseValidationIssue(path, "invalid_ask", "先猜一猜需要单选题、至少两个选项和有效的零基答案。"));
+        if (block.Type == LearnFastDomainConstants.BlockTypes.FunctionPlot && !LessonContent.ValidPlot(block))
+            issues.Add(new CourseValidationIssue(path, "invalid_plot", "函数图需要可采样表达式与递增的有限区间。"));
+        if (block.Type == LearnFastDomainConstants.BlockTypes.Diagram && block.Kind == LearnFastDomainConstants.AssetSourceKinds.Primitives
+            && LessonContent.ResolveDiagram(block) is null)
+            issues.Add(new CourseValidationIssue(path, "invalid_primitives", "绘图原语的类型、坐标或预算无效。"));
+
         if (block.Type == LearnFastDomainConstants.BlockTypes.Film)
         {
             var scenes = (block.Scenes ?? []).Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? LearnFastDomainConstants.FilmActions.Still)).ToList();

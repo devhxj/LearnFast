@@ -87,11 +87,19 @@ public sealed record ContentBlockPayload
     public JsonElement? Answer { get; init; }
     public Dictionary<string, string>? Diagnosis { get; init; }
     public IReadOnlyList<string> Refs { get; init; } = [];
+    public string? Expression { get; init; }
+    public double? XMin { get; init; }
+    public double? XMax { get; init; }
+    public IReadOnlyList<DiagramPartPayload>? Primitives { get; init; }
     public IReadOnlyList<FilmScenePayload>? Scenes { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
+
+/// <summary>封闭原语。坐标依次表示端点、包围盒或圆心和半径，多边形使用连续的 x,y 对。</summary>
+public sealed record DiagramPartPayload(string Type, IReadOnlyList<double> Coordinates, string? PartId = null,
+    string? Label = null, string StrokeToken = "ink", string? FillToken = null);
 
 /// <summary>水彩动画单幕序列化载荷。</summary>
 public sealed record FilmScenePayload

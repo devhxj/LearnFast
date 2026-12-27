@@ -20,6 +20,7 @@ public sealed partial class MainPage
 
     protected override void OnUnmount()
     {
+        _capture?.Finish();
         StopCook(true);
         _clock?.Dispose();
         _clock = null;

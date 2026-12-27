@@ -97,6 +97,8 @@ public sealed record ExamInstancePayload
     public string Status { get; init; } = "in_progress";
     public int RemainingSeconds { get; init; }
     public IReadOnlyList<string> QuestionIds { get; init; } = [];
+    public Dictionary<string, int> QuestionPoints { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, ExamResultPayload> Results { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> DraftAnswers { get; init; } = new(StringComparer.Ordinal);
     public IReadOnlyList<string> FlaggedQuestionIds { get; init; } = [];
     public double? TotalScore { get; init; }
@@ -105,6 +107,9 @@ public sealed record ExamInstancePayload
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
+
+/// <summary>交卷时冻结每一题的结论与实得分，后续改课不重算历史成绩。</summary>
+public sealed record ExamResultPayload(string TopicId, string Outcome, double Earned);
 
 /// <summary>跨课程今日学习清单输出。</summary>
 public sealed record DailyPlanPayload(

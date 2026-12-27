@@ -12,6 +12,7 @@ public static class Program
 {
     public static int Main(string[] args)
     {
+        if (HasFlag(args, "--speech-test")) return DistributionChecks.SpeechAsync().GetAwaiter().GetResult();
         if (HasFlag(args, "--smoke-test"))
         {
             return SmokeTestRunner.RunAsync().GetAwaiter().GetResult();

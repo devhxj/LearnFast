@@ -121,8 +121,12 @@ public sealed partial class MainPage
             return;
         }
 
-        await using var stream = await _runtime.Tts.SynthesizeAsync(text, string.Empty);
-        SetStatusAndRefresh(AppStrings.Format("action.tts_ready", stream.Length));
+        var speed = _runtime.EnhancersConfig.Tts.Speed;
+        foreach (var sentence in TtsService.SplitSentences(text))
+        {
+            await using var stream = await _runtime.Tts.SynthesizeAsync(sentence, string.Empty, speed);
+            await WindowsAudio.PlayAsync(stream);
+        }
     }
 
     private void ToggleEnhancer(string id)
@@ -193,7 +197,7 @@ public sealed partial class MainPage
 
         var path = await _runtime.FileDialogs.PickOpenFileAsync(
             AppStrings.Get("share.transcribe_audio"),
-            ["wav", "mp3", "m4a", "flac"]);
+            _runtime.AsrConfig.ProviderType == "local" ? ["wav"] : ["wav", "mp3", "m4a", "flac"]);
         if (string.IsNullOrWhiteSpace(path))
         {
             SetStatusAndRefresh(AppStrings.Get("action.cancelled"));

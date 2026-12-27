@@ -27,7 +27,7 @@ public sealed partial class MainPage
     {
         if (_runtime is null) return;
         var path = await _runtime.FileDialogs.PickOpenFileAsync(AppStrings.Get("new_course.mode_files"),
-            ["pdf", "pptx", "docx", "jpg", "jpeg", "png", "webp", "bmp", "srt", "vtt"]);
+            ["pdf", "pptx", "docx", "jpg", "jpeg", "png", "webp", "bmp", "srt", "vtt", "wav"]);
         if (path is not null) DispatchUi(() => AddFile(path));
     }
 
@@ -60,6 +60,11 @@ public sealed partial class MainPage
             }
             foreach (var file in files)
             {
+                if (Path.GetExtension(file).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+                {
+                    sources.Add(await _runtime.AudioTranscriber.TranscribeToSourceAsync(id, $"s{sources.Count + 1}", file));
+                    continue;
+                }
                 sources.Add(await _runtime.Ingest.IngestSourceAsync(id, $"s{sources.Count + 1}", file,
                     onProgress: (page, total, _) => SetStatusAndRefresh($"{Path.GetFileName(file)} · {page}/{total}")));
             }

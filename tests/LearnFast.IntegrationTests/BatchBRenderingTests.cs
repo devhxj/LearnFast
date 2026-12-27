@@ -178,6 +178,12 @@ public sealed class BatchBRenderingTests
             }
         }
 
+        foreach (var key in new[] { 0, probeFrame, total - 1 })
+        {
+            RenderFrame(target1, key);
+            VisualEvidence.Capture(target1.Bitmap, $"film-{key}", compare: true);
+        }
+
         // 单帧绘制耗时微基准（预热 2 帧后取 20 帧均值）。
         RenderFrame(target1, 1);
         var sw = Stopwatch.StartNew();

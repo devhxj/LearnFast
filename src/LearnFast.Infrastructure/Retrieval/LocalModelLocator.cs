@@ -56,7 +56,11 @@ public static class LocalModelLocator
         return dir is not null ? Path.Combine(dir, "silero_vad.onnx") : null;
     }
 
-    private static string? ResolveModelDirectory(
+    /// <summary>口述依赖完整的编码器、解码器、连接器和词表。</summary>
+    public static string? ResolveStreamingModelDir(string? configuredDir, string? dataDirectory) =>
+        Speech.LocalSpeechWorker.Locate(configuredDir, Speech.LocalSpeechWorker.Streaming, dataDirectory);
+
+    internal static string? ResolveModelDirectory(
         string? configuredDir,
         string defaultSubdir,
         Func<string, bool> isValidDirectory,

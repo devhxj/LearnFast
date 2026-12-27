@@ -78,6 +78,7 @@ internal static class StringsJa
         ["settings.probe_tools"] = "ツール呼び出し検出",
         ["settings.restore_sample"] = "サンプルコースを復元",
         ["settings.preview_url"] = "リクエスト URL プレビュー",
+        ["mic.stop"] = "音声入力を終了",
         ["mic.hold_hint"] = "F9 を長押しして話す",
         ["mic.undo"] = "補正を取り消す",
         ["new_course.title"] = "新規コース",

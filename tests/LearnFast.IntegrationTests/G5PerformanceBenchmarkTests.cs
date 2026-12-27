@@ -41,7 +41,7 @@ public sealed class G5PerformanceBenchmarkTests
 
         sw.Stop();
         var avgMs = sw.Elapsed.TotalMilliseconds / iterations;
-        _output.WriteLine($"[G5] math_expression_avg_ms={avgMs:F3} (budget < 5 ms)");
+        Record($"[G5] math_expression_avg_ms={avgMs:F3} (budget < 5 ms)");
         Assert.True(avgMs < 5.0, $"数学表达式采样判分平均耗时 {avgMs:F3} ms，超出 G5 预算 5 ms。");
     }
 
@@ -88,8 +88,16 @@ public sealed class G5PerformanceBenchmarkTests
 
         sw.Stop();
         var avgMs = sw.Elapsed.TotalMilliseconds / iterations;
-        _output.WriteLine($"[G5] daily_plan_1000cards_20topics_avg_ms={avgMs:F3} (budget < 10 ms)");
+        Record($"[G5] daily_plan_1000cards_20topics_avg_ms={avgMs:F3} (budget < 10 ms)");
         Assert.True(avgMs < 10.0, $"今日计划编排平均耗时 {avgMs:F3} ms，超出 G5 预算 10 ms。");
+    }
+
+    private void Record(string line)
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts"));
+        Directory.CreateDirectory(path);
+        File.AppendAllText(Path.Combine(path, "G5.txt"), line + Environment.NewLine);
+        _output.WriteLine(line);
     }
 
     [Fact]
@@ -116,7 +124,7 @@ public sealed class G5PerformanceBenchmarkTests
 
         sw.Stop();
         var avgMs = sw.Elapsed.TotalMilliseconds / frames;
-        _output.WriteLine($"[G5] watercolor_frame_and_svg_avg_ms={avgMs:F3} (budget < 4 ms)");
+        Record($"[G5] watercolor_frame_and_svg_avg_ms={avgMs:F3} (budget < 4 ms)");
         Assert.True(avgMs < 4.0, $"水彩动画单帧时钟+封闭原语渲染平均耗时 {avgMs:F3} ms，超出 G5 预算 4 ms。");
     }
 
@@ -178,7 +186,7 @@ public sealed class G5PerformanceBenchmarkTests
 
             sw.Stop();
             var avgMs = sw.Elapsed.TotalMilliseconds / iterations;
-            _output.WriteLine($"[G5] lexical_retrieval_1000blocks_avg_ms={avgMs:F3} (budget < 60 ms)");
+            Record($"[G5] lexical_retrieval_1000blocks_avg_ms={avgMs:F3} (budget < 60 ms)");
             Assert.True(avgMs < 60.0, $"千段词法检索平均耗时 {avgMs:F3} ms，超出 G5 预算 60 ms。");
         }
         finally

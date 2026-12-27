@@ -286,6 +286,7 @@ public sealed class GlobalSearchView : Component
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public string QueryText { get; set; } = string.Empty;
+    public Action<string>? OnQueryChanged { get; init; }
     public Action<string>? OnSearchSubmit { get; init; }
 
     protected override Node Build()
@@ -304,7 +305,7 @@ public sealed class GlobalSearchView : Component
             Value = QueryText,
             Placeholder = AppStrings.Get("search.placeholder"),
             Style = $"flex: 1; height: {UiDesignTokens.InputHeight(layout)}px; padding: 0 16px; border-radius: 999px; background-color: {p.CardGlass}; backdrop-filter: blur(10px); color: {p.Ink}; border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; font-size: 14px; box-sizing: border-box;",
-            OnInput = ev => QueryText = ev.Value ?? string.Empty,
+            OnInput = ev => { QueryText = ev.Value ?? string.Empty; OnQueryChanged?.Invoke(QueryText); },
             OnSubmit = ev => OnSearchSubmit?.Invoke(ev.Value ?? QueryText)
         });
         searchBar.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("today.start_item"), UiButtonVariant.Primary, () => OnSearchSubmit?.Invoke(QueryText), icon: UiIconKind.Search));

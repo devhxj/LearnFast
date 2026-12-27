@@ -73,7 +73,7 @@ public sealed partial class TtsService : ITtsService, IDisposable
     public string ComputeCacheKey(string text, string voice, double speed)
     {
         var cfg = _configProvider();
-        var canonical = $"{cfg.ProviderType.ToLowerInvariant()}|{cfg.Model ?? "default"}|{voice}|{speed.ToString("F2", CultureInfo.InvariantCulture)}|{text}";
+        var canonical = $"wav|{cfg.Endpoint}|{cfg.LocalModelDir}|{cfg.ProviderType.ToLowerInvariant()}|{cfg.Model ?? "default"}|{voice}|{speed.ToString("F2", CultureInfo.InvariantCulture)}|{text}";
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
@@ -133,7 +133,7 @@ public sealed partial class TtsService : ITtsService, IDisposable
             var url = LlmEndpoint.BuildEnhancerUri(cfg.Endpoint, EnhancerEndpointKind.AudioSpeech);
             using var req = new HttpRequestMessage(HttpMethod.Post, url);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
-            var payload = $$$"""{"model":"{{{JsonEncodedText.Encode(cfg.Model ?? "tts-1").Value}}}","input":"{{{JsonEncodedText.Encode(text.Trim()).Value}}}","voice":"{{{JsonEncodedText.Encode(effectiveVoice).Value}}}","speed":{{{clampedSpeed.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}}}}""";
+            var payload = $$$"""{"response_format":"wav","model":"{{{JsonEncodedText.Encode(cfg.Model ?? "tts-1").Value}}}","input":"{{{JsonEncodedText.Encode(text.Trim()).Value}}}","voice":"{{{JsonEncodedText.Encode(effectiveVoice).Value}}}","speed":{{{clampedSpeed.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}}}}""";
             req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
             using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();

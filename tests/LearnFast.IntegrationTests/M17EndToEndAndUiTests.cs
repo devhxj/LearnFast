@@ -36,7 +36,15 @@ public sealed class M17EndToEndAndUiTests
         Assert.True(study.CurrentStepHasBlockingAsk);
         Assert.False(study.TryNextStep()); // 未作答前必须阻塞
 
-        study.AnswerAsk();
+        var ask = study.CurrentBlocks.Single(b => b.Type == LearnFastDomainConstants.BlockTypes.Ask);
+        study.AnswerAsk(ask, -1);
+        Assert.True(study.CurrentStepHasBlockingAsk);
+        study.AnswerAsk(ask, 1);
+        Assert.True(study.ConceptState.NeedsReteach);
+        Assert.Equal(ask.Diagnosis!["1"], study.AnswerFor(ask)?.Feedback);
+        study.AnswerAsk(ask, 0);
+        Assert.Equal(LearnFastDomainConstants.GradingOutcomes.Correct, study.AnswerFor(ask)?.Outcome);
+        Assert.Equal(0, study.ConceptState.ConsecutiveFirstTryCorrect);
         Assert.False(study.CurrentStepHasBlockingAsk);
         Assert.True(study.TryNextStep()); // 进入含 formula + film 的 Step 2
 
@@ -160,11 +168,19 @@ public sealed class M17EndToEndAndUiTests
     [InlineData(MainPage.TabSearch, "pine_ink")]
     public void HeadlessRendersAllM17ViewsAcrossBothThemes(string tab, string themeMode)
     {
+        using var culture = LearnFast.App.UI.Localization.AppStrings.PushScopedCulture("zh-Hans");
         var platform = new HeadlessPlatform();
         var options = new WindowOptions { Title = "LearnFast M1.7", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
-        var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        var fonts = new AwAUI.Text.FontCollection();
+        var font = new[] { Environment.GetEnvironmentVariable("LEARNFAST_TEST_FONT"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "msyh.ttc"),
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc" }.FirstOrDefault(File.Exists);
+        if (font != null) fonts.RegisterFile(font);
+        AwAUI.Text.TextEngine engine = font == null ? new TestTextEngine()
+            : new AwAUI.Text.DefaultTextEngine(fonts, defaultFontFamilies: fonts.FamilyNames);
+        var host = new UIHost(window, backend, engine, platform.Dispatcher, platform.HeadlessSettings, options);
 
         var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
         var study = new StudyPageState(manifest, topics[0], topics[0].Lessons[0]);
@@ -183,6 +199,7 @@ public sealed class M17EndToEndAndUiTests
         host.Mount(new MainPage
         {
             SoftwareMode = true,
+            InitialLanguage = "zh-Hans",
             InitialTab = tab,
             InitialThemeMode = themeMode,
             StudyState = study,
@@ -197,6 +214,7 @@ public sealed class M17EndToEndAndUiTests
         Assert.NotNull(snapshot);
         Assert.Equal(1024, snapshot.Width);
         Assert.Equal(680, snapshot.Height);
+        VisualEvidence.Capture(snapshot, $"{tab}-{themeMode}");
 
         var px = snapshot.GetPixel(1000, 650);
         if (themeMode == "pine_ink")

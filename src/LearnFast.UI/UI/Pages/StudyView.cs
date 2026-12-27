@@ -10,6 +10,8 @@ using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Core.Layout;
+using LearnFast.Core.Validation;
+using LearnFast.Core.Diagrams;
 using LearnFast.Core.Watercolor;
 
 namespace LearnFast.App.UI.Pages;
@@ -33,6 +35,7 @@ public sealed class StudyView : Component
     public Action? OnReadAloudStep { get; init; }
     public IReadOnlyList<TopicFilePayload> Lessons { get; init; } = [];
     public IReadOnlyList<ExerciseCardState> PracticeCards { get; init; } = [];
+    public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
     public Action<ExerciseCardState>? OnSubmitPractice { get; init; }
     public Action<string, string>? OnSelectLesson { get; init; }
 
@@ -266,7 +269,7 @@ public sealed class StudyView : Component
         root.Children.Add(bodyRow);
         if (State.Mode != StudyWalkMode.Reading && !State.CurrentStepHasBlockingAsk)
             foreach (var card in PracticeCards)
-                root.Children.Add(ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), () => OnStateChanged?.Invoke()));
+                root.Children.Add(ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), () => OnStateChanged?.Invoke(), () => OnAnswerFocus?.Invoke(card)));
         return root;
     }
 
@@ -350,23 +353,23 @@ public sealed class StudyView : Component
             }
 
             case LearnFastDomainConstants.BlockTypes.Diagram:
-            {
-                section.Children.Add(new Div
-                {
-                    Style = $"padding: 16px; border-radius: 16px; background-color: {p.SurfaceSubtleGlass}; border: 1px solid {p.BorderSoft}; display: flex; flex-direction: column; align-items: center; gap: 10px;",
-                    Children =
-                    {
-                        new Text(b.Title ?? AppStrings.Get("study.default_diagram_title")) { Style = $"font-size: 14px; font-weight: 700; color: {p.Ink}; align-self: flex-start;" },
-                        WatercolorIllustrations.UnitCircleArt(p, angleDegrees: 35, widthPx: layout.IsCompactPhone ? 250 : 300, heightPx: layout.IsCompactPhone ? 184 : 218)
-                    }
-                });
-                break;
-            }
-
             case LearnFastDomainConstants.BlockTypes.FunctionPlot:
             {
-                var plotSvg = BuiltinWatercolorObjects.RenderFunctionPlotSvg("sin(x)", -Math.PI, Math.PI, p.ModeId);
-                section.Children.Add(RenderVisualFrame(p, b.Title ?? AppStrings.Get("study.default_plot_title"), plotSvg, 340, 200, AppStrings.Format("study.plot_summary", plotSvg.Length)));
+                var plot = b.Type == LearnFastDomainConstants.BlockTypes.FunctionPlot;
+                var svg = plot
+                    ? LessonContent.ValidPlot(b) ? BuiltinWatercolorObjects.RenderFunctionPlotSvg(b.Expression!, b.XMin!.Value, b.XMax!.Value, p.ModeId) : null
+                    : b.Kind switch
+                    {
+                        LearnFastDomainConstants.AssetSourceKinds.Builtin when b.Variant == "unit_circle" => BuiltinWatercolorObjects.RenderUnitCircleSvg(p.ModeId),
+                        LearnFastDomainConstants.AssetSourceKinds.Primitives when LessonContent.ResolveDiagram(b) is { } spec =>
+                            DiagramSerializer.RenderToSvg(spec, BuiltinWatercolorObjects.ToCorePalette(p.ModeId)),
+                        LearnFastDomainConstants.AssetSourceKinds.Svg => LessonContent.ValidSvg(b),
+                        _ => null
+                    };
+                var fallback = AppStrings.Format("study.unknown_block", b.Type);
+                section.Children.Add(svg is null ? new Text(b.Title ?? fallback) { Style = $"color:{p.MutedInk};" }
+                    : RenderVisualFrame(p, b.Title ?? AppStrings.Get(plot ? "study.default_plot_title" : "study.default_diagram_title"),
+                        svg, layout.IsCompactPhone ? 250 : 340, 200, fallback));
                 break;
             }
 
@@ -401,7 +404,7 @@ public sealed class StudyView : Component
                 });
 
                 var options = (b.Options ?? [])
-                    .Select(opt => UiPrimitives.Button(p, layout, opt, UiButtonVariant.Secondary, () => { State.AnswerAsk(); OnStateChanged?.Invoke(); }, fullWidth: true))
+                    .Select((opt, i) => UiPrimitives.Button(p, layout, opt, UiButtonVariant.Secondary, () => { State.AnswerAsk(b, i); OnStateChanged?.Invoke(); }, fullWidth: true))
                     .ToList();
                 if (options.Count > 0)
                 {
@@ -409,6 +412,9 @@ public sealed class StudyView : Component
                     askBox.Children.Add(UiPrimitives.EqualGrid(optCols, 10, options));
                 }
 
+                if (State.AnswerFor(b) is { } result)
+                    askBox.Children.Add(UiPrimitives.AlertBanner(p, result.Feedback ?? result.Outcome,
+                        result.Score == 1 ? UiTone.Success : UiTone.Warning));
                 section.Children.Add(askBox);
                 break;
             }

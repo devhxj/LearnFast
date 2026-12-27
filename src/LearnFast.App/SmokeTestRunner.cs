@@ -32,26 +32,28 @@ public static class SmokeTestRunner
     {
         try
         {
-            Console.WriteLine("[smoke] 1/5 校验契约源生成 JSON 往返...");
+            Console.WriteLine("[smoke] 1/6 校验契约源生成 JSON 往返...");
             VerifySourceGeneratedJson();
 
-            Console.WriteLine("[smoke] 2/5 校验 AwA.Arc Mermaid 渲染...");
+            Console.WriteLine("[smoke] 2/6 校验 AwA.Arc Mermaid 渲染...");
             var svg = MermaidRenderer.RenderSvg("flowchart LR\n  A[原始资料] --> B[课程包]");
             if (string.IsNullOrWhiteSpace(svg) || !svg.Contains("<svg", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("MermaidRenderer 未产出有效 SVG。");
             }
 
-            Console.WriteLine("[smoke] 3/5 校验 MAF Harness 流式工具调用与截断拦截...");
+            Console.WriteLine("[smoke] 3/6 校验 MAF Harness 流式工具调用与截断拦截...");
             await VerifyMafHarnessAsync(cancellationToken).ConfigureAwait(false);
 
-            Console.WriteLine("[smoke] 4/5 校验 MAF Workflows 检查点写出与恢复...");
+            Console.WriteLine("[smoke] 4/6 校验 MAF Workflows 检查点写出与恢复...");
             await VerifyMafWorkflowCheckpointAsync(cancellationToken).ConfigureAwait(false);
 
-            Console.WriteLine("[smoke] 5/5 校验 AwAUI.Headless 首帧离屏渲染...");
+            Console.WriteLine("[smoke] 5/6 校验 AwAUI.Headless 首帧离屏渲染...");
             var (width, height) = VerifyHeadlessRender();
 
-            Console.WriteLine($"[smoke] PASS: 全部 5 项离线自检通过 (headless {width}x{height})。");
+            Console.WriteLine("[smoke] 6/6 打开内置课、判分、复习撤销与续考...");
+            await DistributionChecks.SampleAsync(cancellationToken).ConfigureAwait(false);
+            Console.WriteLine($"[smoke] PASS: 全部 6 项离线自检通过 (headless {width}x{height})。");
             return 0;
         }
         catch (Exception ex)

@@ -213,8 +213,8 @@ public static class BuiltinSampleCourseFactory
                         [
                             new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Heading, Text = "单位圆坐标" },
                             new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Text, Markdown = "在半径为 1 的单位圆上，交点坐标即为 $(\\cos\\theta, \\sin\\theta)$。", Refs = ["cit_unit"] },
-                            new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Diagram, Kind = LearnFastDomainConstants.AssetSourceKinds.Builtin, Title = "单位圆与直角三角形", Refs = ["cit_unit"] },
-                            new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.FunctionPlot, Title = "正弦曲线", Refs = ["cit_unit"] }
+                            new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Diagram, Kind = LearnFastDomainConstants.AssetSourceKinds.Builtin, Variant = "unit_circle", Title = "单位圆与直角三角形", Refs = ["cit_unit"] },
+                            new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.FunctionPlot, Expression = "sin(x)", XMin = -Math.PI, XMax = Math.PI, Title = "正弦曲线", Refs = ["cit_unit"] }
                         ]
                     ],
                     ExerciseIds = ["e04", "e05", "e06"],

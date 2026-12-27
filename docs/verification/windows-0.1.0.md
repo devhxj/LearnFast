@@ -19,3 +19,11 @@ LEARNFAST_FAKE_AI=1 LEARNFAST_FAKE_DELAY_MS=2 dotnet test --solution LearnFast.s
 ## 分发检查
 
 Windows 运行 52116001750 中两条桌面流程在清理只读 Git 对象时抛出异常，现与已有的 G7 夹具共用清理路径。新增的 `LearnFast.SpeechWorker` 单独编译为 NativeAOT，独立加载其 Windows x64 运行库。CI 分别以 `avx2` 和 `base` 发布，验证 PE 类型、版本、递归文件清单和解压后的自检。第三方清单按两个工程的 win-x64 还原结果生成。上游补充文本见 `scripts/licenses/`，来自 AwAUI f3e0a5c、AwA.Arc 87e8422、Protobuf v30.2、PDFium 和 Apache License 2.0。
+
+## 学习、图形与语音
+
+学前单选题与题库共用本地判分器，只有有效作答才能通过。模拟考试冻结题目分值与交卷结果。函数图读取 expression、x_min、x_max，封闭绘图读取 primitives 的 type、coordinates、part_id、label 和主题色令牌。外部 SVG 在显示前重新校验。
+
+按住 F9 或点击输入页底部按钮开始本地口述，最长一分钟，切页后丢弃未提交结果。新建课程可选 PCM16 WAV，源文件支持单声道和立体声。独立目录 speech 中的语音进程与主程序各自加载自己的原生运行库。按[权重清单](local-models-report.md)部署到数据目录或安装目录的 models 子目录。运行库随程序分发，权重单独安装。独立运行 `LearnFast.exe --speech-test` 验证合成、实时识别与分段转写，不录制麦克风。
+
+2026-12-27 Linux 运行 `dotnet run --project src/LearnFast.App --no-build -- --smoke-test` 通过 6 项。窗口运行、Windows 原生发布和真实模型需单独验收。测试截图输出到 artifacts/screens，动画基准图位于 tests/Fixtures。

@@ -144,8 +144,8 @@ public sealed class DesktopAppRuntime : IDisposable
                 Model = "deepseek-chat"
             };
 
-        Dictation = new DictationController(audioProbe ?? new WindowsAudioCaptureProbe(), () => AsrConfig);
-        SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig, _sharedHttpClient);
+        Dictation = new DictationController(audioProbe ?? new WindowsAudioCaptureProbe(), EffectiveAsr);
+        SpeechRecognizer = new HybridSpeechRecognizer(EffectiveAsr, _sharedHttpClient, DataDirectory);
         VadService = new SileroVadService(() => DetectedLocalVadModelPath);
 
         MemoryStore = new FileSystemMemoryStoreRepository(DataDirectory);
@@ -168,7 +168,8 @@ public sealed class DesktopAppRuntime : IDisposable
             BuildCapabilitySnapshot,
             GitHistory);
         CourseEdits = new CourseEditService(CourseRepository, Grading, GitHistory);
-        Tts = new TtsService(() => EnhancersConfig.Tts, DataDirectory, httpClient: _sharedHttpClient);
+        LocalSpeech = new LocalSpeechWorker(() => EnhancersConfig.Tts.LocalModelDir, DataDirectory);
+        Tts = new TtsService(() => EnhancersConfig.Tts, DataDirectory, LocalSpeech, _sharedHttpClient);
         AudioTranscriber = new AudioIngestTranscriber(SpeechRecognizer, CourseRepository);
         Enhancers = new EnhancerClients(() => EnhancersConfig, _sharedHttpClient);
         Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
@@ -211,6 +212,11 @@ public sealed class DesktopAppRuntime : IDisposable
     public HybridRetrievalService RetrievalService { get; }
     public TutorService TutorService { get; }
     public CourseEditService CourseEdits { get; }
+    public LocalSpeechWorker LocalSpeech { get; }
+    private AsrConfigPayload EffectiveAsr() => AsrConfig with
+    {
+        LocalModelDir = LocalModelLocator.ResolveStreamingModelDir(AsrConfig.LocalModelDir, DataDirectory)
+    };
     public TtsService Tts { get; }
     public AudioIngestTranscriber AudioTranscriber { get; }
     public EnhancerClients Enhancers { get; }
@@ -247,11 +253,11 @@ public sealed class DesktopAppRuntime : IDisposable
         ContextWindowTokens = LlmConfig.ContextWindowTokens,
         EmbeddingAvailable = IsEmbeddingActive,
         RerankAvailable = IsRerankActive,
-        LocalAsrAvailable = SherpaOnnxRuntimeProbe.Probe(AsrConfig.LocalModelDir).IsReady,
+        LocalAsrAvailable = SherpaOnnxRuntimeProbe.Probe(EffectiveAsr().LocalModelDir).IsReady,
         OnlineAsrAvailable = string.Equals(AsrConfig.ProviderType, "online", StringComparison.OrdinalIgnoreCase) && AsrConfig.OnlineConsent,
         VisionAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Vision),
         ImageGenerationAvailable = EnhancerClients.IsCardReady(EnhancersConfig.ImageGeneration),
-        LocalTtsAvailable = EnhancersConfig.Tts.Enabled && string.Equals(EnhancersConfig.Tts.ProviderType, "local", StringComparison.OrdinalIgnoreCase),
+        LocalTtsAvailable = LocalSpeech.IsReady && EnhancersConfig.Tts.Enabled && string.Equals(EnhancersConfig.Tts.ProviderType, "local", StringComparison.OrdinalIgnoreCase),
         OnlineTtsAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Tts) && string.Equals(EnhancersConfig.Tts.ProviderType, "online", StringComparison.OrdinalIgnoreCase)
     };
 

@@ -105,6 +105,7 @@ public sealed partial class MainPage : Component
             return;
         }
 
+        if (_activeTab.Value != tabId) { _capture?.Finish(); _keyHeld = false; _undoCorrection = null; }
         if (_activeTab.Value == TabStudy && _studySeconds > 0) SaveStudy();
         if (tabId != TabCourseEdit) _confirmPlan = null;
         if (tabId is TabStats or TabToday && _course is not null) RefreshPlan();
@@ -178,6 +179,11 @@ public sealed partial class MainPage : Component
             return false;
         }
 
+        if (!primaryModifier && key.Equals(_runtime?.AsrConfig.Hotkey, StringComparison.OrdinalIgnoreCase) && GetTarget() is not null)
+        {
+            if (!_keyHeld) { _keyHeld = true; RunUiAction(DictateAsync); }
+            return true;
+        }
         if (primaryModifier)
         {
             string? next = null;
@@ -301,7 +307,7 @@ public sealed partial class MainPage : Component
             TabCookPanel => BuildCookPanel(palette, layout),
             TabStudy => BuildStudy(palette, layout, motionLevel),
             TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette, Layout = layout,
-                QueryText = _query, OnSearchSubmit = text => RunUiAction(() => SearchAsync(text)) },
+                QueryText = _query, OnQueryChanged = s => _query = s, OnSearchSubmit = text => RunUiAction(() => SearchAsync(text)) },
             TabCourseEdit => new CourseHistoryAndEditView
             {
                 Palette = palette,
@@ -379,6 +385,7 @@ public sealed partial class MainPage : Component
             {
                 Class = rootClass,
                 Style = rootBaseStyle,
+                OnKeyUpCapture = ev => ReleaseKey(ev.Key),
                 OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
                 Children =
                 {
@@ -400,7 +407,7 @@ public sealed partial class MainPage : Component
                                         Children =
                                         {
                                             stagedBody,
-                                            BuildStatusFooter(palette)
+                                            BuildDictation(palette, layout), BuildStatusFooter(palette)
                                         }
                                     }
                                 }
@@ -419,6 +426,7 @@ public sealed partial class MainPage : Component
             {
                 Class = rootClass,
                 Style = rootBaseStyle,
+                OnKeyUpCapture = ev => ReleaseKey(ev.Key),
                 OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
                 Children =
                 {
@@ -440,7 +448,7 @@ public sealed partial class MainPage : Component
                                         Children =
                                         {
                                             stagedBody,
-                                            BuildStatusFooter(palette)
+                                            BuildDictation(palette, layout), BuildStatusFooter(palette)
                                         }
                                     }
                                 }
@@ -455,7 +463,8 @@ public sealed partial class MainPage : Component
         {
             Class = rootClass,
             Style = rootBaseStyle,
-            OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
+            OnKeyUpCapture = ev => ReleaseKey(ev.Key),
+                OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
             Children =
             {
                 new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = motionLevel },
@@ -476,7 +485,7 @@ public sealed partial class MainPage : Component
                                     Children =
                                     {
                                         stagedBody,
-                                        BuildStatusFooter(palette)
+                                        BuildDictation(palette, layout), BuildStatusFooter(palette)
                                     }
                                 }
                             }
@@ -980,6 +989,7 @@ public sealed partial class MainPage : Component
             OnReadAloudStep = () => RunUiAction(ReadAloudCurrentStepAsync),
             Lessons = _course?.Topics ?? [],
             PracticeCards = _course?.Practice ?? [],
+            OnAnswerFocus = card => _focusedAnswer = card,
             OnSubmitPractice = SubmitPractice,
             OnSelectLesson = (topic, lesson) => { _course?.SelectLesson(topic, lesson); SaveStudy(); },
             OnStateChanged = SaveStudy
@@ -1422,6 +1432,9 @@ public sealed partial class MainPage : Component
         if (_runtime?.Dictation.UndoLastCorrection() is not null)
         {
             _micVersion.Value++;
+            _undoCorrection?.Invoke();
+            _undoCorrection = null;
+            _workflowVersion.Value++;
             _statusBanner.Value = _runtime.Dictation.StatusMessage;
         }
     }

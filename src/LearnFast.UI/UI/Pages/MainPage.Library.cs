@@ -91,6 +91,11 @@ public sealed partial class MainPage
         EnsureInitializedFromProps();
         if (_runtime is null) return;
         var version = Interlocked.Increment(ref _openVersion);
+        if (_course is { } previous)
+        {
+            if (_studySeconds > 0) SaveStudy();
+            await previous.FlushAsync();
+        }
         var workspace = await CourseWorkspace.OpenAsync(_runtime, id, DateTimeOffset.UtcNow);
         if (topicId is not null && workspace.Topics.Any(t => t.TopicId == topicId))
             workspace.SelectLesson(topicId, null);

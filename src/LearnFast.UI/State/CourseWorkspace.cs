@@ -32,7 +32,7 @@ public sealed class CourseWorkspace
         Review.LoadDailyQueue(now, LocalDate(now));
         Tutor = new TutorPageState { CourseId = Manifest.Id, CourseTitle = Manifest.Title };
         SelectLesson(Progress.LastTopicId, Progress.LastLessonId);
-        if (exam is not null && exam.QuestionIds.All(_exercises.ContainsKey))
+        if (exam is not null && exam.QuestionIds.All(id => _exercises.ContainsKey(id) || (exam.Status == "submitted" && exam.Results.ContainsKey(id))))
         {
             Exam = new ExamSessionState(exam, _exercises);
             if (exam.Status == "submitted") Exam.Submit(runtime.Grading);
@@ -119,6 +119,8 @@ public sealed class CourseWorkspace
         Progress = correct ? MistakeBookManager.RecordCorrectReview(next, exercise.Id, now)
             : MistakeBookManager.RecordWrongAttempt(next, exercise.Id, exercise.TopicId, now);
     }
+
+    public Task FlushAsync() => PersistAsync(() => Task.CompletedTask);
 
     public Task SaveStudyAsync(int elapsedSeconds = 0)
     {

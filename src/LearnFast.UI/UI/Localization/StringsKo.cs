@@ -78,6 +78,7 @@ internal static class StringsKo
         ["settings.probe_tools"] = "도구 호출 감지",
         ["settings.restore_sample"] = "샘플 코스 복원",
         ["settings.preview_url"] = "요청 URL 미리보기",
+        ["mic.stop"] = "받아쓰기 종료",
         ["mic.hold_hint"] = "F9 길게 눌러 말하기",
         ["mic.undo"] = "교정 취소",
         ["new_course.title"] = "새 코스",
