@@ -17,7 +17,7 @@ namespace LearnFast.Core.Cook;
 public static class ReuseKeyCalculator
 {
     public const string CurrentAlgorithmVersion = "m1.4-a1";
-    public const string CurrentPromptVersion = "m1.4-p1";
+    public const string CurrentPromptVersion = "0.1.0-p2";
 
     public static string Compute(
         string algorithmVersion,

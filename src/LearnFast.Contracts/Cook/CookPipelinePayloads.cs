@@ -110,10 +110,21 @@ public sealed record CookRunRecordPayload
     public string? PauseReason { get; init; }
     public Dictionary<string, string> UnitReuseKeys { get; init; } = [];
     public Dictionary<string, string> UnitStatuses { get; init; } = [];
+    public IReadOnlyList<string> SourceIds { get; init; } = [];
     public CookOutlinePayload? ApprovedOutline { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
+}
+
+/// <summary>同一波次的草稿、证据与复用键一起替换，避免取消时把不同波次的内容拼到一起。</summary>
+public sealed record CookDraftCheckpoint(
+    Dictionary<string, TopicFilePayload> Topics,
+    Dictionary<string, CitationPayload> Citations,
+    Dictionary<string, string> ReuseKeys,
+    Dictionary<string, string> Statuses)
+{
+    public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
 }
 
 /// <summary>按角色累计的 Token 与费用汇总（<c>runs/&lt;runId&gt;/usage.json</c>）。</summary>

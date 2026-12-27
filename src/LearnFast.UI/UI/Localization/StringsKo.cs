@@ -326,7 +326,7 @@ internal static class StringsKo
         ["action.no_course"] = "선택된 코스 팩이 없습니다. 먼저 샘플 코스를 열어 주세요.",
         ["action.no_exam"] = "내보낼 모의고사가 없습니다.",
         ["action.tts_ready"] = "읽어주기 오디오 합성 완료({0}바이트).",
-        ["action.lms_deferred"] = "{0} 읽기 전용 동기화 요청 기록됨: 실제 브라우저 로그인 연동은 마지막 단계에서 진행합니다.",
+        ["action.lms_url"] = "Moodle 또는 Canvas HTTPS 자료 링크를 입력하세요. 로그인 또는 다른 사이트로 이동 시 중단됩니다.",
         ["action.fsrs_reset"] = "FSRS-6 기본 21개 가중치로 복원했습니다.",
         ["action.cancelled"] = "작업이 취소되었습니다.",
         ["nav.back"] = "뒤로",

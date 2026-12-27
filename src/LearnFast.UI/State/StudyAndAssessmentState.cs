@@ -246,6 +246,7 @@ public sealed class StudyPageState
         }
 
         CurrentStepIndex++;
+        FilmGlobalFrame = 0;
         return true;
     }
 
@@ -257,18 +258,24 @@ public sealed class StudyPageState
         }
 
         CurrentStepIndex--;
+        FilmGlobalFrame = 0;
         return true;
     }
 
     public void RecordConceptCheck(string exerciseId, bool firstTryIndependentCorrect) =>
         ConceptState = ConceptMasteryTracker.RecordCheck(ConceptState, exerciseId, firstTryIndependentCorrect);
 
+    public int FilmLength(ContentBlockPayload block) =>
+        WatercolorFilmClock.GetTotalFrames(Scenes(block), Manifest.Language);
+
+    private static FilmSceneSpec[] Scenes(ContentBlockPayload block) => (block.Scenes ?? [])
+        .Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? LearnFastDomainConstants.FilmActions.Still))
+        .ToArray();
+
     public FilmFrameState EvaluateFilmFrame(ContentBlockPayload filmBlock, bool reducedMotion = false)
     {
-        var specs = (filmBlock.Scenes ?? [])
-            .Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? "still"))
-            .ToList();
-        return specs.Count == 0
+        var specs = Scenes(filmBlock);
+        return specs.Length == 0
             ? new FilmFrameState(0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0)
             : WatercolorFilmClock.Evaluate(specs, FilmGlobalFrame, Manifest.Language, reducedMotion);
     }

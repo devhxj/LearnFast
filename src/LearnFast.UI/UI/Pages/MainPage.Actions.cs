@@ -9,6 +9,10 @@ using LearnFast.Core.Calendar;
 using LearnFast.Core.Export;
 using LearnFast.Core.Scheduling;
 using LearnFast.Infrastructure.Speech;
+using LearnFast.Infrastructure.Persistence;
+using LearnFast.Infrastructure.Lms;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Ingest;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -265,8 +269,42 @@ public sealed partial class MainPage
         SetStatusAndRefresh(AppStrings.Format("action.imported_pack", manifest.Title));
     }
 
-    private void SyncLmsNotice(string platform) =>
-        SetStatusAndRefresh(AppStrings.Format("action.lms_deferred", platform));
+    private async Task SyncLmsAsync(string platform, string fileUrl)
+    {
+        if (_runtime is null || _reading || _cooking is not null) return;
+        if (string.IsNullOrWhiteSpace(fileUrl)) { SetStatusAndRefresh(AppStrings.Get("action.lms_url")); return; }
+        _reading = true;
+        var directory = Directory.CreateTempSubdirectory("learnfast-lms-");
+        try
+        {
+            var granted = DateTimeOffset.UtcNow;
+            var path = await LmsMaterialReader.DownloadAsync(fileUrl, directory.FullName, CancellationToken.None);
+            var id = $"c-{Guid.NewGuid():N}";
+            SourceManifestPayload source;
+            if (Path.GetExtension(path) == ".txt")
+            {
+                var text = await File.ReadAllTextAsync(path);
+                var result = await _runtime.LmsSync.SyncFilesAsync(id, platform, new Uri(fileUrl).GetLeftPart(UriPartial.Authority),
+                    granted, DateTimeOffset.UtcNow, [new("file", platform, fileUrl, "text/plain", text)]);
+                if (result.SyncedSourceIds.Count != 1) throw new InvalidDataException(result.Message);
+                source = await _runtime.CourseRepository.LoadSourceAsync(id, result.SyncedSourceIds[0]) ?? throw new InvalidDataException();
+            }
+            else
+            {
+                var raw = await _runtime.Ingest.IngestSourceAsync(id, $"lms_{platform}_file", path, title: platform);
+                source = raw with
+                {
+                    TrustLevel = LearnFastDomainConstants.TrustLevels.ExternalUntrusted,
+                    SourceKind = LearnFastDomainConstants.SourceKinds.LmsFile,
+                    Pages = raw.Pages.Select(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed
+                        ? p with { Status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck } : p).ToArray()
+                };
+                await _runtime.CourseRepository.SaveSourceAsync(id, source);
+            }
+            BeginReview(id, [source]);
+        }
+        finally { _reading = false; directory.Delete(true); }
+    }
 
     private async Task ExportIcsAsync()
     {
@@ -437,8 +475,10 @@ public sealed partial class MainPage
         }
 
         var text = await File.ReadAllTextAsync(path, Encoding.UTF8);
-        var cards = CourseExporter.ImportFlashcardsCsv(text);
-        SetStatusAndRefresh(AppStrings.Format("action.imported_cards", cards.Count, Path.GetFileName(path)));
+        var imported = await new FlashcardImportService(_runtime.CourseRepository, _runtime.Grading)
+            .ImportAsync(Path.GetFileNameWithoutExtension(path), text);
+        await OpenCourseAsync(imported.Manifest.Id, TabReview);
+        SetStatusAndRefresh(AppStrings.Format("action.imported_cards", imported.Count, Path.GetFileName(path)));
     }
 
     private async Task FitFsrsWeightsAsync()

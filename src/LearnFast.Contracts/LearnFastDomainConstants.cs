@@ -133,6 +133,7 @@ public static class LearnFastDomainConstants
         public const string Audio = "audio";
         public const string Subtitle = "subtitle";
         public const string TopicSeed = "topic_seed";
+        public const string Flashcards = "flashcards";
         public const string LmsFile = "lms_file";
     }
 

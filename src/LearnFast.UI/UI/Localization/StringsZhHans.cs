@@ -326,7 +326,7 @@ internal static class StringsZhHans
         ["action.no_course"] = "尚未选择或创建课程包，请先打开示例课程。",
         ["action.no_exam"] = "当前暂无可导出的模拟考卷。",
         ["action.tts_ready"] = "朗读合成完成（缓存键已生成，共 {0} 字节）。",
-        ["action.lms_deferred"] = "已记录 {0} 只读同步请求：真实浏览器登录会话联调将在最后阶段接入。",
+        ["action.lms_url"] = "粘贴 Moodle 或 Canvas 的 HTTPS 课件直链。仅访问同源文件，登录页会停止同步。",
         ["action.fsrs_reset"] = "已恢复 FSRS-6 默认 21 权重参数。",
         ["action.cancelled"] = "已取消操作。",
         ["nav.back"] = "返回",

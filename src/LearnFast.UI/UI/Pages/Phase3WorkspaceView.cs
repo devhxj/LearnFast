@@ -17,7 +17,7 @@ public sealed class Phase3WorkspaceView : Component
     public IReadOnlyList<CalendarEventPayload> CalendarEvents { get; init; } = [];
     public FsrsFitResultPayload? FitResult { get; init; }
     public string? StatusMessage { get; init; }
-    public Action<string>? OnSyncLms { get; init; }
+    public Action<string, string>? OnSyncLms { get; init; }
     public Action? OnExportIcs { get; init; }
     public Action? OnExportMarkdown { get; init; }
     public Action? OnExportExam { get; init; }
@@ -33,11 +33,16 @@ public sealed class Phase3WorkspaceView : Component
         var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 2}px; width: 100%;" };
         root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("phase3.title")));
 
-        // 1. LMS Read-Only Sync
+        var url = string.Empty;
+        var field = new Input
+        {
+            Style = $"padding:10px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border}; width:100%;",
+            OnInput = ev => url = ev.Value ?? string.Empty
+        };
         var lmsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
-        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Primary, () => OnSyncLms?.Invoke("moodle")));
-        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Secondary, () => OnSyncLms?.Invoke("canvas")));
-        root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.lms_heading"), children: [lmsRow]));
+        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Moodle · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Primary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Moodle, url)));
+        lmsRow.Children.Add(UiPrimitives.Button(p, layout, "Canvas · " + AppStrings.Get("phase3.lms_sync"), UiButtonVariant.Secondary, () => OnSyncLms?.Invoke(LearnFast.Contracts.LearnFastDomainConstants.LmsPlatforms.Canvas, url)));
+        root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.lms_heading"), subtitle: AppStrings.Get("action.lms_url"), children: [field, lmsRow]));
 
         // 2. Study Calendar
         if (CalendarEvents.Count == 0)

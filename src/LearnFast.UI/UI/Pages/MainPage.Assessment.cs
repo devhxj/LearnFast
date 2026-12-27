@@ -1,4 +1,6 @@
 using LearnFast.App.State;
+using LearnFast.App.UI.Styles;
+using LearnFast.App.UI.Components;
 using LearnFast.App.UI.Localization;
 using LearnFast.Contracts;
 using LearnFast.Core.Abstractions;
@@ -11,11 +13,20 @@ public sealed partial class MainPage
     private Timer? _clock;
     private long _previousTick;
     private int _studySeconds;
+    private long _filmTick;
+    private int _frameScheduled;
 
     private void StartClock()
     {
         _previousTick = Environment.TickCount64;
-        _clock = new Timer(_ => DispatchUi(Tick), null, 1000, 1000);
+        _filmTick = _previousTick;
+        var interval = 1000 / LearnFast.Core.Watercolor.WatercolorFilmClock.Fps;
+        _clock = new Timer(_ =>
+        {
+            // UI 忙时合并过期帧，只按真实经过时间推进，避免一串过时重绘挤占用户输入。
+            if (Interlocked.Exchange(ref _frameScheduled, 1) == 0)
+                DispatchUi(() => { Interlocked.Exchange(ref _frameScheduled, 0); Tick(); });
+        }, null, interval, interval);
     }
 
     protected override void OnUnmount()
@@ -31,7 +42,22 @@ public sealed partial class MainPage
     private void Tick()
     {
         if (_clock is null) return;
-        var seconds = (int)((Environment.TickCount64 - _previousTick) / 1000);
+        var now = Environment.TickCount64;
+        var interval = 1000 / LearnFast.Core.Watercolor.WatercolorFilmClock.Fps;
+        var frames = (int)((now - _filmTick) / interval);
+        _filmTick += frames * (long)interval;
+        if (frames > 0 && _activeTab.Value == TabStudy && StudyState is { FilmStepPageMode: false } study
+            && study.CurrentBlocks.FirstOrDefault(b => b.Type == LearnFastDomainConstants.BlockTypes.Film) is { } film
+            && ArcMotionPolicy.Resolve(_motionLevel.Value, SystemPrefersReducedMotion) == AwA.Arc.ArcMotionLevel.Full)
+        {
+            var last = study.FilmLength(film) - 1;
+            if (study.FilmGlobalFrame < last)
+            {
+                study.FilmGlobalFrame = Math.Min(last, study.FilmGlobalFrame + frames);
+                _workflowVersion.Value++;
+            }
+        }
+        var seconds = (int)((now - _previousTick) / 1000);
         _previousTick += seconds * 1000L;
         if (seconds < 1 || _course is not { } course) return;
         if (_activeTab.Value == TabStudy)

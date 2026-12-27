@@ -350,7 +350,7 @@ public sealed partial class MainPage : Component
                 CalendarEvents = CalendarEvents ?? [],
                 FitResult = _liveFsrsFit ?? FsrsFitResult,
                 StatusMessage = _statusBanner.Value,
-                OnSyncLms = SyncLmsNotice,
+                OnSyncLms = (platform, url) => RunUiAction(() => SyncLmsAsync(platform, url)),
                 OnExportIcs = () => RunUiAction(ExportIcsAsync),
                 OnExportMarkdown = () => RunUiAction(ExportMarkdownAsync),
                 OnExportExam = () => RunUiAction(ExportExamHtmlAsync),
@@ -751,6 +751,9 @@ public sealed partial class MainPage : Component
             leadingIcon: UiIconKind.Book,
             iconTone: UiTone.Info));
 
+        foreach (var run in _pending)
+            wrap.Children.Add(UiPrimitives.Button(p, layout, $"{AppStrings.Get("cook.resume")} · {run.ApprovedOutline?.CourseTitle ?? run.RunId}",
+                UiButtonVariant.TintInfo, () => RunUiAction(() => RestoreCookAsync(run))));
         foreach (var input in _library)
         {
             var id = input.Manifest.Id;

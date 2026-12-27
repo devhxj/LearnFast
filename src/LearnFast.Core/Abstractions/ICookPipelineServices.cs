@@ -22,6 +22,8 @@ public interface ICourseHistoryReader
 /// <summary>做熟运行期单次任务作用域的草稿与证据集合（由宿主独占维护）。</summary>
 public interface ICookDraftSession
 {
+    string? ExpectedTopicId => null;
+    string? ExpectedExerciseId => null;
     string CourseId { get; }
     string RunId { get; }
     IReadOnlySet<string> AllowedEvidenceCitationIds { get; }

@@ -14,6 +14,7 @@ using LearnFast.Core.Capabilities;
 using LearnFast.Core.Cook;
 using LearnFast.Core.Grading;
 using LearnFast.Core.Security;
+using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Persistence;
 
@@ -261,13 +262,23 @@ public sealed class CookOrchestrator
                 outline = outline with { Topics = outline.Topics.Select(t => weights.TryGetValue(t.Id, out var weight)
                     ? t with { Weight = Math.Clamp(weight, 1, 10) } : t).ToList() };
             }
+            var draftFile = Path.Combine(runDir, "drafts.json");
+            var checkpoint = priorRun is { EndReason: not LearnFastDomainConstants.RunEndReasons.Completed } && reusedUnits > 0
+                ? (await AtomicJsonStore.ReadAsync(draftFile, ContractsJsonContext.Default.CookDraftCheckpoint, cancellationToken).ConfigureAwait(false)).Value
+                : null;
+            if (checkpoint is not null && checkpoint.ReuseKeys.GetValueOrDefault("plan") == planReuseKey)
+            {
+                reuseKeys = checkpoint.ReuseKeys;
+                unitStatuses = checkpoint.Statuses;
+            }
+            else checkpoint = null;
             var existingManifest = await _repository.LoadManifestAsync(request.CourseId, cancellationToken).ConfigureAwait(false);
-            var mergedCitations = new Dictionary<string, CitationPayload>(existingManifest?.Citations ?? [], StringComparer.Ordinal);
+            var mergedCitations = new Dictionary<string, CitationPayload>(checkpoint?.Citations ?? existingManifest?.Citations ?? [], StringComparer.Ordinal);
             var topicStates = new ConcurrentDictionary<string, TopicWorkState>(StringComparer.Ordinal);
 
             foreach (var t in outline.Topics)
             {
-                var existingTopic = await _repository.LoadTopicAsync(request.CourseId, t.Id, cancellationToken).ConfigureAwait(false);
+                var existingTopic = checkpoint?.Topics.GetValueOrDefault(t.Id) ?? await _repository.LoadTopicAsync(request.CourseId, t.Id, cancellationToken).ConfigureAwait(false);
                 topicStates[t.Id] = new TopicWorkState(t, existingTopic);
             }
 
@@ -309,6 +320,8 @@ public sealed class CookOrchestrator
             }) with
             {
                 Title = outline.CourseTitle,
+                Origin = request.Sources.Any(s => s.TrustLevel == LearnFastDomainConstants.TrustLevels.ExternalUntrusted)
+                    ? LearnFastDomainConstants.CourseOrigins.External : existingManifest?.Origin ?? LearnFastDomainConstants.CourseOrigins.Local,
                 Topics = outline.Topics.Select(t => new TopicSummaryPayload
                 {
                     Id = t.Id, Title = t.Title, Weight = t.Weight, EstimatedMinutes = t.EstimatedMinutes,
@@ -382,6 +395,7 @@ public sealed class CookOrchestrator
 
                         if (canReuse)
                         {
+                            state.CompleteUnit(item.Kind);
                             Interlocked.Increment(ref reusedUnits);
                             if (item.Kind == "exercises")
                             {
@@ -417,9 +431,10 @@ public sealed class CookOrchestrator
                             return;
                         }
 
-                        if (outcome.EndReason == LearnFastDomainConstants.RunEndReasons.Failed)
+                        if (outcome.EndReason != LearnFastDomainConstants.RunEndReasons.Completed)
                         {
                             lock (stateLock) unitStatuses[item.UnitId] = "failed";
+                            RecordFatalStop(outcome.EndReason, outcome.ErrorMessage ?? item.UnitId);
                             return;
                         }
 
@@ -431,11 +446,7 @@ public sealed class CookOrchestrator
                             unitStatuses[item.UnitId] = unitFinalStatus;
                         }
 
-                        // 若本单元产出新草稿，先持久化到主题文件，以便中途限流或暂停后续跑可按 ReuseKey 直接跳过。
-                        if (item.Kind is "lesson" or "exercises" or "cards")
-                        {
-                            await _repository.SaveTopicAsync(request.CourseId, state.ToTopicFilePayload(), expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
-                        }
+                        state.CompleteUnit(item.Kind);
 
                         await EmitWithSeqAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,
@@ -452,12 +463,26 @@ public sealed class CookOrchestrator
 
                 await Task.WhenAll(tasks).ConfigureAwait(false);
 
+                // 并发任务全部结束后才快照，避免同一主题较早的半成品晚写入。未审核草稿永不写入可学习的 topics。
+                var snapshot = new CookDraftCheckpoint(topicStates.ToDictionary(k => k.Key, k => k.Value.ToTopicFilePayload()),
+                    mergedCitations, reuseKeys, unitStatuses);
+                await AtomicJsonStore.WriteAsync(draftFile, snapshot, ContractsJsonContext.Default.CookDraftCheckpoint, 1, 1).ConfigureAwait(false);
+                await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
+                    unitStatuses, budget, roleUsage, "running", null).ConfigureAwait(false);
+
                 // 每波结束后立即检查是否已有主题完成写作+复核，达成者先写盘并标 ready「可先学」。
                 foreach (var (tid, state) in topicStates)
                 {
                     if (!readyTopics.ContainsKey(tid) && state.IsReadyToPublish())
                     {
                         var topicPayload = state.ToTopicFilePayload();
+                        var validation = new CourseValidator(_grading).ValidateTopic(BuildManifest(), topicPayload,
+                            mergedCitations.Keys.ToHashSet(StringComparer.Ordinal));
+                        if (!validation.IsValid)
+                        {
+                            RecordFatalStop("failed", validation.Issues[0].Message);
+                            continue;
+                        }
                         await _repository.SaveTopicAsync(request.CourseId, topicPayload, expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
                         readyTopics[tid] = 0;
                         // 先落主题，再提交含对应引用的清单，最后通知 UI。下一波取消仍可从上个已完成的主题继续。
@@ -481,6 +506,10 @@ public sealed class CookOrchestrator
                         observedFatalEnd, Volatile.Read(ref fatalPauseReason), readyTopics.Count, outline.Topics.Count, reusedUnits, executedUnits).ConfigureAwait(false);
                 }
             }
+
+            if (readyTopics.Count != outline.Topics.Count)
+                return await PauseRunAsync(runJsonPath, usageJsonPath, request, outline, reuseKeys, unitStatuses, budget, roleUsage,
+                    "failed", "仍有主题未通过完整校验。", readyTopics.Count, outline.Topics.Count, reusedUnits, executedUnits).ConfigureAwait(false);
 
             // 6. 装配清单并定稿写盘 + Git 版本快照。
             var finalManifest = BuildManifest();
@@ -542,7 +571,7 @@ public sealed class CookOrchestrator
         Func<string, string, string, CookAgentEventPayload, Task> emitAgent,
         CancellationToken cancellationToken)
     {
-        var session = new DraftSession(request.CourseId, request.RunId);
+        var session = new DraftSession(request.CourseId, request.RunId, item.TopicId, item.Exercise?.Id);
         var callbacks = BuildReadCallbacks(request.CourseId, request.Sources, session, initialCaps, state.Summary.SourceRefs);
         IReadOnlyList<int> displayOrder = [];
 
@@ -550,7 +579,7 @@ public sealed class CookOrchestrator
         {
             "lesson" => ("lesson_writer", "submit_lesson",
                 "[role:lesson_writer] 你是课程讲解作者，只能引用检索到的证据。",
-                $"为主题 [topic_id:{item.TopicId}]（{state.Summary.Title}）编写课程讲解并调用 submit_lesson。"),
+                $"为主题 [topic_id:{item.TopicId}]编写课程讲解并调用 submit_lesson。"),
             "exercises" => ("exercise_writer", "submit_exercises",
                 "[role:exercise_writer] 你是练习出题专家，题干与答案须自洽且无表情。",
                 $"为主题 [topic_id:{item.TopicId}] 编写练习并调用 submit_exercises。"),
@@ -562,7 +591,9 @@ public sealed class CookOrchestrator
                 BuildBlindedReviewPrompt(item.Exercise!, out displayOrder)),
             _ => ("referee", "submit_verdict",
                 "[role:referee] 你是审题分歧裁判，请依据资料裁决最终状态（verified/corrected/disputed）。",
-                $"请裁决题目 [exercise_id:{item.Exercise!.Id}] 的分歧并调用 submit_verdict。")
+                $"请裁决题目 [exercise_id:{item.Exercise!.Id}] 的分歧并调用 submit_verdict。更正答案须为 JSON 值的字符串表示。\n" +
+                ReuseKeyCalculator.WrapUntrustedSourceFence("exercise", JsonSerializer.Serialize(item.Exercise, ContractsJsonContext.Default.ExercisePayload) +
+                    "\n独立作答 " + item.ReviewerAnswer))
         };
 
         var outcome = await RunWithRateLimitRetryAsync(
@@ -572,7 +603,8 @@ public sealed class CookOrchestrator
                 RunKey = item.UnitId,
                 RoleName = roleName,
                 Instructions = instructions,
-                UserPrompt = prompt,
+                UserPrompt = prompt + "\n" + ReuseKeyCalculator.WrapUntrustedSourceFence("topic", state.Summary.Title) +
+                    $"\n主题权重 {state.Summary.Weight}。资料引用 {string.Join(",", state.Summary.SourceRefs)}。",
                 Capabilities = initialCaps,
                 MaxIterations = 6
             },
@@ -626,12 +658,29 @@ public sealed class CookOrchestrator
             }
             else
             {
-                enqueue(new CookWorkItem("verdict", item.TopicId, $"verdict:{item.Exercise.Id}", 300, item.InputHash, Exercise: item.Exercise));
+                enqueue(new CookWorkItem("verdict", item.TopicId, $"verdict:{item.Exercise.Id}", 300, item.InputHash, Exercise: item.Exercise, ReviewerAnswer: GradingEngine.RestoreChoiceOrder(ans.Answer, displayOrder)));
             }
         }
         else if (item.Kind == "verdict" && item.Exercise is not null && session.VerdictDraft is { } verdict)
         {
-            state.MarkExerciseReview(item.Exercise.Id, verdict.Status);
+            if (verdict.Status == "corrected")
+            {
+                // 不允许仅改变审核标签而保留已被判错的答案。修订键必须再次通过本地自检和整课校验。
+                ExercisePayload? changed = null;
+                if (!string.IsNullOrWhiteSpace(verdict.CorrectedAnswer))
+                {
+                    try
+                    {
+                        using var answer = JsonDocument.Parse(verdict.CorrectedAnswer);
+                        changed = item.Exercise with { Answer = answer.RootElement.Clone() };
+                    }
+                    catch (JsonException) { /* 格式不确定时保留原题，标记需人工处理。 */ }
+                }
+                if (changed is null || _grading.SelfCheckAnswerKey(changed).Outcome != LearnFastDomainConstants.GradingOutcomes.Correct)
+                    state.MarkExerciseReview(item.Exercise.Id, "disputed");
+                else state.ReplaceAnswer(changed);
+            }
+            else state.MarkExerciseReview(item.Exercise.Id, verdict.Status);
         }
 
         return outcome;
@@ -853,6 +902,7 @@ public sealed class CookOrchestrator
             OutlineApproved = outlineApproved,
             CompletedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
             PauseReason = pauseReason,
+            SourceIds = request.Sources.Select(source => source.SourceId).ToArray(),
             UnitReuseKeys = reuseKeys,
             UnitStatuses = unitStatuses,
             ApprovedOutline = outline
@@ -881,7 +931,7 @@ public sealed class CookOrchestrator
         string UnitId,
         int Priority,
         string InputHash,
-        ExercisePayload? Exercise = null);
+        ExercisePayload? Exercise = null, string? ReviewerAnswer = null);
 
     private sealed class TopicWorkState
     {
@@ -958,11 +1008,27 @@ public sealed class CookOrchestrator
             lock (_lock) _reviewStatus[exerciseId] = status;
         }
 
+        private readonly HashSet<string> _completed = new(StringComparer.Ordinal);
+
+        public void CompleteUnit(string kind)
+        {
+            lock (_lock) _completed.Add(kind);
+        }
+
+        public void ReplaceAnswer(ExercisePayload corrected)
+        {
+            lock (_lock)
+            {
+                Exercises[Exercises.FindIndex(e => e.Id == corrected.Id)] = corrected;
+                _reviewStatus[corrected.Id] = "corrected";
+            }
+        }
+
         public bool IsReadyToPublish()
         {
             lock (_lock)
             {
-                return Lessons.Count > 0
+                return _completed.IsSupersetOf(["lesson", "exercises", "cards"]) && Lessons.Count > 0
                     && Exercises.Count > 0
                     && Cards.Count > 0
                     && Exercises.All(e => _reviewStatus.ContainsKey(e.Id));
@@ -988,8 +1054,10 @@ public sealed class CookOrchestrator
         }
     }
 
-    private sealed class DraftSession(string courseId, string runId) : ICookDraftSession
+    private sealed class DraftSession(string courseId, string runId, string? topic = null, string? exercise = null) : ICookDraftSession
     {
+        public string? ExpectedTopicId => topic;
+        public string? ExpectedExerciseId => exercise;
         private readonly HashSet<string> _allowed = new(StringComparer.Ordinal);
         private readonly Dictionary<string, CitationPayload> _evidenceCitations = new(StringComparer.Ordinal);
         private readonly object _sync = new();

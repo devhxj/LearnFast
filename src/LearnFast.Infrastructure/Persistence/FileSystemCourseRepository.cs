@@ -1,5 +1,6 @@
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Learning;
 using LearnFast.Contracts.Serialization;
@@ -26,7 +27,39 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     }
 
     /// <summary>枚举已定稿或渐进可用的课程，排除尚未产生清单的暂存目录和目录链接。</summary>
-    public IEnumerable<string> ListCourseIds()
+    public IEnumerable<string> ListCourseIds() =>
+        ListDirectories().Where(id => File.Exists(ResolveCourseFile(id, "course.json")));
+
+    /// <summary>只枚举宿主运行目录。半成品不作为正式课程打开，恢复必须由用户选择并重新批准。</summary>
+    public async Task<IReadOnlyList<CookRunRecordPayload>> ListPendingRunsAsync(CancellationToken ct = default)
+    {
+        var pending = new List<CookRunRecordPayload>();
+        foreach (var id in ListDirectories())
+        {
+            var path = ResolveCourseFile(id, "runs");
+            if (!Directory.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) continue;
+            foreach (var directory in Directory.EnumerateDirectories(path, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
+            {
+                ct.ThrowIfCancellationRequested();
+                var file = Path.Combine(directory, "run.json");
+                if (!File.Exists(file) || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) continue;
+                try
+                {
+                    var run = (await AtomicJsonStore.ReadAsync(file, ContractsJsonContext.Default.CookRunRecordPayload, ct).ConfigureAwait(false)).Value;
+                    if (run is { SourceIds.Count: > 0 } && run.EndReason != LearnFastDomainConstants.RunEndReasons.Completed
+                        && run.CourseId == id && run.RunId == Path.GetFileName(directory) && run.SchemaVersion <= LearnFastDomainConstants.CurrentCourseSchemaVersion)
+                        pending.Add(run);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException)
+                {
+                    // 已损坏的检查点不可恢复，不影响其余课程和运行记录的可见性。
+                }
+            }
+        }
+        return pending;
+    }
+
+    private IEnumerable<string> ListDirectories()
     {
         if (!Directory.Exists(_coursesRoot)) yield break;
         var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
@@ -35,7 +68,7 @@ public sealed class FileSystemCourseRepository : ICourseRepository
             var id = Path.GetFileName(directory);
             try { PathSandbox.ValidateSafeIdentifier(id, nameof(id)); }
             catch (ArgumentException) { continue; }
-            if (File.Exists(ResolveCourseFile(id, "course.json"))) yield return id;
+            yield return id;
         }
     }
 

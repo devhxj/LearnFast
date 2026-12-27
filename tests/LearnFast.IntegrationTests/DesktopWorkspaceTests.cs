@@ -40,7 +40,12 @@ public sealed class DesktopWorkspaceTests
             await page.RunCookAsync(false);
             Assert.True(page.ActiveTabId == MainPage.TabOutline, $"{page.ActiveTabId}: {page.CookState?.PauseReason}");
             Assert.Empty(runtime.CourseRepository.ListCourseIds());
+            var pending = Assert.Single(await runtime.CourseRepository.ListPendingRunsAsync(ct));
+            page = new MainPage { Runtime = runtime, InitialTab = MainPage.TabCourses };
+            await page.RestoreCookAsync(pending);
+            Assert.Equal(MainPage.TabOutline, page.ActiveTabId);
             await page.RunCookAsync(true);
+            Assert.Empty(await runtime.CourseRepository.ListPendingRunsAsync(ct));
             var panel = Assert.IsType<CookPanelState>(page.CookState);
             Assert.False(panel.IsPaused, panel.PauseReason);
             Assert.True(panel.ReadyTopicCount > 0);

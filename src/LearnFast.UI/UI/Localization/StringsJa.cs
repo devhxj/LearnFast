@@ -326,7 +326,7 @@ internal static class StringsJa
         ["action.no_course"] = "コースパックが選択されていません。先にサンプルコースを開いてください。",
         ["action.no_exam"] = "書き出せる模擬試験がありません。",
         ["action.tts_ready"] = "読み上げ音声を合成しました（{0} バイト）。",
-        ["action.lms_deferred"] = "{0} の読み取り専用同期を記録しました：実ブラウザログイン連携は最終段階で接続します。",
+        ["action.lms_url"] = "Moodle または Canvas の HTTPS 教材リンクを入力してください。ログイン画面や別サイトへの移動で停止します。",
         ["action.fsrs_reset"] = "FSRS-6 の既定 21 パラメータに戻しました。",
         ["action.cancelled"] = "操作をキャンセルしました。",
         ["nav.back"] = "戻る",

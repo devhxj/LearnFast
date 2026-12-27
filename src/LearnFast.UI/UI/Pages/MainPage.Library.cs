@@ -61,6 +61,7 @@ public sealed partial class MainPage
         if (_runtime is null) return;
         var version = Interlocked.Increment(ref _libraryVersion);
         var repo = _runtime.CourseRepository;
+        var pending = await repo.ListPendingRunsAsync();
         var inputs = new List<CoursePlanInput>();
         foreach (var id in repo.ListCourseIds())
         {
@@ -79,6 +80,8 @@ public sealed partial class MainPage
         {
             if (version != _libraryVersion) return;
             _library = inputs;
+            _pending = pending;
+            _workflowVersion.Value++;
             if (_library.Count > 0 || _course is not null) RefreshPlan();
             if (_course is null && _openVersion == 0 && StudyState is null && inputs.Count > 0)
                 RunUiAction(() => OpenCourseAsync(inputs[0].Manifest.Id, null));

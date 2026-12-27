@@ -12,7 +12,16 @@ public static class Program
 {
     public static int Main(string[] args)
     {
-        if (HasFlag(args, "--speech-test")) return DistributionChecks.SpeechAsync().GetAwaiter().GetResult();
+        if (HasFlag(args, "--speech-test"))
+        {
+            try { return DistributionChecks.SpeechAsync().GetAwaiter().GetResult(); }
+            catch (Exception error)
+            {
+                // 测试仅处理内置句子，明确返回失败码，避免在无人值守的桌面等待系统错误报告。
+                Console.Error.WriteLine($"[speech-test] {error.GetType().Name} {error.Message}");
+                return 1;
+            }
+        }
         if (HasFlag(args, "--smoke-test"))
         {
             return SmokeTestRunner.RunAsync().GetAwaiter().GetResult();

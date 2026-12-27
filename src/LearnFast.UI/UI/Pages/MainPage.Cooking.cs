@@ -23,6 +23,31 @@ public sealed partial class MainPage
     private bool _outlineApproved;
     private int _concurrency = 3;
 
+    private IReadOnlyList<CookRunRecordPayload> _pending = [];
+
+    /// <summary>恢复检查点只导航到检查或大纲。重启应用本身不会发送模型请求。</summary>
+    public async Task RestoreCookAsync(CookRunRecordPayload run)
+    {
+        EnsureInitializedFromProps();
+        if (_runtime is null || _reading || _cooking is not null) return;
+        var sources = new List<SourceManifestPayload>();
+        foreach (var sourceId in run.SourceIds)
+            sources.Add(await _runtime.CourseRepository.LoadSourceAsync(run.CourseId, sourceId) ?? throw new InvalidDataException(sourceId));
+        DispatchUi(() =>
+        {
+            if (_cooking is not null || _reading) return;
+            _scaleTier.Value = run.ScaleTier;
+            _review = new IngestReviewState(sources);
+            _draftCourseId = run.CourseId;
+            _editableOutline = run.ApprovedOutline;
+            _outlineApproved = false;
+            _concurrency = _runtime.Settings.MaxTopicConcurrency;
+            _panel = new CookPanelState { RunId = run.RunId, MaxWriteConcurrency = _concurrency };
+            _runtime.Lifecycle.ActiveCookPanel = _panel;
+            NavigateTo(_editableOutline is null || !_review.CanEnterPlanning() ? TabIngestReview : TabOutline);
+        });
+    }
+
     private async Task PickMaterialAsync()
     {
         if (_runtime is null) return;
@@ -68,19 +93,25 @@ public sealed partial class MainPage
                 sources.Add(await _runtime.Ingest.IngestSourceAsync(id, $"s{sources.Count + 1}", file,
                     onProgress: (page, total, _) => SetStatusAndRefresh($"{Path.GetFileName(file)} · {page}/{total}")));
             }
-            DispatchUi(() =>
-            {
-                _review = new IngestReviewState(sources);
-                _draftCourseId = id;
-                _editableOutline = null;
-                _outlineApproved = false;
-                _concurrency = _runtime.Settings.MaxTopicConcurrency;
-                _panel = new CookPanelState { RunId = $"run-{Guid.NewGuid():N}", MaxWriteConcurrency = _concurrency };
-                _runtime.Lifecycle.ActiveCookPanel = _panel;
-                NavigateTo(TabIngestReview);
-            });
+            BeginReview(id, sources);
         }
         finally { DispatchUi(() => _reading = false); }
+    }
+
+    private void BeginReview(string id, List<SourceManifestPayload> sources)
+    {
+        if (_runtime is null) return;
+        DispatchUi(() =>
+        {
+            _review = new IngestReviewState(sources);
+            _draftCourseId = id;
+            _editableOutline = null;
+            _outlineApproved = false;
+            _concurrency = _runtime.Settings.MaxTopicConcurrency;
+            _panel = new CookPanelState { RunId = $"run-{Guid.NewGuid():N}", MaxWriteConcurrency = _concurrency };
+            _runtime.Lifecycle.ActiveCookPanel = _panel;
+            NavigateTo(TabIngestReview);
+        });
     }
 
     private async Task RecognizePageAsync(string sourceId, int pageNo)
@@ -177,6 +208,7 @@ public sealed partial class MainPage
                         _seed = string.Empty;
                     }
                 }
+                if (panel.IsPaused) RunUiAction(LoadLibraryAsync);
                 _workflowVersion.Value++;
             });
         }

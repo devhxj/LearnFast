@@ -61,6 +61,7 @@ public sealed class CourseWorkspace
         var topics = new List<TopicFilePayload>();
         foreach (var item in manifest.Topics)
         {
+            if (item.Status == LearnFastDomainConstants.TopicStatuses.NeedsReview) continue;
             var topic = await repo.LoadTopicAsync(id, item.Id);
             if (topic is not null && topic.TopicId == item.Id) topics.Add(topic);
         }

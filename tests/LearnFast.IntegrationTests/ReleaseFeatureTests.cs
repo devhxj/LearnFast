@@ -1,0 +1,100 @@
+using LearnFast.App.Composition;
+using LearnFast.App.State;
+using LearnFast.Contracts;
+using LearnFast.Contracts.Course;
+using LearnFast.Core.Grading;
+using LearnFast.Core.Validation;
+using LearnFast.Infrastructure.Cook;
+using LearnFast.Infrastructure.Persistence;
+using LearnFast.Infrastructure.Speech;
+using Xunit;
+
+namespace LearnFast.IntegrationTests;
+
+public sealed class ReleaseFeatureTests
+{
+    [Fact]
+    public async Task ImportedCardsAreReviewableWithLocalReferencesAfterReopen()
+    {
+        var dir = Directory.CreateTempSubdirectory("learnfast-deck-");
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            using var runtime = new DesktopAppRuntime(Path.Combine(dir.FullName, "cfg"), Path.Combine(dir.FullName, "data"),
+                new InMemoryMasterKeyProvider(), useFakeAi: true);
+            var importer = new FlashcardImportService(runtime.CourseRepository, runtime.Grading);
+            var (manifest, count) = await importer.ImportAsync("卡组", "front,back,topic,refs\n温度,temperature,../topic,fake\n湿度,humidity,A,unknown", ct);
+            Assert.Equal(2, count);
+            Assert.Equal("external", manifest.Origin);
+            Assert.DoesNotContain("fake", manifest.Citations.Keys);
+            var reopened = await CourseWorkspace.OpenAsync(runtime, manifest.Id, DateTimeOffset.UtcNow);
+            Assert.Equal(2, reopened.Review.CardCatalog.Count);
+            Assert.NotNull(reopened.Review.CurrentCard);
+            foreach (var card in reopened.Review.CardCatalog.Values)
+                Assert.Contains(card.Back, manifest.Citations[Assert.Single(card.Refs)].Quote, StringComparison.Ordinal);
+            await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportAsync("bad", "front,back\na,", ct));
+            Assert.Single(runtime.CourseRepository.ListCourseIds());
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void ResumingAnExamPreservesQuestionWeightsAndHistoricalResults()
+    {
+        var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
+        var template = manifest.ExamTemplates[0];
+        var pool = topics.SelectMany(t => t.Exercises).ToList();
+        var session = ExamSessionState.CreateFromTemplate("ex", manifest.Id, template, pool);
+        var exam = new ExamSessionState(session.Instance, session.Exercises);
+        var single = pool.First(e => e.Type == LearnFastDomainConstants.ExerciseTypes.SingleChoice);
+        exam.SetDraftAnswer(single.Id, single.Answer!.Value.ToString());
+        var report = exam.Submit(new GradingEngine());
+        Assert.Equal(template.Sections.Sum(s => s.QuestionCount * s.PointsPerQuestion), report.MaxScore);
+        Assert.Equal(template.Sections.First(s => s.TopicIds.Contains(single.TopicId)).PointsPerQuestion, report.TotalScore);
+        var restored = new ExamSessionState(exam.Instance, new Dictionary<string, ExercisePayload>());
+        Assert.Equal(report.Items, restored.Submit(new GradingEngine()).Items);
+    }
+
+    [Fact]
+    public void LessonDataSelectsFunctionsAndClosedDrawingPrimitives()
+    {
+        var graph = new ContentBlockPayload { Type = "function_plot", Expression = "x^2", XMin = -2, XMax = 3 };
+        Assert.True(LessonContent.ValidPlot(graph));
+        Assert.False(LessonContent.ValidPlot(graph with { XMax = -2 }));
+        Assert.False(LessonContent.ValidPlot(graph with { Expression = "?" }));
+        var diagram = new ContentBlockPayload { Type = "diagram", Kind = "primitives", Primitives = [new("line", [0, 0, 5, 7], "a")] };
+        Assert.Equal("a", Assert.Single(LessonContent.ResolveDiagram(diagram)!.Primitives).PartId);
+        Assert.Null(LessonContent.ResolveDiagram(diagram with { Primitives = [new("line", [1, 2, 3])] }));
+        Assert.Null(LessonContent.ResolveDiagram(diagram with { Primitives = [new("circle", [0, 0, -4])] }));
+    }
+
+    [Fact]
+    public void WaveInputHonorsStereoRateAndDataBoundary()
+    {
+        using var wave = new MemoryStream();
+        using var writer = new BinaryWriter(wave);
+        writer.Write("RIFF"u8);
+        writer.Write(60);
+        writer.Write("WAVEfmt "u8);
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)2);
+        writer.Write(32000);
+        writer.Write(128000);
+        writer.Write((short)4);
+        writer.Write((short)16);
+        writer.Write("data"u8);
+        writer.Write(16);
+        foreach (short value in new short[] { 5, 1, 4, 4, -4, -6, 300, 0 }) writer.Write(value);
+        writer.Write("JUNK"u8);
+        writer.Write(0);
+        wave.Position = 0;
+        using var pcm = WavePcmReader.Open(wave);
+        using var result = new MemoryStream();
+        pcm.CopyTo(result);
+        Assert.Equal(new byte[] { 3, 0, 251, 255 }, result.ToArray());
+        wave.SetLength(55);
+        wave.Position = 0;
+        Assert.Throws<InvalidDataException>(() => WavePcmReader.Open(wave));
+    }
+}

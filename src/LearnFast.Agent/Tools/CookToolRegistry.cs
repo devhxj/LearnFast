@@ -79,6 +79,9 @@ public static class CookToolRegistry
         ICourseValidator validator,
         CourseManifestPayload baseManifest)
     {
+        bool MatchesTopic(string id) => session.ExpectedTopicId is null || session.ExpectedTopicId == id;
+        bool MatchesExercise(string id) => session.ExpectedExerciseId is null || session.ExpectedExerciseId == id;
+
         if (string.IsNullOrWhiteSpace(payloadJson))
         {
             session.RecordValidationRejection();
@@ -134,7 +137,8 @@ public static class CookToolRegistry
 
                 case "submit_lesson":
                     var lessonDraft = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftLessonPayload);
-                    if (lessonDraft is null || lessonDraft.Lessons.Count == 0)
+                    if (lessonDraft is null || lessonDraft.Lessons.Count == 0 || !MatchesTopic(lessonDraft.TopicId)
+                        || lessonDraft.Lessons.Any(lesson => lesson.Steps.Count == 0 || lesson.Steps.Any(step => step.Count == 0)))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_lesson", "课草稿至少须包含一课内容。"));
@@ -158,7 +162,8 @@ public static class CookToolRegistry
 
                 case "submit_exercises":
                     var exDraft = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftExercisesPayload);
-                    if (exDraft is null || exDraft.Exercises.Count == 0)
+                    if (exDraft is null || exDraft.Exercises.Count == 0 || !MatchesTopic(exDraft.TopicId)
+                        || exDraft.Exercises.Any(ex => ex.TopicId != exDraft.TopicId))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_exercises", "练习草稿至少须包含一道题。"));
@@ -181,7 +186,8 @@ public static class CookToolRegistry
 
                 case "submit_cards":
                     var cardDraft = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftCardsPayload);
-                    if (cardDraft is null || cardDraft.Cards.Count == 0)
+                    if (cardDraft is null || cardDraft.Cards.Count == 0 || !MatchesTopic(cardDraft.TopicId)
+                        || cardDraft.Cards.Any(card => card.TopicId != cardDraft.TopicId))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_cards", "闪卡草稿至少须包含一张卡片。"));
@@ -204,7 +210,7 @@ public static class CookToolRegistry
 
                 case "submit_answer":
                     var ans = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftAnswerPayload);
-                    if (ans is null || string.IsNullOrWhiteSpace(ans.ExerciseId) || string.IsNullOrWhiteSpace(ans.Answer))
+                    if (ans is null || !MatchesExercise(ans.ExerciseId) || string.IsNullOrWhiteSpace(ans.ExerciseId) || string.IsNullOrWhiteSpace(ans.Answer))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_answer", "独立解答必须包含 exercise_id 与 answer。"));
@@ -215,7 +221,7 @@ public static class CookToolRegistry
 
                 case "submit_verdict":
                     var verdict = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftVerdictPayload);
-                    if (verdict is null || verdict.Status is not ("verified" or "corrected" or "disputed"))
+                    if (verdict is null || !MatchesExercise(verdict.ExerciseId) || verdict.Status is not ("verified" or "corrected" or "disputed"))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_verdict", "裁决状态仅允许 verified / corrected / disputed。"));
@@ -277,34 +283,18 @@ public static class CookToolRegistry
     }
 
     private static CookDraftLessonPayload SanitizeDraftCitations(CookDraftLessonPayload draft, CourseManifestPayload authoritativeManifest) =>
-        draft with { Citations = FilterAuthoritativeCitations(draft.Citations, authoritativeManifest) };
+        draft with { Citations = FilterAuthoritativeCitations(draft.Lessons.SelectMany(l => l.Steps).SelectMany(s => s).SelectMany(b => b.Refs), authoritativeManifest) };
 
     private static CookDraftExercisesPayload SanitizeDraftCitations(CookDraftExercisesPayload draft, CourseManifestPayload authoritativeManifest) =>
-        draft with { Citations = FilterAuthoritativeCitations(draft.Citations, authoritativeManifest) };
+        draft with { Citations = FilterAuthoritativeCitations(draft.Exercises.SelectMany(e => e.Refs), authoritativeManifest) };
 
     private static CookDraftCardsPayload SanitizeDraftCitations(CookDraftCardsPayload draft, CourseManifestPayload authoritativeManifest) =>
-        draft with { Citations = FilterAuthoritativeCitations(draft.Citations, authoritativeManifest) };
+        draft with { Citations = FilterAuthoritativeCitations(draft.Cards.SelectMany(c => c.Refs), authoritativeManifest) };
 
+    // 模型可省略 citations 字典。只保留已经通过校验、被内容实际引用的宿主证据。
     private static Dictionary<string, CitationPayload> FilterAuthoritativeCitations(
-        Dictionary<string, CitationPayload>? submitted,
-        CourseManifestPayload authoritativeManifest)
-    {
-        var result = new Dictionary<string, CitationPayload>(StringComparer.Ordinal);
-        if (submitted is null)
-        {
-            return result;
-        }
-
-        foreach (var k in submitted.Keys)
-        {
-            if (authoritativeManifest.Citations.TryGetValue(k, out var authoritative))
-            {
-                result[k] = authoritative;
-            }
-        }
-
-        return result;
-    }
+        IEnumerable<string> refs, CourseManifestPayload manifest) =>
+        refs.Distinct(StringComparer.Ordinal).ToDictionary(id => id, id => manifest.Citations[id], StringComparer.Ordinal);
 
     private static string Reject(string code, string message) =>
         AgentToolHelpers.BuildRejectionJson("accepted", code, message);

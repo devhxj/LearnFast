@@ -326,7 +326,7 @@ internal static class StringsEn
         ["action.no_course"] = "No course pack selected. Open the sample course first.",
         ["action.no_exam"] = "No mock exam available to export.",
         ["action.tts_ready"] = "Speech synthesis ready ({0} bytes).",
-        ["action.lms_deferred"] = "Recorded {0} read-only sync request: live browser login integration is deferred to the final step.",
+        ["action.lms_url"] = "Paste a Moodle or Canvas HTTPS file link. Sync stops at sign-in pages and cross-site redirects.",
         ["action.fsrs_reset"] = "Reset to default FSRS-6 21 weights.",
         ["action.cancelled"] = "Operation cancelled.",
         ["nav.back"] = "Back",

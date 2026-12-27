@@ -421,7 +421,8 @@ public sealed class StudyView : Component
 
             case LearnFastDomainConstants.BlockTypes.Film:
             {
-                var frame = State.EvaluateFilmFrame(b);
+                var frame = State.EvaluateFilmFrame(b, MotionLevel != ArcMotionLevel.Full);
+                var lastFrame = Math.Max(1, State.FilmLength(b) - 1);
                 var scene = b.Scenes is { Count: > 0 } ? b.Scenes[Math.Clamp(frame.SceneIndex, 0, b.Scenes.Count - 1)] : null;
                 var filmBox = new Div
                 {
@@ -444,9 +445,20 @@ public sealed class StudyView : Component
                     filmBox.Children.Add(new Text($"{scene.Title} · {scene.Caption}") { Style = $"font-size: 13px; color: {p.Ink}; text-align: center; line-height: 1.5;" });
                 }
 
+                filmBox.Children.Add(new AwAUI.Controls.Slider
+                {
+                    Minimum = 0, Maximum = lastFrame, SmallChange = 1, Value = frame.GlobalFrame,
+                    ValueChanged = value =>
+                    {
+                        State.FilmStepPageMode = true;
+                        State.FilmGlobalFrame = (int)Math.Round(value);
+                        OnStateChanged?.Invoke();
+                    }
+                });
                 var filmCtrl = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;" };
                 filmCtrl.Children.Add(UiPrimitives.Button(p, layout, State.FilmStepPageMode ? AppStrings.Get("study.film_play") : AppStrings.Get("study.film_pages"), UiButtonVariant.Primary, () => { State.FilmStepPageMode = !State.FilmStepPageMode; OnStateChanged?.Invoke(); }, compact: true, icon: UiIconKind.Play));
-                filmCtrl.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.film_next_frames"), UiButtonVariant.Secondary, () => { State.FilmGlobalFrame += WatercolorFilmClock.Fps; OnStateChanged?.Invoke(); }, compact: true));
+                filmCtrl.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.film_next_frames"), UiButtonVariant.Secondary, () => { State.FilmGlobalFrame = Math.Min(lastFrame, frame.GlobalFrame + (State.FilmStepPageMode
+                    ? frame.SceneTotalFrames - frame.SceneLocalFrame : WatercolorFilmClock.Fps)); OnStateChanged?.Invoke(); }, compact: true));
                 filmCtrl.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.film_reset"), UiButtonVariant.Ghost, () => { State.FilmGlobalFrame = 0; OnStateChanged?.Invoke(); }, compact: true, icon: UiIconKind.Refresh));
                 filmBox.Children.Add(filmCtrl);
                 section.Children.Add(filmBox);
