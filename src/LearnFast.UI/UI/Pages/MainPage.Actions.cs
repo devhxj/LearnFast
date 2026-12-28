@@ -83,7 +83,16 @@ public sealed partial class MainPage
         }
         catch (ExamChangedException)
         {
-            SetStatusAndRefresh(AppStrings.Get("exam.history_changed"));
+            // 活动试卷由 ExamView 提供重新打开按钮，避免同时出现两份警告。
+            DispatchUi(() =>
+            {
+                if (ActiveTabId == TabExam && ExamState?.HasConflict == true) _workflowVersion.Value++;
+                else SetStatusAndRefresh(AppStrings.Get("exam.history_changed"));
+            });
+        }
+        catch (ProgressChangedException)
+        {
+            SetStatusAndRefresh(AppStrings.Get("study.progress_changed"));
         }
         catch (Exception ex)
         {

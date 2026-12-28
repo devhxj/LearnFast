@@ -65,6 +65,7 @@ internal static class DistributionChecks
         await runtime.CourseRepository.SaveExamAsync(courseId, session.Instance, ct);
         var saved = await runtime.CourseRepository.LoadExamAsync(courseId, session.Instance.ExamId, ct);
         if (saved?.RubricDrafts?[question.Id]["case"] != "1") throw new InvalidDataException("rubric draft");
+        session = new ExamSessionState(saved, session.Exercises);
         session.ScoreRubric(question.Id, await runtime.OpenEndedGrader.GradeAsync(question, card.InputText, true, cancellationToken: ct));
         session.Submit(runtime.Grading);
         await runtime.CourseRepository.SaveExamAsync(courseId, session.Instance, ct);

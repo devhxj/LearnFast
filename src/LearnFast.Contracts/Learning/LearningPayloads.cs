@@ -7,6 +7,10 @@ namespace LearnFast.Contracts.Learning;
 /// <summary>单门课学习进度与掌握度快照（<c>progress.json</c>）。</summary>
 public sealed record ProgressPayload
 {
+    /// <summary>打开进度时的文件摘要。会话按写入完成顺序前移，禁止旧窗口写回更早的进度。</summary>
+    [JsonIgnore]
+    public string? BaselineHash { get; init; }
+
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
     public Dictionary<string, ConceptStatePayload> ConceptStates { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, TopicMasteryPayload> TopicMastery { get; init; } = new(StringComparer.Ordinal);
@@ -17,6 +21,8 @@ public sealed record ProgressPayload
     public string? LastTopicId { get; init; }
     public string? LastLessonId { get; init; }
     public int LastStepIndex { get; init; }
+    /// <summary>已计入学习进度的试卷编号。与掌握度和错题同一次落盘，供中途退出后按场次补记。</summary>
+    public IReadOnlyList<string>? RecordedExamIds { get; init; }
     public int TotalAttempts { get; init; }
     public int CorrectAttempts { get; init; }
 
@@ -102,6 +108,10 @@ public sealed record ReviewLogEntryPayload
 /// <summary>模拟考实例与草稿（<c>exams/&lt;examId&gt;.json</c>）。</summary>
 public sealed record ExamInstancePayload
 {
+    /// <summary>打开本卷时的文件摘要。仅用于本次编辑的乐观并发控制，不写入课包，也不接受外部 JSON 提供的值。</summary>
+    [JsonIgnore]
+    public string? BaselineHash { get; init; }
+
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
     public required string ExamId { get; init; }
     public required string CourseId { get; init; }
@@ -110,6 +120,9 @@ public sealed record ExamInstancePayload
     /// <summary>开考和交卷时间均按绝对时间保存。旧版单卷缺省时保留未知时间，不从文件修改时间推断。</summary>
     public DateTimeOffset? StartedAtUtc { get; init; }
     public DateTimeOffset? SubmittedAtUtc { get; init; }
+    /// <summary>仅由本机正式交卷流程设置。旧卷、单独导入的报告及放弃的试卷均不触发学习记录重放。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludeInProgress { get; init; }
     public int RemainingSeconds { get; init; }
     public IReadOnlyList<string> QuestionIds { get; init; } = [];
     /// <summary>开考时冻结本卷的题面与评分依据。旧草稿未写入快照，沿用当前题库。</summary>

@@ -1348,6 +1348,8 @@ public sealed partial class MainPage : Component
             Layout = layout,
             OnStartSampleExam = StartExam,
             OnSubmitExam = SubmitExam,
+            OnAbandon = () => FinishExam(abandon: true),
+            OnReload = () => { if (_course is { } course) RunUiAction(() => OpenCourseAsync(course.Manifest.Id, TabExam)); },
             CanGradeWithModel = _runtime?.HasTextModel == true,
             OnGrade = card => GradeOpenAnswer(card, ExamState),
             OnDraftChanged = SaveExam,

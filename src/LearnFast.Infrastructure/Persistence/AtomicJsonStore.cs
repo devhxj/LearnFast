@@ -109,39 +109,67 @@ public static class AtomicJsonStore
     {
         var pathGate = GetPathGate(filePath);
         await pathGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return await ReadLockedAsync(filePath, typeInfo, cancellationToken).ConfigureAwait(false); }
+        finally { pathGate.Release(); }
+    }
+
+    private static async Task<AtomicReadResult<T>> ReadLockedAsync<T>(string filePath, JsonTypeInfo<T> typeInfo, CancellationToken ct)
+    {
+        if (File.Exists(filePath))
+        {
+            try { return await TryReadSingleAsync(filePath, typeInfo, recoveredFromBackup: false, ct).ConfigureAwait(false); }
+            catch (JsonException) when (File.Exists(filePath + ".bak"))
+            {
+                // 读取不修改损坏的主文件。后续显式写入时还要核对恢复来源的版本。
+            }
+        }
+        if (File.Exists(filePath + ".bak"))
+            return await TryReadSingleAsync(filePath + ".bak", typeInfo, recoveredFromBackup: true, ct).ConfigureAwait(false);
+        return new(default, false, null, null);
+    }
+
+    /// <summary>在同一路径锁内核对编辑基线、业务状态和文件版本，再原子发布新的学习快照。</summary>
+    /// <remarks>空基线表示创建。恢复备份时若主文件已经修复，改用主文件比较；不得把损坏文件轮换成唯一的备份。</remarks>
+    internal static async Task<string> SaveRevisionAsync<T>(string path, T value, JsonTypeInfo<T> typeInfo,
+        int schemaVersion, int maxVersion, string? baseline, Action<T>? validatePrevious, CancellationToken ct)
+    {
+        if (schemaVersion > maxVersion) throw new SchemaVersionMismatchException(path, schemaVersion, maxVersion);
+        var gate = GetPathGate(path);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!File.Exists(filePath))
+            RejectLink(path);
+            var previous = await ReadLockedAsync(path, typeInfo, ct).ConfigureAwait(false);
+            if (previous.ObservedSchemaVersion is { } version && version > maxVersion)
+                throw new SchemaVersionMismatchException(path, version, maxVersion);
+            if (previous.ContentHash != baseline)
+                throw new BaselineHashMismatchException(path, baseline ?? "<missing>", previous.ContentHash ?? "<missing>");
+            if (previous.Value is { } stored) validatePrevious?.Invoke(stored);
+            else if (previous.ContentHash is not null) throw new InvalidDataException("学习快照为空。");
+
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
+            var hash = ComputeNormalizedSha256(bytes);
+            if (!previous.RecoveredFromBackup && hash == previous.ContentHash) return hash;
+            var recovering = previous.RecoveredFromBackup && File.Exists(path);
+            if (recovering)
             {
-                var bakOnly = filePath + ".bak";
-                if (File.Exists(bakOnly))
+                // 备份回退意味着主文件不能反序列化。仍要保护能识别出版本号的高版本文件。
+                var primary = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+                if (TryPeekSchemaVersion(primary) is { } primaryVersion && primaryVersion > maxVersion)
+                    throw new SchemaVersionMismatchException(path, primaryVersion, maxVersion);
+                try
                 {
-                    return await TryReadSingleAsync(bakOnly, typeInfo, recoveredFromBackup: true, cancellationToken).ConfigureAwait(false);
+                    // 另一写入方可能已经修复主文件。成功读取的内容需要重新打开后才能编辑。
+                    JsonSerializer.Deserialize(primary, typeInfo);
+                    throw new BaselineHashMismatchException(path, baseline!, ComputeNormalizedSha256(primary));
                 }
-
-                return new AtomicReadResult<T>(default, false, null, null);
+                catch (JsonException) { /* 确认主文件仍不可读，将原件单独保存。 */ }
             }
-
-            try
-            {
-                return await TryReadSingleAsync(filePath, typeInfo, recoveredFromBackup: false, cancellationToken).ConfigureAwait(false);
-            }
-            catch (JsonException)
-            {
-                var bakPath = filePath + ".bak";
-                if (File.Exists(bakPath))
-                {
-                    // 主文件已损坏：仅回退读 .bak，不删除或覆盖损坏的主文件以便诊断。
-                    return await TryReadSingleAsync(bakPath, typeInfo, recoveredFromBackup: true, cancellationToken).ConfigureAwait(false);
-                }
-
-                throw;
-            }
+            await WriteBytesAtomicLockedAsync(path, bytes, ct, createOnly: previous.ContentHash is null ||
+                previous.RecoveredFromBackup && !recovering, preserveBackup: recovering).ConfigureAwait(false);
+            return hash;
         }
-        finally
-        {
-            pathGate.Release();
-        }
+        finally { gate.Release(); }
     }
 
     public static async Task<string> WriteAsync<T>(
@@ -228,7 +256,7 @@ public static class AtomicJsonStore
         string filePath,
         ReadOnlyMemory<byte> bytes,
         CancellationToken cancellationToken,
-        bool createOnly = false)
+        bool createOnly = false, bool preserveBackup = false)
     {
         var directory = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(directory))
@@ -237,7 +265,8 @@ public static class AtomicJsonStore
         }
 
         var tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
-        var bakPath = filePath + ".bak";
+        // 主文件损坏时另存原件，保留最近一次可读的 .bak。
+        var bakPath = preserveBackup ? $"{filePath}.{Guid.NewGuid():N}.corrupt" : filePath + ".bak";
         RejectLink(bakPath);
 
         try

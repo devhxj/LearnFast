@@ -12,6 +12,9 @@ using LearnFast.Contracts.Phase3;
 
 namespace LearnFast.Infrastructure.Persistence;
 
+/// <summary>窗口中的学习进度落后于磁盘，用户需要重开课程后再继续操作。</summary>
+public sealed class ProgressChangedException() : InvalidOperationException("学习进度已变更，请重新打开课程。");
+
 /// <summary>试卷已经交卷或存在更新的评分、倒计时，不能将旧作答覆盖回去。</summary>
 public sealed class ExamChangedException() : InvalidOperationException("试卷进度已变更，请重新打开课程。");
 
@@ -239,21 +242,20 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         var path = ResolveCourseFile(courseId, "progress.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ProgressPayload, cancellationToken).ConfigureAwait(false);
         if (res.Value is not null && !LearningSnapshot.IsReadable(res.Value)) throw new InvalidDataException("学习进度结构无效。");
-        return res.Value ?? new ProgressPayload();
+        return res.Value is { } current ? current with { BaselineHash = res.ContentHash } : new ProgressPayload();
     }
 
-    public async Task SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default)
+    public async Task<string> SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(progress);
-        var path = ResolveCourseFile(courseId, "progress.json");
-        await AtomicJsonStore.WriteAsync(
-            path,
-            progress,
-            ContractsJsonContext.Default.ProgressPayload,
-            LearnFastDomainConstants.CurrentCourseSchemaVersion,
-            progress.SchemaVersion,
-            expectedBaselineHash: null,
-            cancellationToken).ConfigureAwait(false);
+        if (!LearningSnapshot.IsReadable(progress)) throw new InvalidDataException("学习进度结构无效。");
+        try
+        {
+            return await AtomicJsonStore.SaveRevisionAsync(ResolveCourseFile(courseId, "progress.json"), progress,
+                ContractsJsonContext.Default.ProgressPayload, progress.SchemaVersion, LearnFastDomainConstants.CurrentCourseSchemaVersion,
+                progress.BaselineHash, null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BaselineHashMismatchException) { throw new ProgressChangedException(); }
     }
 
     public async Task<ReviewsSnapshotPayload> LoadReviewsAsync(string courseId, CancellationToken cancellationToken = default)
@@ -320,47 +322,40 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         }
     }
 
-    public async Task<ExamInstancePayload?> LoadExamAsync(string courseId, string examId, CancellationToken cancellationToken = default) =>
-        (await ReadExamAsync(courseId, examId, cancellationToken).ConfigureAwait(false)).Value;
-
-    private async Task<AtomicReadResult<ExamInstancePayload>> ReadExamAsync(string courseId, string examId, CancellationToken cancellationToken)
+    private string ExamPath(string courseId, string examId)
     {
         PathSandbox.ValidateSafeIdentifier(examId, nameof(examId));
         var path = ResolveCourseFile(courseId, $"exams/{examId}.json");
         if (File.Exists(path) && !LocalFile.IsRegular(path) || File.Exists(path + ".bak") && !LocalFile.IsRegular(path + ".bak"))
             throw new InvalidDataException("试卷不是普通文件。");
-        var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ExamInstancePayload, cancellationToken).ConfigureAwait(false);
-        if (res.Value is { } exam && (exam.ExamId != examId || exam.CourseId != courseId || !LearningSnapshot.IsReadable(exam)))
-            throw new InvalidDataException("模考编号与路径不一致或记录结构无效。");
-        return res;
+        return path;
     }
 
-    public async Task SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default)
+    public async Task<ExamInstancePayload?> LoadExamAsync(string courseId, string examId, CancellationToken cancellationToken = default)
+    {
+        var res = await AtomicJsonStore.ReadAsync(ExamPath(courseId, examId), ContractsJsonContext.Default.ExamInstancePayload,
+            cancellationToken).ConfigureAwait(false);
+        if (res.Value is not { } exam) return null;
+        if (exam.ExamId != examId || exam.CourseId != courseId || !LearningSnapshot.IsReadable(exam))
+            throw new InvalidDataException("模考编号与路径不一致或记录结构无效。");
+        return exam with { BaselineHash = res.ContentHash };
+    }
+
+    public async Task<string> SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(exam);
         if (exam.CourseId != courseId || !LearningSnapshot.IsReadable(exam))
             throw new InvalidDataException("模考编号与路径不一致或记录结构无效。");
-        PathSandbox.ValidateSafeIdentifier(exam.ExamId, nameof(exam.ExamId));
-        var path = ResolveCourseFile(courseId, $"exams/{exam.ExamId}.json");
-        var previous = await ReadExamAsync(courseId, exam.ExamId, cancellationToken).ConfigureAwait(false);
-        if (exam.SchemaVersion > LearnFastDomainConstants.CurrentCourseSchemaVersion)
-            throw new SchemaVersionMismatchException(path, exam.SchemaVersion, LearnFastDomainConstants.CurrentCourseSchemaVersion);
-        // 后台保存可能与最后一次交卷交错。先校验备份中恢复的进度，再决定是重建还是更新主文件。
-        if (previous.Value is { } stored && !LearningSnapshot.CanSaveOver(stored, exam)) throw new ExamChangedException();
-        if (previous.Value is null || previous.RecoveredFromBackup && !File.Exists(path))
+        try
         {
-            // 首次创建必须与另一窗口互斥，不能用“目标不存在”的旧判断覆盖刚交卷的文件。
-            await AtomicJsonStore.CreateAsync(path, exam, ContractsJsonContext.Default.ExamInstancePayload, cancellationToken).ConfigureAwait(false);
-            return;
+            return await AtomicJsonStore.SaveRevisionAsync(ExamPath(courseId, exam.ExamId), exam,
+                ContractsJsonContext.Default.ExamInstancePayload, exam.SchemaVersion, LearnFastDomainConstants.CurrentCourseSchemaVersion,
+                exam.BaselineHash, stored =>
+                {
+                    if (!LearningSnapshot.IsReadable(stored) || !LearningSnapshot.CanSaveOver(stored, exam)) throw new ExamChangedException();
+                }, cancellationToken).ConfigureAwait(false);
         }
-        await AtomicJsonStore.WriteAsync(
-            path,
-            exam,
-            ContractsJsonContext.Default.ExamInstancePayload,
-            LearnFastDomainConstants.CurrentCourseSchemaVersion,
-            exam.SchemaVersion,
-            expectedBaselineHash: previous.RecoveredFromBackup ? null : previous.ContentHash,
-            cancellationToken).ConfigureAwait(false);
+        catch (BaselineHashMismatchException) { throw new ExamChangedException(); }
     }
 
     public string CoursesDirectory => _coursesRoot;

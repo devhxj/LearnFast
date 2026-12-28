@@ -137,13 +137,15 @@ public interface ICourseRepository
     /// <summary>检查已确认资料绑定的原件和伴随文件。生成接管前须重新核对，不能沿用浏览时的缓存。</summary>
     Task VerifyOriginalAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken);
     Task<ProgressPayload> LoadProgressAsync(string courseId, CancellationToken cancellationToken = default);
-    Task SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default);
+    /// <summary>校验打开时的基线后保存，返回新基线。首次写入要求目标尚不存在。</summary>
+    Task<string> SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default);
     Task<ReviewsSnapshotPayload> LoadReviewsAsync(string courseId, CancellationToken cancellationToken = default);
     Task SaveReviewsAsync(string courseId, ReviewsSnapshotPayload reviews, ReviewLogEntryPayload? appendLog = null, CancellationToken cancellationToken = default);
     /// <summary>枚举课程内的独立试卷编号。历史单卷 current 与新版使用同一读取协议。</summary>
     IEnumerable<string> ListExamIds(string courseId);
     Task<ExamInstancePayload?> LoadExamAsync(string courseId, string examId, CancellationToken cancellationToken = default);
-    Task SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default);
+    /// <summary>按同一会话上一份成功写入的基线保存，返回新基线。新场次必须使用独立编号。</summary>
+    Task<string> SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default);
     /// <summary>课程库根目录。任何用户导出都不能覆盖其内部文件。</summary>
     string CoursesDirectory { get; }
     string GetCourseDirectory(string courseId);

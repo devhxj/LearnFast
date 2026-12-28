@@ -38,6 +38,9 @@ public sealed partial class ExamView : Component
     public Action<ExerciseCardState>? OnGrade { get; init; }
     public Action? OnStartSampleExam { get; init; }
     public Action? OnSubmitExam { get; init; }
+    public Action? OnAbandon { get; set; }
+    public Action? OnReload { get; set; }
+    private ExamSessionState? _confirmAbandon;
     public Action? OnPracticeWeakTopics { get; init; }
     public Action? OnPracticeWrong { get; init; }
     public Action<string>? OnOpenMistakes { get; init; }
@@ -80,6 +83,31 @@ public sealed partial class ExamView : Component
                 AppStrings.Get("exam.empty_desc"),
                 AppStrings.Get("exam.start"),
                 () => OnStartSampleExam?.Invoke()));
+            return root;
+        }
+
+        if (Session.HasConflict)
+        {
+            root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("exam.history_changed"), UiTone.Warning));
+            if (OnReload is not null)
+                root.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.reload"), UiButtonVariant.Primary, OnReload));
+            return root;
+        }
+        if (Session.Finishing)
+        {
+            root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("exam.saving"), UiTone.Info));
+            return root;
+        }
+        if (_confirmAbandon == Session && Session.CanFinish && OnAbandon is not null)
+        {
+            // 二次确认属于当前卷和当前视图。取消、换页或重开不能直接落到确认按钮。
+            root.Children.Add(UiPrimitives.SectionCard(p, layout, AppStrings.Get("exam.abandon"),
+                AppStrings.Get("exam.abandon_note"), children: [
+                    UiPrimitives.Button(p, layout, AppStrings.Get("cook.cancel"), UiButtonVariant.Secondary,
+                        () => { _confirmAbandon = null; Invalidate(); }),
+                    UiPrimitives.Button(p, layout, AppStrings.Get("exam.abandon_confirm"), UiButtonVariant.TintDanger,
+                        () => { _confirmAbandon = null; OnAbandon?.Invoke(); })
+                ]));
             return root;
         }
 
@@ -178,6 +206,7 @@ public sealed partial class ExamView : Component
             if (pending.Count == 0)
                 root.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.finish_grading"),
                     UiButtonVariant.Primary, () => OnSubmitExam?.Invoke()));
+            AddAbandon(root);
             return root;
         }
 
@@ -221,6 +250,7 @@ public sealed partial class ExamView : Component
         root.Children.Add(work);
 
         var footer = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px; width:100%; justify-content:flex-end;" };
+        AddAbandon(footer);
         if (Session.ConfirmingSubmission)
         {
             root.Children.Add(UiPrimitives.AlertBanner(p,
@@ -233,6 +263,17 @@ public sealed partial class ExamView : Component
             () => { if (Session.RequestSubmission()) OnSubmitExam?.Invoke(); else Invalidate(); }));
         root.Children.Add(footer);
         return root;
+
+        void AddAbandon(Div container)
+        {
+            if (OnAbandon is null || !Session.CanFinish) return;
+            container.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.abandon"), UiButtonVariant.Secondary, () =>
+            {
+                Session.ContinueAnswering();
+                _confirmAbandon = Session;
+                Invalidate();
+            }));
+        }
 
         void Select(int index)
         {

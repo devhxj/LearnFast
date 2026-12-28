@@ -17,6 +17,8 @@ public static class LearningSnapshot
                 && m.Question.Id == m.ExerciseId && m.Question.TopicId == m.TopicId))
         && progress.PracticeHistory is not null && progress.PracticeHistory.Values.All(h => h?.ExerciseIds is not null
             && h.ExerciseIds.All(id => !string.IsNullOrWhiteSpace(id)))
+        && (progress.RecordedExamIds is null || progress.RecordedExamIds.All(id => !string.IsNullOrWhiteSpace(id))
+            && progress.RecordedExamIds.Distinct(StringComparer.Ordinal).Count() == progress.RecordedExamIds.Count)
         && progress.DailyStudySeconds.Values.All(seconds => seconds >= 0);
 
     public static bool IsReadable(ReviewsSnapshotPayload? reviews) =>
@@ -33,7 +35,9 @@ public static class LearningSnapshot
     /// <summary>同场考试的计时和作答只能前进。评分后不能更改冻结的答案或丢失已完成的题目评分。</summary>
     public static bool CanSaveOver(ExamInstancePayload stored, ExamInstancePayload next) =>
         stored.CourseId == next.CourseId && stored.ExamId == next.ExamId && stored.Seed == next.Seed &&
-        Status.CanResume(stored.Status) && next.RemainingSeconds <= stored.RemainingSeconds &&
+        Status.CanResume(stored.Status) && (Status.CanResume(next.Status) || next.Status is Status.Submitted or Status.Abandoned) &&
+        next.RemainingSeconds <= stored.RemainingSeconds && stored.StartedAtUtc == next.StartedAtUtc &&
+        stored.QuestionPoints.Count == next.QuestionPoints.Count && stored.QuestionPoints.All(p => next.QuestionPoints.TryGetValue(p.Key, out var v) && v == p.Value) &&
         stored.QuestionIds.SequenceEqual(next.QuestionIds) && stored.Results.All(pair =>
             next.Results.TryGetValue(pair.Key, out var value) && value.TopicId == pair.Value.TopicId &&
                 value.Earned == pair.Value.Earned && value.Outcome == pair.Value.Outcome &&
@@ -53,6 +57,10 @@ public static class LearningSnapshot
         && exam.FlaggedQuestionIds.All(id => id is not null)
         && exam.DraftAnswers.Values.All(answer => answer is not null)
         && exam.Results.All(pair => ValidResult(exam, pair.Key, pair.Value))
+        && (!exam.IncludeInProgress || exam.Status == Status.Submitted && exam.SubmittedAtUtc is not null
+            && exam.QuestionSnapshot is not null && exam.QuestionIds.Count > 0 && exam.QuestionIds.All(id =>
+                exam.Results.TryGetValue(id, out var item) && item.TopicId == exam.QuestionSnapshot[id].TopicId
+                && item.Earned >= 0 && item.Earned <= ExamScoring.Points(exam, id)))
         && (exam.RubricDrafts is null || exam.Status == Status.Grading &&
             exam.RubricDrafts.All(pair => pair.Value is not null && !exam.Results.ContainsKey(pair.Key)
                 && !string.IsNullOrWhiteSpace(exam.DraftAnswers.GetValueOrDefault(pair.Key))

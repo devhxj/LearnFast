@@ -147,7 +147,8 @@ internal sealed class LfpackContent
             {
                 if (e.CourseId != originalId || e.ExamId != Path.GetFileNameWithoutExtension(name) || !LearningSnapshot.IsReadable(e))
                     throw new InvalidDataException("考试记录结构或编号无效。");
-                return e with { CourseId = targetId };
+                // 分享包携带的是已经导出的学习记录，不携带让本机补记分数的请求。
+                return e with { CourseId = targetId, IncludeInProgress = false };
             }, ct).ConfigureAwait(false);
         }
     }

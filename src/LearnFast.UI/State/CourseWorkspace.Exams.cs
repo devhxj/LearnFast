@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Learning;
+using LearnFast.Core.Abstractions;
 using LearnFast.Core.Exercises;
 using LearnFast.Core.Grading;
 using Status = LearnFast.Contracts.LearnFastDomainConstants.ExamStatuses;
@@ -20,7 +21,8 @@ public sealed partial class CourseWorkspace
 {
     private ExamPlan? _nextExam;
     public ExamSessionState? Exam { get; private set; }
-    public IReadOnlyList<ExamHistoryItem> ExamHistory { get; private set; } = [];
+    private volatile IReadOnlyList<ExamHistoryItem> _history = [];
+    public IReadOnlyList<ExamHistoryItem> ExamHistory => _history;
     public int UnreadableExams { get; private set; }
     public bool HasActiveExam => Exam is { } exam && Status.CanResume(exam.Instance.Status);
 
@@ -46,6 +48,8 @@ public sealed partial class CourseWorkspace
     {
         var repo = _runtime.CourseRepository;
         var reports = new List<ExamHistoryItem>();
+        var recorded = (Progress.RecordedExamIds ?? []).ToHashSet(StringComparer.Ordinal);
+        var pending = new List<ExamInstancePayload>();
         ExamInstancePayload? active = null, latest = null;
         foreach (var id in repo.ListExamIds(Manifest.Id))
         {
@@ -65,6 +69,7 @@ public sealed partial class CourseWorkspace
                 else if (CanShowReport(exam))
                 {
                     reports.Add(ExamHistoryItem.From(exam));
+                    if (exam.IncludeInProgress && !recorded.Contains(exam.ExamId)) pending.Add(exam);
                     if (IsLater(exam, latest)) latest = exam;
                 }
                 else UnreadableExams++;
@@ -76,7 +81,14 @@ public sealed partial class CourseWorkspace
                 UnreadableExams++;
             }
         }
-        ExamHistory = SortHistory(reports);
+        // 上次可能在试卷落盘后、学习进度落盘前退出。按实际交卷次序补记，旧报告和放弃的卷不重放。
+        if (pending.Count != 0 && Progress.SchemaVersion <= LearnFastDomainConstants.CurrentCourseSchemaVersion)
+        {
+            foreach (var exam in pending.OrderBy(e => e.SubmittedAtUtc).ThenBy(e => e.ExamId, StringComparer.Ordinal))
+                RecordExamOnce(exam);
+            await WriteProgressAsync(Progress).ConfigureAwait(false);
+        }
+        _history = SortHistory(reports);
         if ((active ?? latest) is { } restored) SetExam(restored);
 
         static bool IsLater(ExamInstancePayload value, ExamInstancePayload? current) => current is null ||
@@ -96,7 +108,7 @@ public sealed partial class CourseWorkspace
 
     private void SetExam(ExamInstancePayload exam)
     {
-        var session = new ExamSessionState(exam, _exercises);
+        var session = new ExamSessionState(exam, _exercises) { Writes = _writes };
         if (exam.Status == Status.Submitted) session.Submit(_runtime.Grading);
         Exam = session;
     }
@@ -130,12 +142,60 @@ public sealed partial class CourseWorkspace
         return true;
     }
 
+    /// <summary>提交和放弃都必须先取得原卷的写入权。调用者在 UI 线程采用成功结果，失败时解除冻结。</summary>
+    internal Task<ExamInstancePayload> FinishExamAsync(ExamSessionState session, DateTimeOffset now, bool abandon)
+    {
+        if (Exam != session) throw new InvalidOperationException(nameof(Exam));
+        var terminal = session.PrepareFinish(_runtime.Grading, now, abandon);
+        return _writes.RunAsync(async () =>
+        {
+            await session.WriteSnapshotAsync(_runtime.CourseRepository, terminal).ConfigureAwait(false);
+            if (!abandon) RememberReport(terminal);
+            return terminal;
+        });
+    }
+
+    /// <summary>返回是否需要保存新的进度。课程切换后不把迟到结果应用到别的试卷。</summary>
+    internal bool ApplyExamResult(ExamSessionState session, ExamInstancePayload saved)
+    {
+        if (session != Exam || !session.Finishing || session.Instance.ExamId != saved.ExamId || saved.CourseId != Manifest.Id)
+            return false;
+        session.AcceptFinish(saved, _runtime.Grading);
+        if (saved.Status == Status.Abandoned)
+        {
+            Exam = null;
+            _nextExam = null;
+            return false;
+        }
+        return RecordExamOnce(saved);
+    }
+
+    private bool RecordExamOnce(ExamInstancePayload saved)
+    {
+        if (!saved.IncludeInProgress || saved.Status != Status.Submitted || saved.SubmittedAtUtc is not { } time
+            || saved.QuestionSnapshot is not { } questions || Progress.RecordedExamIds?.Contains(saved.ExamId, StringComparer.Ordinal) == true)
+            return false;
+        foreach (var id in saved.QuestionIds)
+        {
+            var result = saved.Results[id];
+            RecordGrade(questions[id], new GradingResult(result.Outcome, result.Earned / ExamScoring.Points(saved, id)), false, "exam", time);
+        }
+        Progress = Progress with { RecordedExamIds = [.. Progress.RecordedExamIds ?? [], saved.ExamId] };
+        return true;
+    }
+
     public Task SaveExamAsync()
     {
-        var snapshot = Exam?.Instance;
-        if (snapshot is null) return Task.CompletedTask;
-        if (CanShowReport(snapshot))
-            ExamHistory = SortHistory(ExamHistory.Where(entry => entry.ExamId != snapshot.ExamId).Append(ExamHistoryItem.From(snapshot)));
-        return PersistAsync(() => _runtime.CourseRepository.SaveExamAsync(Manifest.Id, snapshot));
+        if (Exam is not { Finishing: false } session) return Task.CompletedTask;
+        var snapshot = session.Instance;
+        if (!CanShowReport(snapshot)) return session.SaveAsync(_runtime.CourseRepository);
+        return _writes.RunAsync(async () =>
+        {
+            await session.WriteSnapshotAsync(_runtime.CourseRepository, snapshot).ConfigureAwait(false);
+            RememberReport(snapshot);
+        });
     }
+
+    private void RememberReport(ExamInstancePayload snapshot) =>
+        _history = SortHistory(ExamHistory.Where(entry => entry.ExamId != snapshot.ExamId).Append(ExamHistoryItem.From(snapshot)));
 }

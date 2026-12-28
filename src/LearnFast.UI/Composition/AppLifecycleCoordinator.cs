@@ -50,9 +50,10 @@ public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
     {
         LastBackgroundedUtc = utcNow;
 
-        if (ActiveExam is { InProgress: true } exam)
+        if (ActiveExam is { CanFinish: true } exam)
         {
-            await _repository.SaveExamAsync(exam.Instance.CourseId, exam.Instance, cancellationToken).ConfigureAwait(false);
+            // 生命周期回调和前台输入共享同一个队列，切后台也要保存尚未完成的分项自评。
+            await exam.SaveAsync(_repository, cancellationToken).ConfigureAwait(false);
         }
 
         if (ActiveCookPanel is { IsRunning: true } cook)

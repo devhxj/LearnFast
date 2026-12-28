@@ -17,7 +17,9 @@ public sealed partial class CourseWorkspace
 {
     private readonly DesktopAppRuntime _runtime;
     private Dictionary<string, ExercisePayload> _exercises;
-    private readonly SemaphoreSlim _writes = new(1, 1);
+    // 仅由写入队列读取和更新。UI 捕获的一串待写快照可能全都来自同一帧。
+    private string? _progressBaseline;
+    private readonly CourseWriteQueue _writes = new();
     private readonly Stack<(string TopicId, TopicMasteryPayload? Before, TopicMasteryPayload After)> _reviewEvidence = new();
 
     private CourseWorkspace(DesktopAppRuntime runtime, CoursePlanInput input, IReadOnlyList<TopicFilePayload> topics, DateTimeOffset now)
@@ -26,6 +28,7 @@ public sealed partial class CourseWorkspace
         Manifest = input.Manifest;
         Topics = topics;
         Progress = input.Progress;
+        _progressBaseline = input.Progress.BaselineHash;
         _exercises = topics.SelectMany(t => t.Exercises).ToDictionary(e => e.Id, StringComparer.Ordinal);
         var cards = topics.SelectMany(t => t.Cards).ToDictionary(c => c.Id, StringComparer.Ordinal);
         var snapshot = input.Reviews with
@@ -166,11 +169,7 @@ public sealed partial class CourseWorkspace
             Progress = AdaptiveExerciseSelector.Record(Progress, exercise, correct && !hint);
     }
 
-    public async Task FlushAsync()
-    {
-        await _writes.WaitAsync().ConfigureAwait(false);
-        _writes.Release();
-    }
+    public Task FlushAsync() => _writes.FlushAsync();
 
     public Task SaveStudyAsync(int elapsedSeconds = 0)
     {
@@ -190,22 +189,18 @@ public sealed partial class CourseWorkspace
             };
         }
         var snapshot = Progress;
-        return PersistAsync(() => _runtime.CourseRepository.SaveProgressAsync(Manifest.Id, snapshot));
+        return _writes.RunAsync(() => WriteProgressAsync(snapshot));
     }
 
     /// <summary>排在前面所有评分写入之后读取日志。拟合计算离开 UI 线程，结果由调用方确认课程仍处于活动状态后采用。</summary>
-    public async Task<LearnFast.Contracts.Phase3.FsrsFitResultPayload> FitReviewsAsync()
-    {
-        await _writes.WaitAsync().ConfigureAwait(false);
-        try { return await Task.Run(() => _runtime.CourseRepository.FitReviewsAsync(Manifest.Id)).ConfigureAwait(false); }
-        finally { _writes.Release(); }
-    }
+    public Task<LearnFast.Contracts.Phase3.FsrsFitResultPayload> FitReviewsAsync() =>
+        _writes.RunAsync(() => _runtime.CourseRepository.FitReviewsAsync(Manifest.Id));
 
     /// <summary>每条评分或撤销日志提交一次。先在界面线程应用掌握度，再把评分快照、日志和进度排入同一写入队列。</summary>
     public Task SaveReviewAsync(ReviewLogEntryPayload? log = null)
     {
         var snapshot = Review.Snapshot;
-        if (log is null) return PersistAsync(() => _runtime.CourseRepository.SaveReviewsAsync(Manifest.Id, snapshot));
+        if (log is null) return _writes.RunAsync(() => _runtime.CourseRepository.SaveReviewsAsync(Manifest.Id, snapshot));
         var topic = Review.CardCatalog[log.CardId].TopicId;
         var mastery = new Dictionary<string, TopicMasteryPayload>(Progress.TopicMastery, StringComparer.Ordinal);
         var previous = mastery.GetValueOrDefault(topic);
@@ -224,20 +219,16 @@ public sealed partial class CourseWorkspace
         }
         // 闪卡仅提供有限掌握度证据，练习的作答数、正确率和错题本均保持不变。
         var progress = Progress = Progress with { TopicMastery = mastery };
-        return PersistAsync(async () =>
+        return _writes.RunAsync(async () =>
         {
             await _runtime.CourseRepository.SaveReviewsAsync(Manifest.Id, snapshot, log).ConfigureAwait(false);
-            await _runtime.CourseRepository.SaveProgressAsync(Manifest.Id, progress).ConfigureAwait(false);
+            await WriteProgressAsync(progress).ConfigureAwait(false);
         });
     }
 
-    // 快速连续答题和撤销可在前一次 I/O 返回前发生。先在界面线程捕获快照，按提交顺序写入文件和日志。
-    private async Task PersistAsync(Func<Task> write)
+    private async Task WriteProgressAsync(ProgressPayload snapshot)
     {
-        await _writes.WaitAsync().ConfigureAwait(false);
-        // 即使锁和文件读取同步完成，序列化整份复习记录与同步刷盘也不能阻塞前台输入。
-        // 必须先取得本课程的写入顺序再切到线程池，否则快速评分与撤销可能倒序落盘。
-        try { await Task.Run(write).ConfigureAwait(false); }
-        finally { _writes.Release(); }
+        _progressBaseline = await _runtime.CourseRepository.SaveProgressAsync(Manifest.Id,
+            snapshot with { BaselineHash = _progressBaseline }).ConfigureAwait(false);
     }
 }

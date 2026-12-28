@@ -250,17 +250,40 @@ public sealed partial class MainPage
 
     private void SubmitExam()
     {
-        if (_runtime is null || ExamState is not { Report: null } exam) return;
+        if (_runtime is null || ExamState is not { Report: null, CanFinish: true } exam) return;
         if (exam.BeginAssessment()) { SaveExam(); return; }
-        var now = DateTimeOffset.UtcNow;
-        var report = exam.Submit(_runtime.Grading, now);
-        foreach (var item in report.Items)
+        FinishExam(abandon: false);
+    }
+
+    private void FinishExam(bool abandon)
+    {
+        if (_course is not { Exam: { CanFinish: true } exam } course || _runtime is null) return;
+        LeaveInput();
+        _examRequest++;
+        RunUiAction(async () =>
         {
-            _course?.RecordGrade(exam.Exercises[item.ExerciseId], new GradingResult(item.Outcome, item.Score / item.MaxScore),
-                false, "exam", now);
-        }
-        SaveExam();
-        SaveStudy();
-        RefreshPlan();
+            try
+            {
+                var saving = course.FinishExamAsync(exam, DateTimeOffset.UtcNow, abandon);
+                _workflowVersion.Value++;
+                // 关窗只等待不依赖 UI 的存盘阶段。如果窗口先销毁，下次打开会按试卷编号补记成绩。
+                await TrackLocalSaveAsync(saving).ConfigureAwait(false);
+                var saved = await saving.ConfigureAwait(false);
+                DispatchUi(() =>
+                {
+                    if (_course != course || course.Exam != exam) return;
+                    var changed = course.ApplyExamResult(exam, saved);
+                    _runtime.Lifecycle.ActiveExam = course.Exam;
+                    if (changed) SaveStudy();
+                    if (ActiveTabId == TabExam) _workspaceScroll.ChangePage();
+                    RefreshPlan();
+                });
+            }
+            catch
+            {
+                DispatchUi(() => { exam.CancelFinish(); _workflowVersion.Value++; });
+                throw;
+            }
+        });
     }
 }

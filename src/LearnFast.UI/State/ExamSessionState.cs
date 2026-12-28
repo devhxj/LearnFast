@@ -11,6 +11,36 @@ namespace LearnFast.App.State;
 public sealed class ExamSessionState
 {
     public ExamInstancePayload Instance { get; private set; }
+    internal CourseWriteQueue Writes { get; init; } = new();
+    private string? _baseline;
+    private volatile bool _conflict;
+
+    /// <summary>旧窗口仅保留本地草稿供核对，必须重新打开最新试卷才能继续计时和交卷。</summary>
+    public bool HasConflict => _conflict;
+    public bool Finishing { get; private set; }
+    public bool CanFinish => !Finishing && !HasConflict && Status.CanResume(Instance.Status);
+
+    /// <summary>调用时冻结作答。排在队列中的后续输入使用前一次成功保存的基线，不能从磁盘借用其他窗口的版本。</summary>
+    internal Task SaveAsync(ICourseRepository repository, CancellationToken ct = default)
+    {
+        var snapshot = Instance;
+        return Writes.RunAsync(() => WriteSnapshotAsync(repository, snapshot, ct), ct);
+    }
+
+    /// <summary>仅在本会话的写入队列中调用。冲突后禁用队列中其余旧快照，避免磁盘版本碰巧恢复后又覆盖。</summary>
+    internal async Task WriteSnapshotAsync(ICourseRepository repository, ExamInstancePayload snapshot, CancellationToken ct = default)
+    {
+        if (_conflict) throw new LearnFast.Infrastructure.Persistence.ExamChangedException();
+        try
+        {
+            _baseline = await repository.SaveExamAsync(snapshot.CourseId, snapshot with { BaselineHash = _baseline }, ct).ConfigureAwait(false);
+        }
+        catch (LearnFast.Infrastructure.Persistence.ExamChangedException)
+        {
+            _conflict = true;
+            throw;
+        }
+    }
     public IReadOnlyDictionary<string, ExercisePayload> Exercises { get; }
     private IReadOnlyDictionary<string, ExercisePayload> _practicePool;
     public ExamReportSummary? Report { get; private set; }
@@ -19,7 +49,7 @@ public sealed class ExamSessionState
     public long EditorRevision { get; private set; }
     public int UnansweredCount => Instance.QuestionIds.Count(id => !HasAnswer(id));
     public bool ConfirmingSubmission { get; private set; }
-    public bool InProgress => Instance.Status == Status.InProgress;
+    public bool InProgress => CanFinish && Instance.Status == Status.InProgress;
     /// <summary>前台时钟在 UI 线程推进时间。只有倒计时组件订阅，答题区与题号无需每秒重建。</summary>
     public event Action? CountdownChanged;
 
@@ -30,6 +60,7 @@ public sealed class ExamSessionState
         if (instance.QuestionSnapshot is null && instance.Status != Status.Submitted && instance.QuestionIds.All(exercises.ContainsKey))
             instance = instance with { QuestionSnapshot = instance.QuestionIds.ToDictionary(id => id, id => exercises[id], StringComparer.Ordinal) };
         Instance = instance;
+        _baseline = instance.BaselineHash;
         if (instance.QuestionSnapshot is { } snapshot)
         {
             var pool = new Dictionary<string, ExercisePayload>(exercises, StringComparer.Ordinal);
@@ -131,14 +162,14 @@ public sealed class ExamSessionState
     }
 
     /// <summary>异步阅卷回到界面后再次核对题卡身份和作答，迟到的结果不能覆盖已评分的题。</summary>
-    public bool IsPending(ExerciseCardState card) => Instance.Status == Status.Grading
+    public bool IsPending(ExerciseCardState card) => CanFinish && Instance.Status == Status.Grading
         && _assessmentCards.GetValueOrDefault(card.Exercise.Id) == card && PendingRubrics.Contains(card.Exercise.Id)
         && Instance.DraftAnswers[card.Exercise.Id] == card.InputText;
 
     public bool BeginAssessment()
     {
         ConfirmingSubmission = false;
-        if (!Status.CanResume(Instance.Status) || PendingRubrics.Count == 0) return false;
+        if (!CanFinish || PendingRubrics.Count == 0) return false;
         if (InProgress) EditorRevision++;
         Instance = Instance with { Status = Status.Grading };
         return true;
@@ -146,7 +177,7 @@ public sealed class ExamSessionState
 
     public void ScoreRubric(string id, OpenEndedGradePayload assessment)
     {
-        if (Instance.Status != Status.Grading || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
+        if (!CanFinish || Instance.Status != Status.Grading || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
         if (!RubricScoring.IsValid(assessment, Exercises[id])) throw new InvalidDataException("invalid_rubric_score");
         var grade = GradingEngine.FromRubric(assessment);
         var max = ExamScoring.Points(Instance, id);
@@ -160,9 +191,42 @@ public sealed class ExamSessionState
         _assessmentCards.Remove(id);
     }
 
+    /// <summary>先冻结界面，再保存终态。保存失败时原卷仍在，不能提前公开答案、更新成绩或开启下一场。</summary>
+    internal ExamInstancePayload PrepareFinish(IGradingEngine grading, DateTimeOffset now, bool abandon)
+    {
+        if (!CanFinish) throw new InvalidOperationException(Instance.Status);
+        var copy = new ExamSessionState(Instance, Exercises);
+        if (abandon) copy.Abandon();
+        else copy.Submit(grading, now);
+        Finishing = true;
+        EditorRevision++;
+        return copy.Instance with { IncludeInProgress = !abandon };
+    }
+
+    internal void CancelFinish() => Finishing = false;
+
+    internal void AcceptFinish(ExamInstancePayload saved, IGradingEngine grading)
+    {
+        Finishing = false;
+        Instance = saved;
+        _assessmentCards.Clear();
+        if (saved.Status == Status.Submitted) Submit(grading);
+    }
+
+    /// <summary>保留原作答与已确认的分项，丢弃未确认的评分草稿。本场不产生报告和学习记录。</summary>
+    public void Abandon()
+    {
+        if (!CanFinish) throw new InvalidOperationException(Instance.Status);
+        ConfirmingSubmission = false;
+        _assessmentCards.Clear();
+        EditorRevision++;
+        Instance = Instance with { Status = Status.Abandoned, RubricDrafts = null };
+    }
+
     public ExamReportSummary Submit(IGradingEngine grading, DateTimeOffset? utcNow = null)
     {
         if (Report is not null) return Report;
+        if (!CanFinish && Instance.Status != Status.Submitted) throw new InvalidOperationException(Instance.Status);
         var report = ExamScoring.Score(Instance, Exercises, grading);
         ConfirmingSubmission = false;
         // 查看历史成绩不得重写交卷时间、答题明细或触发评分副作用。
