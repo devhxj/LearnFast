@@ -59,6 +59,7 @@ Designed around **modern Chinese watermark woodblock prints and serene open-canv
 
 - **Review extracted content first.** Imports PDFs (both text layers and scanned pages), PPTX, DOCX, images, subtitles, and plain text inside an isolated reader subprocess. Before course generation begins, a review screen overlays recognition boxes and highlights low-confidence areas so you can fill in LaTeX formulas, add figure captions, reorder or exclude pages, or re-run OCR on a single page. Only confirmed pages are used to build the course.
 - **Check columns and handwriting.** Fast OCR detects parallel columns and uses page layout to order the lines. Use document mode to extract tables, formula regions and figures. Check handwritten notes against the original photo.
+- **Resume a review.** Once the reader finishes importing materials for a new course, LearnFast saves your corrections, page order and confirmations locally. Choose **Resume review** in the library to return to the page you last selected. Discarding a draft requires confirmation and leaves your original files in place.
 - **Structured generation that resumes cleanly.** Orchestrated with Microsoft Agent Framework Harness and Workflows through planning, outline confirmation, separate lesson and exercise writing, independent answer verification, assembly, and finalization. Each step caches progress by content hash so interrupted runs pick up right where they left off, with live progress and spend limits visible throughout.
 - **Built-in hybrid search per course.** Each course maintains its own `index.sqlite` combining full-text keyword search (FTS5) and vector search (`sqlite-vec`), merged into a single ranked list (RRF) with an optional reranking stage.
 
@@ -130,7 +131,7 @@ artifacts/dist-linux-x64/LearnFast --smoke-test
 
 ## Current Status
 
-On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 745 tests passed (193 unit and 552 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
+On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 772 tests passed (193 unit and 579 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
 
 Desktop tests covered shortcuts, scrolling and window closure on isolated Wayland, XWayland and X11 displays. Local model checks covered retrieval, narration and 50 recorded utterances each in Mandarin and English. OCR checks used two multicolumn scans and eight handwritten whiteboards in English. Classroom handouts, physical microphones and cameras, human listening tests, school accounts, paid APIs and a paid 200-page course run remain unverified. The reports below describe individual milestones.
 

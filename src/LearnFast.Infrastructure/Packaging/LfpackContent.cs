@@ -117,17 +117,7 @@ internal sealed class LfpackContent
             foreach (var (path, raw) in SourceOriginalStore.Files(source))
                 await ProcessBinaryAsync(path, raw.Sha256, null, ct).ConfigureAwait(false);
 
-            // 多个区域可能共享同一裁剪图。只复制实际被当前资料引用的图像。
-            var images = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var page in source.Pages)
-            {
-                if (page.ImagePath is { } image)
-                    images.Add(FileSystemIngestService.RelativePageImage(id, image));
-                foreach (var figure in page.FigureRegions)
-                    if (figure.CropPath is { } crop)
-                        images.Add(FileSystemIngestService.RelativePageImage(id, crop, crop: true));
-            }
-            foreach (var image in images.Order(StringComparer.Ordinal))
+            foreach (var image in FileSystemIngestService.ReferencedImages(source))
                 await ProcessBinaryAsync(image, null, static (stream, _) =>
                 {
                     FileSystemIngestService.ValidatePageHeader(stream);

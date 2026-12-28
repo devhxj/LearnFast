@@ -20,9 +20,10 @@ public sealed partial class DesktopWorkspaceHost : Component
             Key = runtime,
             Runtime = runtime,
             SoftwareMode = SoftwareMode,
-            // Linux OpenGL ES 每帧为重叠纸面重采样背景。保留半透明底色和水彩动效，
-            // 仅省去这一步。上游能复用背景时，按 1× 和 2× 窗口的滚动基准复核。
+            // Linux OpenGL ES 每帧为重叠纸面重采样背景，循环装饰还会让静置的 4K 窗口持续提交全屏画面。
+            // 保留纸面、滚动和课内播放。后端支持局部合成后，用空闲帧数和 1×、2× 滚动基准复核默认值。
             AllowBackdropBlur = !OperatingSystem.IsLinux(),
+            PreferStaticDecorations = OperatingSystem.IsLinux(),
             OnPagePresented = OnPagePresented,
             InitialTab = runtime.Onboarding.Completed ? MainPage.TabToday : MainPage.TabOnboarding,
             OnReopenData = Reopen

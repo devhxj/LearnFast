@@ -47,23 +47,36 @@ public sealed class FileSystemCourseRepository : ICourseRepository
             if (!Directory.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) continue;
             foreach (var directory in Directory.EnumerateDirectories(path, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
             {
-                ct.ThrowIfCancellationRequested();
-                var file = Path.Combine(directory, "run.json");
-                if (!File.Exists(file) || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) continue;
-                try
-                {
-                    var run = (await AtomicJsonStore.ReadAsync(file, ContractsJsonContext.Default.CookRunRecordPayload, ct).ConfigureAwait(false)).Value;
-                    if (run is { SourceIds.Count: > 0 } && !LearnFastDomainConstants.RunEndReasons.IsTerminal(run.EndReason)
-                        && run.CourseId == id && run.RunId == Path.GetFileName(directory) && run.SchemaVersion <= LearnFastDomainConstants.CurrentCourseSchemaVersion)
-                        pending.Add(run);
-                }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException)
-                {
-                    // 已损坏的检查点不可恢复，不影响其余课程和运行记录的可见性。
-                }
+                var run = await LoadPendingRunAsync(id, Path.GetFileName(directory), ct).ConfigureAwait(false);
+                if (run is not null) pending.Add(run);
             }
         }
         return pending;
+    }
+
+    /// <summary>选择课程库中的一条记录时重新验证这一条，无须重读所有课程。旧检查草稿的备份不能重启规划。</summary>
+    public async Task<CookRunRecordPayload?> LoadPendingRunAsync(string courseId, string runId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            PathSandbox.ValidateSafeIdentifier(runId, nameof(runId));
+            var root = GetCourseDirectory(courseId);
+            var file = PathSandbox.ResolveSafePath(root, $"runs/{runId}/run.json");
+            if (!LocalFile.IsRegular(file) || File.Exists(file + ".bak") && !LocalFile.IsRegular(file + ".bak")) return null;
+            var read = await AtomicJsonStore.ReadAsync(file, ContractsJsonContext.Default.CookRunRecordPayload, ct).ConfigureAwait(false);
+            if (read.Value is not { SourceIds.Count: > 0 } run || run.CourseId != courseId || run.RunId != runId ||
+                run.SchemaVersion > LearnFastDomainConstants.CurrentCourseSchemaVersion ||
+                LearnFastDomainConstants.RunEndReasons.IsTerminal(run.EndReason) || !SourceReviewStore.IsConsistent(run)) return null;
+            if (run.SourceReview is not null && (read.RecoveredFromBackup || SourceReviewStore.HasCourse(root))) return null;
+            return run;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException
+            or ArgumentException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // 无法验证的单条记录不影响其他课程。取消异常仍由调用者处理。
+            return null;
+        }
     }
 
     /// <summary>跨课程读取当日已知开销，包含尚未定稿的运行。调用方另从当前运行自身的账本恢复其开销。</summary>
@@ -168,7 +181,11 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         return res.RecoveredFromBackup ? Core.Chunking.SourceEvidence.RequireReview(source) : source;
     }
 
-    public async Task SaveSourceAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken = default)
+    public Task SaveSourceAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken = default) =>
+        SaveSourceAsync(courseId, source, expectedBaselineHash: null, cancellationToken);
+
+    /// <summary>读取检查须在最终替换时再次核对预检的文件，原件重新计算摘要期间清单可能被其他程序改写。</summary>
+    internal async Task SaveSourceAsync(string courseId, SourceManifestPayload source, string? expectedBaselineHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         PathSandbox.ValidateSafeIdentifier(source.SourceId, nameof(source.SourceId));
@@ -186,7 +203,7 @@ public sealed class FileSystemCourseRepository : ICourseRepository
             ContractsJsonContext.Default.SourceManifestPayload,
             LearnFastDomainConstants.CurrentCourseSchemaVersion,
             source.SchemaVersion,
-            expectedBaselineHash: null,
+            expectedBaselineHash,
             cancellationToken).ConfigureAwait(false);
     }
 

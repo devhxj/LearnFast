@@ -11,10 +11,10 @@ public static class ArcMotionPolicy
     /// <summary>设置页展示顺序，与 ui-theme.json 存储值一致。</summary>
     public static IReadOnlyList<string> Options { get; } = ["system", "full", "reduced", "off"];
 
-    /// <summary>软件绘制时，跟随系统默认只暂停无限循环的装饰动画，保留切页、翻卡和课内播放。
+    /// <summary>软件绘制或宿主偏好静态装饰时，跟随系统默认只暂停无限循环的装饰动画，保留切页、翻卡和课内播放。
     /// 用户选择全部动效时仍可开启装饰，减弱和关闭时避免持续的背景运动。</summary>
-    public static ArcMotionLevel Decorations(string? setting, ArcMotionLevel resolved, bool software) =>
-        resolved == ArcMotionLevel.Full && (!software || string.Equals(setting, "full", StringComparison.OrdinalIgnoreCase))
+    public static ArcMotionLevel Decorations(string? setting, ArcMotionLevel resolved, bool software, bool preferStatic = false) =>
+        resolved == ArcMotionLevel.Full && ((!software && !preferStatic) || string.Equals(setting, "full", StringComparison.OrdinalIgnoreCase))
             ? ArcMotionLevel.Full : ArcMotionLevel.Off;
 
     public static ArcMotionLevel Resolve(string? setting, bool systemPrefersReducedMotion = false)

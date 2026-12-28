@@ -44,25 +44,43 @@ public sealed partial class MainPage
     public async Task RestoreCookAsync(CookRunRecordPayload run)
     {
         EnsureInitializedFromProps();
-        if (_runtime is null || MaterialsBusy || _cooking is not null || EndReasons.IsTerminal(run.EndReason)) return;
+        if (_runtime is not { } runtime || MaterialsBusy || _cooking is not null || EndReasons.IsTerminal(run.EndReason)) return;
         var previous = _panel;
-        // 列表渲染以后运行可能刚好定稿，旧按钮不能再次激活已结束的运行。
-        var saved = (await _runtime.CourseRepository.ListPendingRunsAsync())
-            .FirstOrDefault(item => item.CourseId == run.CourseId && item.RunId == run.RunId);
-        if (saved is null) return;
+        var version = ++_restoreVersion;
+        _confirmDiscard = null;
+        await SaveSourceReview().ConfigureAwait(false);
+        // 库中按钮可能早于最后一次保存或定稿。重新读取当前版本，目录枚举、图片解码和原件校验都留在后台。
+        var repository = runtime.CourseRepository;
+        var (saved, review, cover) = await Task.Run<(CookRunRecordPayload?, IngestReviewState?, CourseArtwork?)>(async () =>
+        {
+            var current = await repository.LoadPendingRunAsync(run.CourseId, run.RunId);
+            if (current is null) return (null, null, null);
+            var art = current.CoverSha256 is null ? null :
+                await CourseArtwork.TryLoadAsync(repository.GetCourseDirectory(current.CourseId), current.CoverSha256);
+            var sources = new List<SourceManifestPayload>();
+            foreach (var sourceId in current.SourceIds)
+                sources.Add(await repository.LoadSourceAsync(current.CourseId, sourceId) ?? throw new InvalidDataException(sourceId));
+            var state = new IngestReviewState(sources);
+            // 调序不改变原页号。页已不存在时保留状态机选择的首项。
+            if (current.SourceReview is { } bookmark &&
+                sources.Any(s => s.SourceId == bookmark.SourceId && s.Pages.Any(p => p.PageNumber == bookmark.PageNumber)))
+            {
+                state.SelectedSourceId = bookmark.SourceId;
+                state.SelectedPageNumber = bookmark.PageNumber;
+            }
+            return (current, state, art);
+        }).ConfigureAwait(false);
+        if (saved is null || review is null) return;
         run = saved;
-        var cover = run.CoverSha256 is null ? null : await Task.Run(() =>
-            CourseArtwork.TryLoadAsync(_runtime.CourseRepository.GetCourseDirectory(run.CourseId), run.CoverSha256));
-        var sources = new List<SourceManifestPayload>();
-        foreach (var sourceId in run.SourceIds)
-            sources.Add(await _runtime.CourseRepository.LoadSourceAsync(run.CourseId, sourceId) ?? throw new InvalidDataException(sourceId));
         DispatchUi(() =>
         {
-            if (_cooking is not null || MaterialsBusy || !ReferenceEquals(previous, _panel)
+            if (_cooking is not null || MaterialsBusy || _restoreVersion != version || !ReferenceEquals(previous, _panel)
                 || (_panel?.RunId == run.RunId && _panel.IsTerminal)) return;
             _scaleTier.Value = run.ScaleTier;
             DiscardAttachment();
-            _review = new IngestReviewState(sources);
+            _review = review;
+            _sourceReview = null;
+            if (run.SourceReview is not null) TrackReview(run, _review);
             _draftCourseId = run.CourseId;
             _draftExamDate = run.ExamDate;
             var revision = OutlineApproval.RevisionOf(run.UnitReuseKeys.GetValueOrDefault("plan"), run.ApprovedOutline);
@@ -244,6 +262,8 @@ public sealed partial class MainPage
             SetStatusAndRefresh(AppStrings.Get("main.probe_tools_offline"));
             return;
         }
+        var reviewing = _sourceReview;
+        var savedReview = SaveSourceReview(planning: true);
         var sources = review.Sources.ToArray();
         _outlineApproved = approve;
         var config = runtime.LlmConfig;
@@ -312,7 +332,10 @@ public sealed partial class MainPage
             // 即使一进入面板就点击取消，仍要让编排器读到令牌，保存恢复检查点和明确终态。
             var result = await Task.Run(async () =>
             {
-                foreach (var source in sources) await runtime.CourseRepository.SaveSourceAsync(id, source, CancellationToken.None);
+                await savedReview.ConfigureAwait(false);
+                // 检查草稿的最后一次提交已强制复核全部原件。大纲阶段无检查草稿，需要在批准时独立复核。
+                if (reviewing is null)
+                    foreach (var source in sources) await runtime.CourseRepository.SaveSourceAsync(id, source, CancellationToken.None);
                 var date = CourseWorkspace.LocalDate(DateTimeOffset.UtcNow);
                 var other = config.MaxDailyCost.HasValue
                     ? await runtime.CourseRepository.ReadOtherRunCostsAsync(date, id, request.RunId, CancellationToken.None) : 0;
@@ -320,10 +343,11 @@ public sealed partial class MainPage
                     config.CachedInputPricePerMillion, config.PriceSource, config.PriceVerifiedDate);
                 budget = new BudgetLedger(pricing, config.MaxRunTokens, config.MaxRunCost, config.MaxDailyCost, other, date);
                 var runner = runtime.CreateCookOrchestrator(sources, config);
-                return await runner.RunAsync(request with { Budget = budget }, cancellation.Token);
+                return await runner.RunAsync(request with { Budget = budget, ExpectedSourceReview = reviewing?.SavedBookmark }, cancellation.Token);
             }).ConfigureAwait(false);
             DispatchUi(() =>
             {
+                _sourceReview = null;
                 ShowUsage();
                 if (result.Outline is { } outline)
                 {
@@ -363,6 +387,21 @@ public sealed partial class MainPage
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             DispatchUi(() => panel.Finish(_pauseRequested ? EndReasons.Paused : EndReasons.Cancelled));
+        }
+        catch (Exception) when (reviewing is not null)
+        {
+            // 规划可能在接管 run.json 之后、发出首条事件之前失败。只有仍处于检查阶段时才能重试原保存队列。
+            var current = await runtime.CourseRepository.LoadPendingRunAsync(id, panel.RunId).ConfigureAwait(false);
+            DispatchUi(() =>
+            {
+                if (current is { SourceReview: null })
+                {
+                    _sourceReview = null;
+                    RunUiAction(LoadLibraryAsync);
+                }
+                else if (ActiveTabId == TabCookPanel) NavigateTo(TabIngestReview);
+            });
+            throw;
         }
         finally
         {

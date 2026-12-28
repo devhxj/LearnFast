@@ -31,6 +31,7 @@ public sealed partial class MainPage
 
     protected override void OnUnmount()
     {
+        _restoreVersion++;
         if (Root is { } root) root.LayoutCompleted -= OnDesktopLayout;
         if (Root?.Host is { } host) host.FrameCompleted -= OnCompletedFrame;
         _workspaceScroll.Stop();
@@ -47,6 +48,7 @@ public sealed partial class MainPage
         LeaveSpeech();
         CancelMaterialRead();
         IngestState?.DiscardRecognition();
+        _ = SaveSourceReview();
         OutlineEditor?.Cover.Cancel();
         DiscardAttachment();
         StopCook(true);
@@ -87,6 +89,7 @@ public sealed partial class MainPage
         var seconds = (int)((now - _previousTick) / 1000);
         _previousTick += seconds * 1000L;
         if (seconds < 1) return;
+        if (_activeTab.Value == TabIngestReview) _ = SaveSourceReview(periodic: true);
         var utcNow = DateTimeOffset.UtcNow;
         if (_course?.Review.Advance(utcNow) == true || _plan is not null && _plan.LocalDate != CourseWorkspace.LocalDate(utcNow)) RefreshPlan();
         if (_course is not { } course) return;

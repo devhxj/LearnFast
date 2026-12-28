@@ -27,7 +27,7 @@ public sealed class IngestAndRetrievalM13Tests
         {
             var path = Path.Combine(dir.FullName, "讲义 有空格.pdf");
             const string text = "Series 011 and 111 11";
-            File.WriteAllBytes(path, BuildMinimalValidPdf(text));
+            File.WriteAllBytes(path, PdfFixture.Build(1, _ => text));
             var reader = new PdfiumDocumentReaderAdapter();
             Assert.Throws<InvalidDataException>(() => reader.Open(path, maxPages: 0));
             using var document = reader.Open(path);
@@ -106,7 +106,7 @@ public sealed class IngestAndRetrievalM13Tests
 
             // 1. 自制最小合法 PDF 1.4（纯文本层）→ PDFium 提取文字 + 渲染 PNG 页图 + 暂存清理
             var pdfPath = Path.Combine(tempDir.FullName, "sample.pdf");
-            await File.WriteAllBytesAsync(pdfPath, BuildMinimalValidPdf("Reference Angle 30 deg"), TestContext.Current.CancellationToken);
+            await File.WriteAllBytesAsync(pdfPath, PdfFixture.Build(1, _ => "Reference Angle 30 deg"), TestContext.Current.CancellationToken);
             var pdfManifest = await service.IngestSourceAsync("c1", "s_pdf", pdfPath, "三角讲义", cancellationToken: TestContext.Current.CancellationToken);
             Assert.Single(pdfManifest.Pages);
             Assert.Equal(LearnFastDomainConstants.SourcePageStatuses.PendingCheck, pdfManifest.Pages[0].Status);
@@ -345,39 +345,6 @@ public sealed class IngestAndRetrievalM13Tests
                 .ToList();
             return Task.FromResult<IReadOnlyList<RerankScoreItem>?>(items);
         }
-    }
-
-    private static byte[] BuildMinimalValidPdf(string asciiText)
-    {
-        var content = $"BT /F1 18 Tf 72 720 Td ({asciiText}) Tj ET";
-        var objects = new[]
-        {
-            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-            $"5 0 obj\n<< /Length {Encoding.ASCII.GetByteCount(content)} >>\nstream\n{content}\nendstream\nendobj\n"
-        };
-
-        var sb = new StringBuilder();
-        sb.Append("%PDF-1.4\n");
-        var offsets = new List<int> { 0 };
-        foreach (var obj in objects)
-        {
-            offsets.Add(Encoding.ASCII.GetByteCount(sb.ToString()));
-            sb.Append(obj);
-        }
-
-        var xrefStart = Encoding.ASCII.GetByteCount(sb.ToString());
-        sb.Append("xref\n0 ").Append(offsets.Count).Append('\n');
-        sb.Append("0000000000 65535 f \n");
-        for (var i = 1; i < offsets.Count; i++)
-        {
-            sb.Append($"{offsets[i]:D10} 00000 n \n");
-        }
-
-        sb.Append($"trailer\n<< /Size {offsets.Count} /Root 1 0 R >>\nstartxref\n{xrefStart}\n%%EOF\n");
-        return Encoding.ASCII.GetBytes(sb.ToString());
     }
 
     private static async Task WriteTraversalZipAsync(string path, CancellationToken ct)

@@ -4,6 +4,7 @@ using LearnFast.App.UI.Components;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Core.Layout;
 using LearnFast.Infrastructure.Persistence;
@@ -34,7 +35,7 @@ public sealed partial class MainPage
     private volatile MaterialRead? _materialRead;
     private bool _savingAttachment;
     private string? _readProgress;
-    private bool MaterialsBusy => _materialRead is not null || _savingAttachment;
+    private bool MaterialsBusy => _materialRead is not null || _savingAttachment || _discardingReview;
 
     /// <summary>可从进度页、离开页面和窗口卸载触发。已批准的资料提交是独立事务，不能在移动目录后中断。</summary>
     public void CancelMaterialRead()
@@ -48,8 +49,8 @@ public sealed partial class MainPage
     }
 
     private Node BuildReadProgress(ThemePalette palette, AdaptiveLayoutProfile layout) =>
-        UiPrimitives.PageHeader(palette, layout, AppStrings.Get(_savingAttachment ? "ingest.saving" : "ingest.preparing"),
-            _readProgress, _savingAttachment ? null : UiPrimitives.Button(palette, layout,
+        UiPrimitives.PageHeader(palette, layout, AppStrings.Get(_savingAttachment || _discardingReview ? "ingest.saving" : "ingest.preparing"),
+            _readProgress, _materialRead is null ? null : UiPrimitives.Button(palette, layout,
                 AppStrings.Get("ingest.cancel_read"), UiButtonVariant.Secondary, CancelMaterialRead));
 
     private void ReportReadProgress(CancellationToken token, string file, int current, int total)
@@ -63,18 +64,32 @@ public sealed partial class MainPage
     private async Task ReadMaterialsAsync(Func<string, CancellationToken, Task<PreparedSources?>> prepare)
     {
         if (_runtime is not { } runtime || MaterialsBusy || _cooking is not null) return;
+        _restoreVersion++;
+        var scale = _scaleTier.Value;
         var draft = new MaterialDraft(runtime.CourseRepository);
         var read = _materialRead = new MaterialRead();
         LeaveInput();
         _statusBanner.Value = string.Empty;
         _workflowVersion.Value++;
         PreparedSources? result = null;
-        try { result = await prepare(draft.Id, read.Token); }
+        CookRunRecordPayload? checkpoint = null;
+        try
+        {
+            await SaveSourceReview();
+            var prepared = await prepare(draft.Id, read.Token);
+            if (prepared is { Target: null, Sources.Count: > 0 })
+                checkpoint = await Task.Run(() => draft.PrepareReviewAsync(prepared.Sources, scale, prepared.ExamDate, read.Token), read.Token);
+            // 只有检查入口和原件都写入后才转交目录。取消或落盘失败仍由 finally 清理。
+            result = prepared;
+        }
         catch (OperationCanceledException) when (read.Token.IsCancellationRequested) { }
         finally
         {
+            // 关窗后调度器可能不再取回调。到此时后台已停止写入，取消令牌可以安全接管目录清理。
+            var cleanup = read.Token.Register(draft.Dispose);
             DispatchUi(() =>
             {
+                cleanup.Dispose();
                 read.Dispose();
                 if (read != _materialRead)
                 {
@@ -91,20 +106,32 @@ public sealed partial class MainPage
                     return;
                 }
 
-                DiscardAttachment();
                 var review = new IngestReviewState(result.Sources);
                 if (result.Target is { } course)
+                {
+                    DiscardAttachment();
                     _attachment = new(draft, course, review);
+                }
                 else
                 {
-                    draft.KeepAsNewCourse();
+                    try { draft.KeepAsNewCourse(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                    {
+                        draft.Dispose();
+                        SetStatusAndRefresh(ex.Message);
+                        return;
+                    }
+                    DiscardAttachment();
+                    TrackReview(checkpoint!, review);
+                    // 首次课程库枚举可能早于检查点发布。重新取带版本的快照，保留期间创建的其他草稿。
+                    if (Root is not null) RunUiAction(LoadLibraryAsync);
                     _review = review;
                     _draftCourseId = draft.Id;
                     _draftExamDate = result.ExamDate;
                     OutlineEditor = null;
                     _outlineApproved = false;
                     _concurrency = runtime.Settings.MaxTopicConcurrency;
-                    _panel = new CookPanelState { RunId = $"run-{Guid.NewGuid():N}", MaxWriteConcurrency = _concurrency };
+                    _panel = new CookPanelState { RunId = checkpoint!.RunId, MaxWriteConcurrency = _concurrency };
                     runtime.Lifecycle.ActiveCookPanel = _panel;
                 }
                 NavigateTo(TabIngestReview);

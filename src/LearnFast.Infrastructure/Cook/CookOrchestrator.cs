@@ -36,6 +36,8 @@ public sealed record CookPipelineRequest
     public string ModelVersionDigest { get; init; } = "fake-baseline-v1";
     public string? ReasoningEffort { get; init; }
     public string ScaleTier { get; init; } = LearnFastDomainConstants.CourseScales.Compact;
+    /// <summary>从新课读取检查进入规划时传入最后一次保存的书签。旧窗口不能接管已经更新或放弃的检查。</summary>
+    public SourceReviewBookmark? ExpectedSourceReview { get; init; }
     /// <summary>新课首次发布的考试日期。它只影响本地调度，不进入提示、复用键或费用估计。</summary>
     public DateOnly? ExamDate { get; init; }
     public int MaxOutputTokens { get; init; } = 4_096;
@@ -122,8 +124,7 @@ public sealed class CookOrchestrator
 
         var courseDir = _repository.GetCourseDirectory(request.CourseId);
         var runDir = PathSandbox.ResolveSafePath(courseDir, $"runs/{request.RunId}");
-        Directory.CreateDirectory(runDir);
-        var runJsonPath = Path.Combine(runDir, "run.json");
+        var runJsonPath = PathSandbox.ResolveSafePath(runDir, "run.json");
         var usageJsonPath = Path.Combine(runDir, "usage.json");
         var eventsPath = Path.Combine(runDir, "events.jsonl");
 
@@ -211,6 +212,21 @@ public sealed class CookOrchestrator
         using var mutation = CourseMutation.Enter(courseDir);
         try
         {
+            // 先核对用户刚刚确认的检查版本，再创建目录或写事件。旧请求不能让已放弃的草稿复活。
+            var read = await AtomicJsonStore.ReadAsync(runJsonPath, ContractsJsonContext.Default.CookRunRecordPayload).ConfigureAwait(false);
+            var priorRun = read.Value;
+            if (request.ExpectedSourceReview is not null || priorRun?.EndReason == EndReasons.AwaitingSourceReview)
+            {
+                if (!SourceReviewStore.Matches(read, courseDir, request.CourseId, request.RunId,
+                        request.ExpectedSourceReview, request.Sources.Select(s => s.SourceId)))
+                    throw new InvalidOperationException("读取检查已结束或记录已更改。");
+                // 写入 started 之前移交所有权。即使建索引或调用规划模型时退出，课程库也只能恢复生成流程。
+                var starting = priorRun! with { EndReason = EndReasons.Running, SourceReview = null, ReviewAttachments = null };
+                await AtomicJsonStore.WriteAsync(runJsonPath, starting, ContractsJsonContext.Default.CookRunRecordPayload,
+                    LearnFastDomainConstants.CurrentCourseSchemaVersion, starting.SchemaVersion, read.ContentHash).ConfigureAwait(false);
+                priorRun = null;
+            }
+            Directory.CreateDirectory(runDir);
             // 已取消的令牌仍需读取原账本及序号，才能在不丢失先前用量的情况下关闭旧的恢复入口。
             var usage = (await AtomicJsonStore.ReadAsync(usageJsonPath, ContractsJsonContext.Default.CookUsageSummaryPayload).ConfigureAwait(false)).Value;
             if (usage is not null)
@@ -231,7 +247,6 @@ public sealed class CookOrchestrator
             }
 
             // 读取历史运行状态（支持中断续跑与 ReuseKey 跳过）。
-            var priorRun = (await AtomicJsonStore.ReadAsync(runJsonPath, ContractsJsonContext.Default.CookRunRecordPayload).ConfigureAwait(false)).Value;
             if (priorRun is not null)
             {
                 if (request.ExamDate is null) request = request with { ExamDate = priorRun.ExamDate };
@@ -365,7 +380,7 @@ public sealed class CookOrchestrator
             else checkpoint = null;
             // 第一波写作也可以被暂停，须先持久化本次批准的大纲和权重。
             await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
-                unitStatuses, budget, roleUsage, "running", null).ConfigureAwait(false);
+                unitStatuses, budget, roleUsage, EndReasons.Running, null).ConfigureAwait(false);
             var existingManifest = await _repository.LoadManifestAsync(request.CourseId, cancellationToken).ConfigureAwait(false);
             var citations = new CookEvidence(outline, request.Sources, checkpoint?.Citations ?? existingManifest?.Citations);
             var topicStates = new ConcurrentDictionary<string, TopicWorkState>(StringComparer.Ordinal);
@@ -569,7 +584,7 @@ public sealed class CookOrchestrator
                     citations.Checkpoint(), reuseKeys, unitStatuses);
                 await AtomicJsonStore.WriteAsync(draftFile, snapshot, ContractsJsonContext.Default.CookDraftCheckpoint, 1, 1).ConfigureAwait(false);
                 await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
-                    unitStatuses, budget, roleUsage, "running", null).ConfigureAwait(false);
+                    unitStatuses, budget, roleUsage, EndReasons.Running, null).ConfigureAwait(false);
 
                 // 每波结束后立即检查是否已有主题完成写作+复核，达成者先写盘并标 ready「可先学」。
                 foreach (var (tid, state) in topicStates)
@@ -592,7 +607,7 @@ public sealed class CookOrchestrator
                         // 先落主题，再提交含对应引用的清单，最后通知 UI。下一波取消仍可从上个已完成的主题继续。
                         await _repository.SaveManifestAsync(BuildManifest(), cancellationToken: cancellationToken).ConfigureAwait(false);
                         await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
-                            unitStatuses, budget, roleUsage, "running", null).ConfigureAwait(false);
+                            unitStatuses, budget, roleUsage, EndReasons.Running, null).ConfigureAwait(false);
 
                         await EmitWithSeqAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,

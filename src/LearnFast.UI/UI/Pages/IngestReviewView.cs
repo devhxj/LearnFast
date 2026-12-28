@@ -58,15 +58,32 @@ public sealed partial class IngestReviewView : Component
     // 这样在千页讲义内逐字校对时，AwAUI 可复用列表和滚动位置，不必为所有行重复建树。
     private sealed record SourceRow(int Source, int? Page);
     private SourceRow[]? _rows;
+    private readonly Ref<Element> _list = new();
 
     private Node BuildSourceListColumn(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         var widthRule = layout.UseSplitIngestReview ? $"width:{layout.IngestListWidthPx}px; flex-shrink:0;" : "width:100%;";
         var rowHeight = layout.IsTouchLayout ? 46 : 40;
-        _rows ??= ReviewState.Sources.SelectMany((src, i) =>
-            Enumerable.Range(0, src.Pages.Count).Select(j => new SourceRow(i, j)).Prepend(new(i, null))).ToArray();
+        if (_rows is null)
+        {
+            _rows = ReviewState.Sources.SelectMany((src, i) =>
+                Enumerable.Range(0, src.Pages.Count).Select(j => new SourceRow(i, j)).Prepend(new(i, null))).ToArray();
+            // 深页首次挂载时尚无行元素。先按虚拟列表的估算高度定位，后续实测高度修正由列表自身锚定。
+            // 只在创建行表时定位一次，不能在逐字编辑、切换选中行或用户手动滚动后再次跳转。
+            var selected = Array.FindIndex(_rows, row => row.Page is { } index &&
+                ReviewState.Sources[row.Source].SourceId == ReviewState.SelectedSourceId &&
+                ReviewState.Sources[row.Source].Pages[index].PageNumber == ReviewState.SelectedPageNumber);
+            if (selected > 1) Root?.RequestAfterLayout(() =>
+            {
+                if (_list.Current?.ScrollController is not { OffsetY: 0, MaxOffset.Y: > 0 } scroll) return;
+                var center = (selected + .5) * rowHeight;
+                if (center + rowHeight / 2d > scroll.ViewportSize.Height)
+                    scroll.JumpTo(0, center - scroll.ViewportSize.Height / 2);
+            });
+        }
         return new AwAUI.Controls.ItemsControl
         {
+            Ref = _list,
             Style = $"{widthRule} max-height:{(layout.UseSplitIngestReview ? 560 : 200)}px; overflow:auto; box-sizing:border-box; border:1px solid {p.BorderSoft}; background-color:{p.CardGlass}; border-radius:{UiDesignTokens.RadiusLg}px;",
             IsVirtualized = true,
             // 标题和低置信度提示可能换行，使用实测高度，避免遮住下一项。

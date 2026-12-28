@@ -126,6 +126,14 @@ jobs:
           tar -xzf artifacts/LearnFast-linux-x64.tar.gz -C artifacts/extracted
           dotnet run --file scripts/verify_publish.cs -- artifacts/extracted --dist
           (cd artifacts/extracted && sha256sum -c SHA256SUMS.txt && ./speech/LearnFast.SpeechWorker --smoke-test && ./LearnFast --smoke-test)
+      - name: Recover a 200-page course with the packaged PDF worker (G3, G7)
+        if: github.event_name != 'release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LEARNFAST_TEST_INGEST_WORKER="$PWD/artifacts/extracted/LearnFast"
+          dotnet test --project tests/LearnFast.IntegrationTests --no-build \
+            --filter-class '*PdfCourseLifecycleTests' --output Detailed | tee artifacts/G7-pdf.txt
       - name: Check consecutive frames, settings scroll and startup time (G4, G5)
         if: github.event_name != 'release'
         shell: bash
@@ -162,6 +170,7 @@ jobs:
           path: |
             artifacts/screens
             artifacts/G4-desktop.txt
+            artifacts/G7-pdf.txt
             artifacts/G5.txt
             artifacts/linux-x64.log
           if-no-files-found: error

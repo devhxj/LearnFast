@@ -12,7 +12,7 @@
 | G3、G6 | [资料与课程合同](05-data-contracts-and-engineering-standards.md#课程包契约)、[读取与工具白名单](04-module-architecture-and-boundaries.md#工具注册表)、分发清单、许可与摘要、导入导出、迁移及恢复 | 正式发布须独立验签，不以开发包摘要替代 |
 | G4、G5 | [桌面基准](../../scripts/benchmark_desktop.cs)在解压包上采样连续窗口画面与设置滚动，发出标准关窗请求并等待正常退出。另在隔离的 Wayland 和 XWayland 会话记录 GPU、软件绘制耗时 | 不同设备的触控板、显示链路时延和刷新率 |
 | V5–V9、V15 | [200 页 PDF 基准](../../scripts/benchmark_pdf.cs)、[多栏印刷扫描与手写白板 CER](../../scripts/benchmark_ocr.cs)、[普通话和英语各 50 句录音回放](../../scripts/benchmark_speech.cs)、[六组本地模型](../verification/local-models-report.md)的导入和推理 | 实际课堂讲义、有专业术语的实体麦克风口述、朗读听感 |
-| V10、V13、V14 | 五协议离线契约、工具与纯文本提交、预算恢复、增强模型按项授权、模拟响应 | 真实供应商兼容性及 200 页付费生成费用 |
+| V10、V13、V14 | 五协议离线契约、工具与纯文本提交、预算恢复、增强模型按项授权、模拟响应。另用[解压包的读取进程](../../tests/LearnFast.IntegrationTests/PdfCourseLifecycleTests.cs)核对 200 页 PDF 的检查恢复、大纲审批、离线生成与导入前后逐页检索 | 真实供应商兼容性及 200 页付费生成费用 |
 
 ## M0 技术验证
 
@@ -190,6 +190,7 @@ flowchart LR
 |---|---|
 | 文本模型 | 五种协议的请求编码、流式读取、工具调用回传、配置变更后停止发送 |
 | 课程生成 | 轮次上限、预算、取消、续跑、复用键、事件顺序、并行主题之间的隔离 |
+| [读取检查草稿](../../tests/LearnFast.IntegrationTests/SourceReviewRecoveryTests.cs) | 关窗前最后的校对、深页定位、原件失效、并发修订、放弃时的附件归属、检查与首次规划交接前后中断 |
 | 课程校验 | 结构、引用与 `quote`、答案自检、内容规则（表情/容差/防泄答案/去重）、公式、Mermaid、绘图原语与兜底 SVG 各类不合法输入的退回与修复 |
 | 判分与 FSRS | 五态结论、各题型用例、语言「差一点」规则、表达式等价反例集、FSRS-6 官方向量对拍（勿混用 FSRS-4.5 向量） |
 | 掌握度与今日计划 | 带遗忘 Beta 分布、预期分数可信区间、闪卡权重封顶、时间预算占比、考前阶段规则、75% 选题阶梯 |

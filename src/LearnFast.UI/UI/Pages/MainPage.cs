@@ -71,11 +71,14 @@ public sealed partial class MainPage : Component
     public bool SoftwareMode { get; init; }
     /// <summary>宿主可单独关闭高成本的背景取样，保留硬件合成、装饰动效和课件播放。</summary>
     public bool AllowBackdropBlur { get; init; } = true;
+    /// <summary>仅影响跟随系统时的循环装饰。交互动效和课件仍按系统及用户的动效偏好播放。</summary>
+    public bool PreferStaticDecorations { get; init; }
     public bool SystemPrefersReducedMotion { get; init; }
     private AwAUI.Platform.IReducedMotionPreference? _systemMotion;
     private ArcMotionLevel CurrentMotion => ArcMotionPolicy.Resolve(
         _motionLevel.Value, SystemPrefersReducedMotion || _systemMotion?.PrefersReducedMotion == true);
-    private ArcMotionLevel DecorationMotion => ArcMotionPolicy.Decorations(_motionLevel.Value, CurrentMotion, SoftwareMode);
+    private ArcMotionLevel DecorationMotion => ArcMotionPolicy.Decorations(_motionLevel.Value, CurrentMotion,
+        SoftwareMode, PreferStaticDecorations);
     public DesktopAppRuntime? Runtime { get; init; }
     public ViewportMetrics Viewport { get; init; } = ViewportMetrics.DesktopDefault;
     public string InitialTab { get; init; } = TabToday;
@@ -112,6 +115,7 @@ public sealed partial class MainPage : Component
 
     private void LeavePage()
     {
+        _restoreVersion++;
         _workspaceScroll.ChangePage();
         StopReading();
         LeaveInput();
@@ -129,7 +133,12 @@ public sealed partial class MainPage : Component
             _rerankDraft = null;
             _retrievalFeedback = null;
         }
-        if (_activeTab.Value == TabIngestReview) IngestState?.DiscardRecognition();
+        if (_activeTab.Value == TabCourses) _confirmDiscard = null;
+        if (_activeTab.Value == TabIngestReview)
+        {
+            IngestState?.DiscardRecognition();
+            _ = SaveSourceReview();
+        }
         if (_activeTab.Value == TabOutline) OutlineEditor?.Cover.Cancel();
         if (_activeTab.Value == TabStudy && _studySeconds > 0) SaveStudy();
         if (_activeTab.Value is TabStudy or TabTutor) CloseTutorInput();
@@ -427,7 +436,7 @@ public sealed partial class MainPage : Component
         if (_libraryLoaded && OnPagePresented is not null) _builtPage = (tab, _library.Count);
         var spring = SpringSpec.FromVisual(0.28, 0.15);
 
-        var body = _materialRead is not null || (_savingAttachment && tab == TabIngestReview)
+        var body = _materialRead is not null || ((_savingAttachment || _discardingReview) && tab == TabIngestReview)
             ? BuildReadProgress(palette, layout) : tab switch
         {
             TabSettings => BuildSettingsView(palette, layout),
@@ -894,8 +903,10 @@ public sealed partial class MainPage : Component
             iconTone: UiTone.Info));
 
         foreach (var run in _pending)
-            wrap.Children.Add(UiPrimitives.Button(p, layout, $"{AppStrings.Get("cook.resume")} · {run.ApprovedOutline?.CourseTitle ?? run.RunId}",
-                UiButtonVariant.TintInfo, () => RunUiAction(() => RestoreCookAsync(run))));
+            wrap.Children.Add(run.SourceReview is not null
+                ? BuildSourceReviewRow(p, layout, run)
+                : UiPrimitives.Button(p, layout, $"{AppStrings.Get("cook.resume")} · {run.ApprovedOutline?.CourseTitle ?? run.RunId}",
+                    UiButtonVariant.TintInfo, () => RunUiAction(() => RestoreCookAsync(run))));
         foreach (var input in _library)
         {
             var id = input.Manifest.Id;

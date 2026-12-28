@@ -91,13 +91,14 @@ public sealed partial class MainPage
     private readonly HashSet<Task> _pendingSaves = [];
 
     /// <summary>先在 UI 线程捕获学习和设置快照。这里只跟踪不依赖界面回调的本地写入，不能传入对话框或模型请求。</summary>
-    private void RunBackgroundSave(Func<Task> saveAction) => RunUiAction(async () =>
+    private void RunBackgroundSave(Func<Task> saveAction) => RunUiAction(() => TrackLocalSaveAsync(saveAction()));
+
+    private async Task TrackLocalSaveAsync(Task save)
     {
-        var save = saveAction();
         lock (_pendingSaves) _pendingSaves.Add(save);
         try { await save.ConfigureAwait(false); }
         finally { lock (_pendingSaves) _pendingSaves.Remove(save); }
-    });
+    }
 
     private void FinishLocalSaves()
     {

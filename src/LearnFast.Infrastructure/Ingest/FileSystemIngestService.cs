@@ -154,6 +154,9 @@ public sealed partial class FileSystemIngestService : IIngestService
         finally
         {
             CleanupDirectoryQuietly(stagingDir);
+            // 只回收空的暂存根。并行任务可能仍在此创建文件，不得递归删除其他任务的目录。
+            try { Directory.Delete(Path.GetDirectoryName(stagingDir)!); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 

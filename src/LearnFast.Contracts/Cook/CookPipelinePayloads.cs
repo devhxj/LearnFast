@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Ingest;
 
 namespace LearnFast.Contracts.Cook;
 
@@ -104,6 +105,15 @@ public sealed record CookDraftVerdictPayload
     public string? Reason { get; init; }
 }
 
+/// <summary>规划前的读取位置。标题供课程库展示，定位使用资料编号和原页号，校对内容仍由各自的 source.json 保存。</summary>
+/// <remarks>每次保存（含只改正文）都递增 Revision，避免较早打开的窗口覆盖更新的校对。</remarks>
+public sealed record SourceReviewBookmark(string Title, string SourceId, int PageNumber, DateTimeOffset SavedAtUtc, long Revision = 0);
+
+/// <summary>检查期间可能解除引用的附件。保留初始原件、字幕和裁剪图摘要，以便多次保存后仍可安全放弃。</summary>
+/// <remarks>仅用于确认本机草稿的文件归属，不提供给检索、模型或课包导出。</remarks>
+public sealed record SourceReviewAttachments(SourceOriginalPayload? Original, SourceOriginalPayload? CompanionSubtitle,
+    IReadOnlyDictionary<string, string> CropHashes);
+
 /// <summary>课程生成任务持久化清单（<c>runs/&lt;runId&gt;/run.json</c>）。</summary>
 public sealed record CookRunRecordPayload
 {
@@ -116,7 +126,7 @@ public sealed record CookRunRecordPayload
     public string PromptVersion { get; init; } = "p1";
     public string AlgorithmVersion { get; init; } = "a1";
     public string ModelVersionDigest { get; init; } = "unknown";
-    public string EndReason { get; init; } = "running";
+    public string EndReason { get; init; } = LearnFastDomainConstants.RunEndReasons.Running;
     public bool OutlineApproved { get; init; }
     public string? StartedAtUtc { get; init; }
     public string? CompletedAtUtc { get; init; }
@@ -124,6 +134,10 @@ public sealed record CookRunRecordPayload
     public Dictionary<string, string> UnitReuseKeys { get; init; } = [];
     public Dictionary<string, string> UnitStatuses { get; init; } = [];
     public IReadOnlyList<string> SourceIds { get; init; } = [];
+    /// <summary>仅在等待首次读取检查时存在。开始规划后由编排器用实际进度替换，不能作为模型或大纲授权。</summary>
+    public SourceReviewBookmark? SourceReview { get; init; }
+    /// <summary>按资料编号保存可解除引用的附件。未包含这项的检查点只能按现有资料清单清理。</summary>
+    public IReadOnlyDictionary<string, SourceReviewAttachments>? ReviewAttachments { get; init; }
     public CookOutlinePayload? ApprovedOutline { get; init; }
     /// <summary>已批准并保存的封面。恢复只读本地图片，不保留描述，也不重新请求生图。</summary>
     public string? CoverSha256 { get; init; }

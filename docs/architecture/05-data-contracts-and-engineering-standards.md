@@ -202,16 +202,22 @@
 
 ## 课程生成任务
 
-`runs/<runId>/` 下有四个文件。
+`runs/<runId>/` 按阶段创建以下记录。
 
 | 文件 | 内容 |
 |---|---|
-| `run.json` | 课程规模、预算、启动时的能力档位、提示词版本、算法版本、结束原因 `end_reason` |
+| `run.json` | 运行与课程编号、资料编号序列、考试日期、课程规模、提示词和算法版本、运行状态 `end_reason`、检查位置或大纲与单元进度 |
 | `events.jsonl` | 全部课程生成事件，按序号追加 |
 | `checkpoints/` | 各阶段的检查点 |
 | `usage.json` | 按角色汇总的请求数、Token 数、折算金额和单价来源（`user` / `provider_catalog` / `builtin_table` / `unknown`；未知单价不记 0） |
 
-每个单元的状态有五种：待处理、进行中、已完成、失败、待人工处理。失败和待人工处理的单元在课程生成进度页中单独列出。运行结束原因区分 `completed`、`max_iterations`、`timeout`、`cancelled`、`rate_limited`、`failed`（前四项不是错误）。
+新课读完资料后先写 `run.json.pending`，检查页接收后改名为 `run.json`。此时 `end_reason` 为 `awaiting_source_review`，只有资料和检查记录，没有模型事件、用量或课程清单。
+
+- `source_review` 包含 `title`、`source_id`、`page_number`、`saved_at_utc` 和从零开始的 `revision`。每次保存都增加修订号。页号始终指原页，调序只改变资料清单里的数组顺序。校对内容和确认状态仍以各自的 `source.json` 为准。
+- 可选的 `review_attachments` 按资料编号记录初始 `original`、`companion_subtitle` 和 `crop_hashes`。原件和字幕沿用资料清单的内容寻址，裁剪图使用资料内相对路径和 SHA-256。多次保存使旧引用退出备份后，放弃草稿仍可核对这些文件。遇到额外文件、链接、附件摘要变化或无法确认身份的清单时保留目录。
+- 两个字段仅用于本机首次检查。恢复时要求主记录有效，备份不能授权覆盖或删除。首次规划复核后将记录改为 `running` 并移除这两个字段。旧运行可以没有这些字段。课包导出排除整个 `runs/`。
+
+每个单元可处于待处理、进行中、已完成、失败、待人工处理五种状态。大纲等待批准时使用 `awaiting_outline_approval`。运行记录还区分 `paused`、`completed`、`max_iterations`、`timeout`、`cancelled`、`rate_limited`、`failed`，仅 `completed` 和 `cancelled` 关闭恢复入口。
 
 ## 事件与审批
 

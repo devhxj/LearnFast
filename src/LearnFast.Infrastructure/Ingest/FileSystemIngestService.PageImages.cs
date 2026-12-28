@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Ingest;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Chunking;
 using LearnFast.Core.Security;
@@ -19,6 +20,19 @@ public sealed partial class FileSystemIngestService
     private string ResolvePageImage(SourcePageImage image) =>
         PathSandbox.ResolveSafePath(_repository.GetCourseDirectory(image.CourseId),
             RelativePageImage(image.SourceId, image.ImagePath, image.IsCrop));
+
+    /// <summary>课包交换和清理读取草稿只处理清单引用的页图与裁剪图。同一图可供多个标注使用。</summary>
+    internal static IEnumerable<string> ReferencedImages(SourceManifestPayload source)
+    {
+        var images = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var page in source.Pages)
+        {
+            if (page.ImagePath is { } image) images.Add(RelativePageImage(source.SourceId, image));
+            foreach (var figure in page.FigureRegions)
+                if (figure.CropPath is { } crop) images.Add(RelativePageImage(source.SourceId, crop, crop: true));
+        }
+        return images.Order(StringComparer.Ordinal);
+    }
 
     /// <summary>预览、区域识别和课包交换共用同一组受支持的图像路径。</summary>
     internal static string RelativePageImage(string sourceId, string path, bool crop = false)

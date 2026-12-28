@@ -15,6 +15,9 @@
 | `LearnFast-linux-x64-dev.tar.gz` | 修正四语首次引导说明后重新构建 | 353,621,163 | `546fcde334d07a3fea04e24c651d60a00e4a336e7b91f68664da2f562c1af3e3` |
 | `LearnFast-linux-x64.tar.gz` | [第二轮 Ubuntu 24.04 CI](https://github.com/devhxj/LearnFast/actions/runs/52263613763)，对应 `d4377ac`，已独立下载复测 | 353,624,745 | `b578ffde09d069b520ee09a51e7d23346a111041dab43891ca6df17b6918ee85` |
 | `LearnFast-linux-x64-dev.tar.gz` | 第三轮本机构建，修复滚轮停顿、跨页惯性和设置页重绘 | 353,627,127 | `632a054db17f77c1c4201b8d26a70ebd88dc16ba573d5ba8eeea2ff4b8c8fc82` |
+| `LearnFast-linux-x64.tar.gz` | [第三轮 Ubuntu 24.04 CI](https://github.com/devhxj/LearnFast/actions/runs/52275568143)，对应 `383b052`，已独立下载复测 | 353,628,367 | `0e2e101cec7d646d63fe1fea8477fcca6cedea09e415aac58caadd251dbeabb5` |
+| `LearnFast-linux-x64-dev.tar.gz` | 第四轮，增加读取草稿恢复，在隔离桌面核对 200 页文档 | 353,682,745 | `2b56f51a8c99ebf0ce2d813b002e31c9ac43e776ef7b2a709004ff3c216bb327` |
+| `LearnFast-linux-x64-dev.tar.gz` | 第四轮复测，Linux 默认暂停循环装饰，补充 200 页课程回归 | 353,678,352 | `9d3b56110978d76f58eded2a62db6166e7abab4ddad26b0a91f6544288d192aa` |
 
 GitHub 正式版已独立下载、验签、解压、校验并自检。下述新功能和性能数据适用于后续源码。正式标签、签名清单及附件保持原样。本机开发包的摘要仅用于辨识这次实验样本，其他机器重新构建时以各自的清单为准。
 
@@ -23,12 +26,28 @@ GitHub 正式版已独立下载、验签、解压、校验并自检。下述新�
 | 闸门 | 本机结果 |
 |---|---|
 | G1 构建 | 9 个工程还原与构建通过，零警告、零错误。两个 NativeAOT 进程发布通过，发布日志未检出 IL、NU、CS、MAAI 告警 |
-| G2 测试 | 第三轮 193 项单元测试、552 项集成测试，共 745 项通过，失败和跳过均为 0。第一轮和第二轮分别通过 688 项和 736 项。另在隔离的 D-Bus、GNOME Keyring 和 ALSA null 设备中重跑 LinuxPlatformTests，4/4 通过。真实权重安装与推理 2/2 通过。额外复测不重复计入总数 |
+| G2 测试 | 第四轮复测 193 项单元测试、579 项集成测试，共 772 项通过，失败和跳过均为 0。前三轮分别通过 688、736、745 项。另在隔离的 D-Bus、GNOME Keyring 和 ALSA null 设备中重跑 LinuxPlatformTests，4/4 通过。真实权重安装与推理 2/2 通过。额外复测不重复计入总数 |
 | G3 业务与数据 | 按[七项不变量](../architecture/01-product-design-and-principles.md#七项不变量)复核确认原文与引用、盲审、判分、按项审批、预算暂停恢复、离线降级和用户数据边界。覆盖原件变动、未知字段保留、高版本拒存、外部包校验、迁移失败与恢复。解压后核对 14 个文件摘要、11 个 ELF 文件、97 条包声明和 37 份许可及声明正文 |
 | G4 界面 | AwAUI.Headless 测试覆盖四种语言、明暗主题、响应式排版、键鼠、组字、页图、图表、复习与续考。水彩关键帧 0、46、92 对比基准图。另在独立窗口验证滚动和连续画面，结果见下文 |
 | G5 性能 | 启动、OCR、检索、判分、计划和水彩缓存帧均在 [06 的预算](../architecture/06-verification-roadmap-and-acceptance-gates.md#g5-性能微基准预算基线)内。PDF、语音和滚动附加记录实测值 |
 | G6 文档 | 同步中英文入口、架构 01–06、本地模型和 Linux 验证说明。对照 NuGet 索引和还原图核对 137 项直接及传递依赖。采用可用稳定版本，sqlite-vec 暂无稳定版，保留 `0.1.7-alpha.2.1` |
 | G7 离线基线 | [Linux 工作流](../../.github/workflows/linux.yml)固定使用带延迟的 FakeChatClient，关闭在线增强、在线向量与在线重排。回归覆盖资料和主题两种入口、生成与断点恢复、学习、练习、复习撤销、续考、导师、改课和导入导出。解压后主程序 7/7 离线自检通过，语音进程原生接口自检通过。真实权重实验单独执行 |
+
+## 第四轮读取检查与生成
+
+在隔离的 Sway 桌面（3840×2160，缩放 200%）用系统对话框导入自制 PDF。滚到第 193 页，改完原文约 75 ms 后关窗。重开应用，从课程库恢复到原页，校对文本逐字一致，该页仍需确认。滚动过程中连续输入的文字也逐字一致。使用独立临时数据目录和虚拟键盘，未接触日常桌面。
+
+[读取检查回归](../../tests/LearnFast.IntegrationTests/SourceReviewRecoveryTests.cs)验证校对、选择样卷、排序与排除、部分确认、考试日期、原件失效、备份、并发修订、放弃前再确认及首次规划中断。[200 页回归](../../tests/LearnFast.IntegrationTests/PdfCourseLifecycleTests.cs)还会移除外部文件，验证草稿定位到第 187 页、未确认时阻止规划、重开大纲、批准写作、事件次序、Git 与课包交换。Linux CI 另用解压后的程序重跑后者。
+
+第四轮复测使用归档中的 NativeAOT 读取进程，200 页文字全部精确匹配，用时 7.51 秒，峰值 RSS 84.75 MiB。输入文件 SHA-256 为 `9f727a5554ab1520f57712159224d8d49dddb13ea772afad2c613b3c9fe11235`。导出、导入前后 200 页检索都命中，页图汇总 SHA-256 同为 `53960b030576124e1d854f709f09c0b715dff9cde8c04e75a02b8a5771c9fcd7`。
+
+另用开发组合根配合解压包读取进程，从读取到验证两种课包共 8.89 秒，宿主进程峰值 RSS 125.82 MiB。离线模型产出 3 个主题、15 道练习、12 张卡片、15 道模考题，记录 182 个连续事件和一次定稿提交。核对导师、错题、复习、学习时长、续考评分、导入后的进度归属、报告和精简包排除项。脚本模型只引用一处，已回查原文。结果不能用于判断真实模型对 200 页教材的覆盖率和费用。
+
+解压后主程序与语音进程自检通过。Xvfb 六次首帧 77–89 ms。Kokoro 首次合成 4897 ms，Zipformer 首次预览和结束分别为 798、1020 ms，SenseVoice 首次确认 793 ms，第二段朗读等待 0 ms，重播缓存命中 2/2。本机 388 份模型文件摘要通过。
+
+### 第三轮 CI 下载复测
+
+对应提交 `383b052c1106049e18289b670c4f2156f0204ffb`。下载的证据归档 SHA-256 为 `c04caae9ca103a75f46b2c839bf7f8dc487aa0dff971e35fc134b6746e84e59e`，应用归档外层 ZIP 为 `ff5750c0d73edb78b3960b989209718a2d0b1613301433fd855f6827c0589e8c`。745 项全部通过，平台专项 4/4，55 张截图可解码。CI 首帧 74–107 ms，本机下载解压后 78–96 ms。两次滚动采样中超过 25 ms 的间隔分别为 0/513 和 0/514。本机检查发布目录、14 项摘要和双进程自检均通过。
 
 ## 窗口与滚动
 
@@ -266,6 +285,8 @@ Ubuntu 24.04 构建无警告，736 项测试及 4 项隔离平台复测通过，
 ```bash
 dotnet run --file scripts/benchmark_desktop.cs -- artifacts/dist-linux-x64/LearnFast
 dotnet run --file scripts/benchmark_pdf.cs -- artifacts/dist-linux-x64/LearnFast
+LEARNFAST_FAKE_AI=1 LEARNFAST_FAKE_DELAY_MS=2 LEARNFAST_TEST_INGEST_WORKER="$PWD/artifacts/dist-linux-x64/LearnFast" \
+  dotnet test --project tests/LearnFast.IntegrationTests --no-build --filter-class '*PdfCourseLifecycleTests'
 # 如已按正式版说明下载并解压，也可以同时对照两个版本
 dotnet run --file scripts/benchmark_pdf.cs -- artifacts/v0.1.0/extracted/LearnFast artifacts/dist-linux-x64/LearnFast
 ```

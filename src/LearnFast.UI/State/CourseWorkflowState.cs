@@ -193,11 +193,13 @@ public sealed partial class IngestReviewState
     }
 
     /// <summary>确认提交时发现原件变化。保留当前输入，用户可以恢复原件或明确选择只保留校对内容。</summary>
-    public void MarkOriginalUnavailable(string sourceId)
+    public void MarkOriginalUnavailable(string sourceId, bool focus = true)
     {
         var index = FindSourceIndex(sourceId);
         if (index < 0) return;
         _sources[index] = SourceEvidence.RequireReview(_sources[index] with { OriginalUnavailable = true });
+        // 定时保存的结果可能在用户开始编辑另一页后才回来，不能从当前编辑器抢走焦点。
+        if (!focus) return;
         SelectedSourceId = sourceId;
         SelectedPageNumber = _sources[index].Pages.FirstOrDefault()?.PageNumber ?? 1;
         ResetEditor();

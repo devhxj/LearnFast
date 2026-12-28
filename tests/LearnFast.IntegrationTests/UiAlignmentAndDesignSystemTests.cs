@@ -177,6 +177,9 @@ public sealed class UiAlignmentAndDesignSystemTests
         Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Resolve("system", systemPrefersReducedMotion: false));
         Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Decorations("full", ArcMotionLevel.Full, true));
         Assert.Equal(ArcMotionLevel.Off, ArcMotionPolicy.Decorations("reduced", ArcMotionLevel.Reduced, false));
+        Assert.Equal(ArcMotionLevel.Off, ArcMotionPolicy.Decorations("system", ArcMotionLevel.Full, false, preferStatic: true));
+        Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Decorations("full", ArcMotionLevel.Full, false, preferStatic: true));
+        Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Decorations("system", ArcMotionLevel.Full, false));
 
         var css = LearnFastStyleSheet.BuildCss();
         Assert.Contains("linear(", css, StringComparison.Ordinal);
@@ -307,10 +310,12 @@ public sealed class UiAlignmentAndDesignSystemTests
     }
 
     [Theory]
-    [InlineData(MainPage.TabToday, true, false)]
-    [InlineData(MainPage.TabStudy, false, true)]
-    [InlineData(MainPage.TabExam, true, false)]
-    public void EmptyPagesStopRequestingFramesWhenDecorationsAreDisabled(string tab, bool software, bool reduceMotion)
+    [InlineData(MainPage.TabToday, true, false, false)]
+    [InlineData(MainPage.TabStudy, false, true, false)]
+    [InlineData(MainPage.TabExam, true, false, false)]
+    [InlineData(MainPage.TabToday, false, false, true)]
+    [InlineData(MainPage.TabIngestReview, false, false, true)]
+    public void EmptyPagesStopRequestingFramesWhenDecorationsAreDisabled(string tab, bool software, bool reduceMotion, bool preferStatic)
     {
         using var headless = new LearnFast.App.HeadlessSession();
         var platform = headless.Platform;
@@ -323,6 +328,7 @@ public sealed class UiAlignmentAndDesignSystemTests
         host.Mount(new MainPage
         {
             SoftwareMode = software,
+            PreferStaticDecorations = preferStatic,
             SystemPrefersReducedMotion = reduceMotion,
             AllowBackdropBlur = false,
             InitialTab = tab

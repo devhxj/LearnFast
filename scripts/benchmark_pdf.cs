@@ -1,4 +1,7 @@
+#!/usr/bin/env dotnet
 #:property PublishAot=false
+#:include ../tests/LearnFast.IntegrationTests/PdfFixture.cs
+using LearnFast.IntegrationTests;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,12 +14,12 @@ if (!OperatingSystem.IsLinux() || args.Length == 0)
     return 2;
 }
 
-const int count = 200;
+const int count = PdfFixture.PageCount;
 var temp = Directory.CreateTempSubdirectory("lf-pdf-");
 try
 {
     var pdf = Path.Combine(temp.FullName, "数学 讲义.pdf");
-    File.WriteAllBytes(pdf, BuildPdf(count));
+    File.WriteAllBytes(pdf, PdfFixture.Build());
     Console.WriteLine($"PDF {count} pages, 150 dpi, SHA-256 {Digest(pdf)}");
     string? first = null;
     foreach (var program in args)
@@ -68,7 +71,7 @@ try
             for (var i = 1; i <= count; i++)
             {
                 var page = output[i - 1];
-                var expected = $"Reference angles exercise {i:D3}";
+                var expected = PdfFixture.Text(i);
                 var image = $"page-{i:D4}.png";
                 if (page.GetProperty("text").GetString() == expected) matching++;
                 if (page.GetProperty("page_number").GetInt32() != i ||
@@ -95,30 +98,4 @@ static string Digest(string file)
 {
     using var stream = File.OpenRead(file);
     return Convert.ToHexStringLower(SHA256.HashData(stream));
-}
-
-static byte[] BuildPdf(int pages)
-{
-    var text = new StringBuilder("%PDF-1.4\n");
-    var offsets = new List<int> { 0 };
-    void Object(string body)
-    {
-        offsets.Add(text.Length);
-        text.Append($"{offsets.Count - 1} 0 obj\n{body}\nendobj\n");
-    }
-    Object("<< /Type /Catalog /Pages 2 0 R >>");
-    var kids = string.Join(" ", Enumerable.Range(0, pages).Select(i => $"{4 + i * 2} 0 R"));
-    Object($"<< /Type /Pages /Kids [{kids}] /Count {pages} >>");
-    Object("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-    for (var i = 0; i < pages; i++)
-    {
-        Object($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {5 + i * 2} 0 R >>");
-        var content = $"BT /F1 18 Tf 72 620 Td (Reference angles exercise {i + 1:D3}) Tj ET";
-        Object($"<< /Length {content.Length} >>\nstream\n{content}\nendstream");
-    }
-    var xref = text.Length;
-    text.Append($"xref\n0 {offsets.Count}\n0000000000 65535 f \n");
-    foreach (var offset in offsets.Skip(1)) text.Append($"{offset:D10} 00000 n \n");
-    text.Append($"trailer\n<< /Size {offsets.Count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
-    return Encoding.ASCII.GetBytes(text.ToString());
 }

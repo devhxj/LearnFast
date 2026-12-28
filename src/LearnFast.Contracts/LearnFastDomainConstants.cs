@@ -211,7 +211,10 @@ public static class LearnFastDomainConstants
     /// <summary>课程生成任务或单角色任务的结束原因。</summary>
     public static class RunEndReasons
     {
+        public const string Running = "running";
         public const string Completed = "completed";
+        /// <summary>资料已读入本机，尚未启动规划。恢复只打开读取检查。</summary>
+        public const string AwaitingSourceReview = "awaiting_source_review";
         public const string AwaitingOutlineApproval = "awaiting_outline_approval";
         public const string Paused = "paused";
         public const string MaxIterations = "max_iterations";
