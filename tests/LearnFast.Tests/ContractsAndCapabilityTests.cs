@@ -12,6 +12,22 @@ namespace LearnFast.Tests;
 public sealed class ContractsAndCapabilityTests
 {
     [Fact]
+    public void LegacySpeechSettingsDefaultToConfirmationAndPreserveExplicitOptOut()
+    {
+        var type = ContractsJsonContext.Default.AsrConfigPayload;
+        var legacy = JsonSerializer.Deserialize("""{"schema_version":1,"language":"auto","future_flag":7}""", type);
+        Assert.NotNull(legacy);
+        Assert.True(legacy.ConfirmAutoDictation);
+        Assert.False(legacy.OnlineConsent);
+        var saved = JsonSerializer.Serialize(legacy with { ConfirmAutoDictation = false }, type);
+        Assert.Contains("\"confirm_auto_dictation\":false", saved, StringComparison.Ordinal);
+        var restored = JsonSerializer.Deserialize(saved, type);
+        Assert.NotNull(restored);
+        Assert.False(restored.ConfirmAutoDictation);
+        Assert.Equal(7, restored.ExtraFields!["future_flag"].GetInt32());
+    }
+
+    [Fact]
     public void CourseManifestRoundTripsWithSnakeCaseFields()
     {
         var manifest = new CourseManifestPayload

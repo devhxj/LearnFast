@@ -152,8 +152,8 @@ public sealed partial class DesktopAppRuntime : IDisposable
             ContractsJsonContext.Default.TutorModelSelection) ?? new();
 
         Dictation = new DictationController(audioProbe ?? DesktopAudio.CreateProbe(), () => AsrConfig, DataDirectory);
-        SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig, _sharedHttpClient, DataDirectory, EffectiveFileAsr);
         VadService = new SileroVadService(() => DetectedLocalVadModelPath);
+        SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig, _sharedHttpClient, DataDirectory, EffectiveFileAsr, VadService);
 
         MemoryStore = new FileSystemMemoryStoreRepository(DataDirectory);
         TutorConversations = new FileSystemTutorConversationRepository(CourseRepository);

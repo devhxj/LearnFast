@@ -145,7 +145,44 @@ public sealed class DocumentRecognitionTests(ITestOutputHelper output)
         finally { directory.Delete(true); }
     }
 
-    private static byte[] RenderTable()
+    [Fact]
+    public async Task FastModeReadsParallelParagraphsByColumnWithoutExtractingStructure()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var pageImage = RenderPage("ocr-columns", paper =>
+            {
+                var columns = new Div { Style = "display:flex; flex-direction:row; width:100%; gap:68px;" };
+                foreach (var paragraph in new[]
+                {
+                    "A radius is a line from the center of the circle to a point on the edge. Every radius has the same length. Draw the first line from the center to the top of the circle.",
+                    "A diameter connects two opposite points on the edge of a circle. It runs through the center. Its length is twice that of the radius. Mark the second point at the bottom."
+                })
+                    columns.Children.Add(new Div
+                    {
+                        Style = "flex:1; min-width:0px;",
+                        Children = { new Text(paragraph) { Style = "font-size:23px; line-height:1.5; color:#111111;" } }
+                    });
+                paper.Children.Add(columns);
+            });
+            using var queue = new OcrEngineQueue();
+            var page = await queue.ReadPhotoAsync(pageImage, Modes.Fast, Path.Join(directory.FullName, "page.png"),
+                TestContext.Current.CancellationToken);
+            output.WriteLine(page.Text);
+            Assert.True(page.Recognition is { LayoutRegions: >= 2, Tables: 0, Unwarped: false, UsedFallback: false });
+            Assert.Empty(page.FormulaRegions);
+            Assert.Empty(page.FigureRegions);
+            Assert.Equal(string.Join('\n', page.Lines.Select(l => l.Text)), page.Text);
+            var columns = page.Lines.Select(l => l.Box[0] < .5 ? 0 : 1).ToArray();
+            Assert.True(columns.Count(c => c == 0) >= 3);
+            Assert.True(columns.Count(c => c == 1) >= 3);
+            Assert.Equal(columns.Order(), columns);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    private static byte[] RenderPage(string name, Action<Div> fill)
     {
         var fonts = new FontCollection();
         var font = new[] { Environment.GetEnvironmentVariable("LEARNFAST_TEST_FONT"),
@@ -161,6 +198,17 @@ public sealed class DocumentRecognitionTests(ITestOutputHelper output)
         var host = new UIHost(window, backend, new DefaultTextEngine(fonts, defaultFontFamilies: fonts.FamilyNames),
             platform.Dispatcher, platform.HeadlessSettings, options);
         var paper = new Div { Style = "display:flex; flex-direction:column; width:100%; height:100%; background-color:#ffffff; padding:38px; gap:22px;" };
+        fill(paper);
+        host.Mount(paper);
+        host.RunFrame();
+        var snapshot = host.CaptureSnapshot(1);
+        Assert.NotNull(snapshot);
+        VisualEvidence.Capture(snapshot, name);
+        return File.ReadAllBytes(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, $"../../../../../artifacts/screens/{name}.png")));
+    }
+
+    private static byte[] RenderTable() => RenderPage("ocr-tables", paper =>
+    {
         paper.Children.Add(new Text("Geometry and the unit circle") { Style = "font-size:32px; font-weight:700; color:#111111;" });
         paper.Children.Add(new Text("The radius is measured from the center to the edge.") { Style = "font-size:24px; color:#111111;" });
         var table = new Div { Style = "display:flex; flex-direction:column; width:100%; border:1px solid #111111;" };
@@ -175,11 +223,5 @@ public sealed class DocumentRecognitionTests(ITestOutputHelper output)
         }
         paper.Children.Add(table);
         paper.Children.Add(new Text("The diameter is twice the radius of the same circle.") { Style = "font-size:24px; color:#111111;" });
-        host.Mount(paper);
-        host.RunFrame();
-        var snapshot = host.CaptureSnapshot(1);
-        Assert.NotNull(snapshot);
-        VisualEvidence.Capture(snapshot, "ocr-tables");
-        return File.ReadAllBytes(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/screens/ocr-tables.png")));
-    }
+    });
 }

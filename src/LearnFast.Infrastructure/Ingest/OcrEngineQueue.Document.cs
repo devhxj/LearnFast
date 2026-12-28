@@ -112,8 +112,11 @@ public sealed partial class OcrEngineQueue
                     Status = lines.Count > 0 ? Status.PendingCheck : Status.PendingOcr,
                     Lines = lines, Text = string.Join('\n', lines.Select(l => l.Text))
                 };
-                if (mode is Modes.Document or Modes.Photo)
-                    page = AnalyzeLayout(page, pixels, width, height, stride, cancellationToken);
+                // 快速模式只在并排正文有串栏风险时取版面阅读顺序。不能因此改变行数、
+                // 提取图示或将表格转成 HTML，这些结构由用户显式选择的文档和照片模式负责。
+                var extractStructure = mode is Modes.Document or Modes.Photo;
+                if (extractStructure || OcrReadingOrder.HasParallelText(lines, width, height))
+                    page = AnalyzeLayout(page, pixels, width, height, stride, extractStructure, cancellationToken);
                 if (page.FigureRegions.Count > 0)
                 {
                     var figures = new List<FigureRegionPayload>(page.FigureRegions.Count);
@@ -147,7 +150,7 @@ public sealed partial class OcrEngineQueue
     private static partial Regex CellReference();
 
     private SourcePagePayload AnalyzeLayout(SourcePagePayload page, byte[] pixels, int width, int height,
-        int stride, CancellationToken cancellationToken)
+        int stride, bool extractStructure, CancellationToken cancellationToken)
     {
         if (_layout is null)
         {
@@ -167,11 +170,6 @@ public sealed partial class OcrEngineQueue
         {
             cancellationToken.ThrowIfCancellationRequested();
             var r = regions[i];
-            double[] box = [(double)r.X1 / width, (double)r.Y1 / height, (double)r.Width / width, (double)r.Height / height];
-            var id = $"layout-{i + 1}";
-            if (r.Label is "formula" or "display_formula" or "inline_formula") formulas.Add(new(id, box));
-            if (r.Label is "image" or "chart" or "figure") figures.Add(new(id, box));
-
             bool Includes(OcrLinePayload line)
             {
                 var x = (line.Box[0] + line.Box[2] / 2) * width;
@@ -181,6 +179,15 @@ public sealed partial class OcrEngineQueue
 
             var members = pending.Where(Includes).ToList();
             pending.RemoveAll(Includes);
+            if (!extractStructure)
+            {
+                lines.AddRange(members);
+                continue;
+            }
+            double[] box = [(double)r.X1 / width, (double)r.Y1 / height, (double)r.Width / width, (double)r.Height / height];
+            var id = $"layout-{i + 1}";
+            if (r.Label is "formula" or "display_formula" or "inline_formula") formulas.Add(new(id, box));
+            if (r.Label is "image" or "chart" or "figure") figures.Add(new(id, box));
             if (r.Label == "table" && members.Count > 0)
             {
                 if (_tables is null)

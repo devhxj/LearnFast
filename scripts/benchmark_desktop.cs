@@ -1,5 +1,8 @@
+#!/usr/bin/env dotnet
 #:property PublishAot=false
+#:property AllowUnsafeBlocks=true
 #:project ../src/LearnFast.Infrastructure/LearnFast.Infrastructure.csproj
+#:include benchmarks/X11Close.cs
 using System.Diagnostics;
 using System.Globalization;
 using LearnFast.Infrastructure.Cook;
@@ -72,7 +75,8 @@ foreach (var mode in new[] { "--software", "--desktop" })
                 var first = timer.ElapsedMilliseconds;
                 results.Add(first);
                 var id = (await XdotoolAsync(ct, "search", "--onlyvisible", "--class", "LearnFast")).Split('\n').Single();
-                if (!long.TryParse(id, out _)) throw new IOException("LearnFast 窗口未找到。");
+                if (!nuint.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var window))
+                    throw new IOException("LearnFast 窗口未找到。");
                 await XdotoolAsync(ct, "windowfocus", "--sync", id, "key", "--clearmodifiers", "ctrl+2");
                 await WaitForPageAsync(process, "courses", ct);
                 Console.WriteLine($"[G5] {mode} {iteration} library_frame={first}ms courses_frame={timer.ElapsedMilliseconds}ms");
@@ -83,6 +87,14 @@ foreach (var mode in new[] { "--software", "--desktop" })
                     await CheckPresentationAsync(process, id, ct);
                 }
                 else await MeasureScrollAsync(process, id, mode, fullMotion ? "full" : "system", ct);
+                // 继续排空逐帧日志，否则死锁的可能是重定向管道，并非窗口退出逻辑。
+                var drain = process.StandardOutput.ReadToEndAsync(ct);
+                var closing = Stopwatch.StartNew();
+                X11Close.Request(window);
+                await process.WaitForExitAsync(ct);
+                await drain;
+                if (process.ExitCode != 0) throw new IOException($"窗口关闭返回 {process.ExitCode}。");
+                Console.WriteLine($"[G4] {mode} {iteration} close={closing.ElapsedMilliseconds}ms exit=0");
             }
             finally
             {

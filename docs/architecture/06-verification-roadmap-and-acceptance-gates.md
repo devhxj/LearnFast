@@ -10,8 +10,8 @@
 |---|---|---|
 | G1、G2、G7 | [Linux CI](../../.github/workflows/linux.yml)执行零警告构建、全量测试、延迟模拟模型、隔离的钥匙串和 ALSA null 设备、主程序与独立语音进程自检 | 真实付费模型与学校账号 |
 | G3、G6 | [资料与课程合同](05-data-contracts-and-engineering-standards.md#课程包契约)、[读取与工具白名单](04-module-architecture-and-boundaries.md#工具注册表)、分发清单、许可与摘要、导入导出、迁移及恢复 | 正式发布须独立验签，不以开发包摘要替代 |
-| G4、G5 | [桌面基准](../../scripts/benchmark_desktop.cs)在解压包上采样连续窗口画面与设置滚动，另在独立 Wayland 和 XWayland 会话记录 GPU、软件绘制耗时 | 不同设备的触控板、显示链路时延和刷新率 |
-| V5–V9、V15 | [200 页 PDF 基准](../../scripts/benchmark_pdf.cs)、印刷样图、[六组真实模型](../verification/local-models-report.md)的导入和本地推理 | 真实扫描和手写样本 CER、真人普通话与英语 WER、听感 |
+| G4、G5 | [桌面基准](../../scripts/benchmark_desktop.cs)在解压包上采样连续窗口画面与设置滚动，发出标准关窗请求并等待正常退出。另在隔离的 Wayland 和 XWayland 会话记录 GPU、软件绘制耗时 | 不同设备的触控板、显示链路时延和刷新率 |
+| V5–V9、V15 | [200 页 PDF 基准](../../scripts/benchmark_pdf.cs)、[多栏印刷扫描与手写白板 CER](../../scripts/benchmark_ocr.cs)、[普通话和英语各 50 句录音回放](../../scripts/benchmark_speech.cs)、[六组本地模型](../verification/local-models-report.md)的导入和推理 | 实际课堂讲义、有专业术语的实体麦克风口述、朗读听感 |
 | V10、V13、V14 | 五协议离线契约、工具与纯文本提交、预算恢复、增强模型按项授权、模拟响应 | 真实供应商兼容性及 200 页付费生成费用 |
 
 ## M0 技术验证
@@ -25,7 +25,7 @@
 | V3 | 公式渲染 | Windows x64 上用 Arc 的 RaTeX 托管层加上游 `RaTeX` 的原生库，渲染课程里常见的公式：分式、根式、求和、积分、矩阵。核对上游包的许可证正文（已通过，见 [m0-report.md](../verification/m0-report.md)） |
 | V4 | Markdown 与 Mermaid | StreamMark 渲染正文、表格、代码块和行内公式。24 种 Mermaid 图各渲染一例，记录不支持的图种（24/24 已通过，见 [m0-report.md](../verification/m0-report.md)） |
 | V5 | 本地语音合成 | 用 sherpa-onnx 的 Kokoro 模型和 KokoroSharp 各朗读同一段中文课文，比较自然度、一段话的生成时间、内存和 AOT 发布日志。KokoroSharp 重点看它依赖的 NumSharp（探针已发现 `onnxruntime.dll` 三方版本冲突，待接权重压测与听感对比，见 [m0-report.md](../verification/m0-report.md)） |
-| V6 | Sdcb.SimdPaddleOCR | 设置与不设 `IlcInstructionSet=avx2` 各发布一次，比较推理耗时。用真实的印刷讲义、白板照片和扫描件各测一组，记录字符错误率和手写效果。确认 GPU 后端在 .NET 11 上能否启用（AVX2/非 AVX2 合成图吞吐与包说明已实测，待真实讲义/手写照片 CER，见 [m0-report.md](../verification/m0-report.md)） |
+| V6 | Sdcb.SimdPaddleOCR | 比较启用和关闭 AVX2 的推理耗时，核对 .NET 11 GPU 支持。早期合成图结果见 [M0](../verification/m0-report.md)。Linux 开发版另测两页多栏英文印刷扫描和八张英文手写白板，按实际阅读顺序统计 CER。真实课堂讲义和 GPU 加速另验 |
 | V7 | PDF 读取与隔离 | 选定 PDFium 的封装包，验证文本层与坐标抽取（阅读顺序/分栏/去页眉页脚）、页图渲染和 AOT 发布；验证 `--ingest-worker` 子进程崩溃不拖垮主进程（崩溃隔离协议已通过，PDFium 实测待补，见 [m0-report.md](../verification/m0-report.md)） |
 | V8 | PPTX 与 DOCX 读取 | 受限 ZIP（拒炸弹包、路径穿越、符号链接）加禁 DTD 的容错 XML 解析在 AOT 下跑通，正文、备注、表格和图片都能取出（已通过，见 [m0-report.md](../verification/m0-report.md)） |
 | V9 | 嵌入、重排与索引 | 本地 BGE Small 与 sqlite-vec 可用。确认随包的 SQLite 是否启用了 FTS5；验证中文单字/双字兜底与公式/希腊字母分词。记录混合检索与重排的耗时（`FTS5`/`sqlite-vec`/千段词法 12 ms 已通过，BGE/重排全链路待补，见 [m0-report.md](../verification/m0-report.md)） |
@@ -34,7 +34,7 @@
 | V12 | 封闭绘图原语与 SVG 子集 | 做一组对照小样比较「封闭绘图原语（JSON 结构）」与「文本模型直写受限 SVG」的稳定性和表现力，确定最终分工。验证导出走封闭预算序列化，含脚本、外链或超深嵌套的 SVG 被拒绝（封闭原语 + `AwAUI.Svg` + 红队拒收已通过，真实模型一次通过率待补，见 [m0-report.md](../verification/m0-report.md)） |
 | V13 | 课程生成成本 | 用一门约 200 页的示例讲义完整生成一次课程，记录耗时、Token 和费用（对比提示缓存命中前后），验证未知单价显示与全局每日预算模拟。据此确定课程规模三档的默认值和预算上限（200 页模拟基准与预算/缓存对比已通过，真实付费账单待补，见 [m0-report.md](../verification/m0-report.md)） |
 | V14 | 增强模型接口 | 视觉、生图、语音识别的 OpenAI 兼容接口各接一家供应商，确认请求与响应的格式（端点契约与 SSRF 护栏已通过，真实供应商 Key 待补，见 [m0-report.md](../verification/m0-report.md)） |
-| V15 | 本地语音识别 | 用 sherpa-onnx 对着麦克风口述普通话和英语各 50 句，其中包含专业术语。记录字错率、首个中间结果的延迟和静音误触发。整段录音的转写结果与字幕比对。AOT 发布日志干净（AOT 链接探针 0 告警通过，真人 50 句口述与 WER 待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V15 | 本地语音识别 | 麦克风口述普通话和英语各 50 句，包含专业术语，核对错误率、首次预览延迟、静音误触发和整段转写。发布日志零告警。Linux 已用 FLEURS 真人录音各 50 句对照参考文字，分别统计普通话 CER 和英语 WER，并用合成静音与底噪做对照。实体麦克风与课堂字幕比对仍待验证 |
 
 ### M0 执行批次、依赖与预设退路
 

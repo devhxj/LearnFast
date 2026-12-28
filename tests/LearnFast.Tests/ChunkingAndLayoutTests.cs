@@ -11,6 +11,45 @@ namespace LearnFast.Tests;
 public sealed class ChunkingAndLayoutTests
 {
     [Fact]
+    public void ParallelTextRequiresARecurringGapAcrossSeparateRows()
+    {
+        var page = new List<OcrLinePayload>
+        {
+            new("heading", [.05, .02, .9, .05], 1),
+            new("left", [.09, .1, .26, .03], 1),
+            new("right", [.4, .105, .53, .03], 1),
+            new("left", [.08, .2, .26, .03], 1),
+            new("right", [.42, .2, .51, .03], 1)
+        };
+        Assert.False(OcrReadingOrder.HasParallelText(page, 1200, 1600));
+        Assert.False(OcrReadingOrder.HasParallelText([.. page, .. page], 1200, 1600));
+        page.Add(new("left", [.08, .3, .29, .03], .3));
+        page.Add(new("right", [.41, .295, .52, .03], .2));
+        Assert.True(OcrReadingOrder.HasParallelText(page.AsEnumerable().Reverse().ToArray(), 1200, 1600));
+        // 三处零散空白并不一定形成一条共同的栏间距。
+        page[^2] = page[^2] with { Box = [.08, .3, .42, .03] };
+        page[^1] = page[^1] with { Box = [.54, .3, .39, .03] };
+        Assert.False(OcrReadingOrder.HasParallelText(page, 1200, 1600));
+    }
+
+    [Fact]
+    public void ColumnDetectionIgnoresListMarkersBadBoxesAndKnownTables()
+    {
+        var lines = new List<OcrLinePayload>();
+        for (var row = 1; row <= 5; row++)
+        {
+            var y = row * .12;
+            lines.Add(new("1", [.03, y, .04, .04], 1));
+            lines.Add(new("text", [.12, y, .48, .04], 1));
+            lines.Add(new("table", [.65, y, .3, .04], 1, IsTable: true));
+            lines.Add(new("invalid", [.65, y, double.NaN, .04], 1));
+        }
+        Assert.False(OcrReadingOrder.HasParallelText(lines, 1000, 1400));
+        // 同一组归一化坐标在宽幅横图上，两侧都能容纳多字正文。
+        Assert.True(OcrReadingOrder.HasParallelText(lines, 4000, 1000));
+    }
+
+    [Fact]
     public void DocumentChunkerOnlyIncludesConfirmedPagesIsDeterministicAndBuildsTypedLocators()
     {
         var longText = string.Join("\n\n", Enumerable.Range(1, 12).Select(i =>

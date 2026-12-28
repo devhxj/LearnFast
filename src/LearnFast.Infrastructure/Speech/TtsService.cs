@@ -22,6 +22,15 @@ public interface ILocalTtsBackend
 {
     bool IsReady { get; }
     Task<byte[]> SynthesizeWavAsync(string text, string voice, double speed, CancellationToken cancellationToken = default);
+
+    /// <summary>可选的连续朗读会话。仅在当前朗读内复用模型，创建时不加载权重，缓存命中无需启动原生进程。</summary>
+    ILocalNarrationSession? OpenNarration() => null;
+}
+
+/// <summary>在同一次朗读内依次合成未缓存的语句。调用方保证音色和语速不变，且不会并发提交两句。</summary>
+public interface ILocalNarrationSession : IDisposable
+{
+    Task<byte[]> SynthesizeWavAsync(string text, string voice, double speed, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -85,13 +94,17 @@ public sealed partial class TtsService : ITtsService, IDisposable
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
-    public async Task<Stream> SynthesizeAsync(
+    public Task<Stream> SynthesizeAsync(
         string text,
         string voice,
         double speed = 1.0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        SynthesizeCoreAsync(_configProvider(), null, text, voice, speed, cancellationToken);
+
+    private async Task<Stream> SynthesizeCoreAsync(EnhancerProviderCardPayload cfg, ILocalNarrationSession? session,
+        string text, string voice, double speed, CancellationToken cancellationToken)
     {
-        var cfg = _configProvider();
+        cancellationToken.ThrowIfCancellationRequested();
         if (!cfg.Enabled || string.Equals(cfg.ProviderType, "disabled", StringComparison.OrdinalIgnoreCase))
         {
             throw new TtsUnavailableException("tts_disabled", "朗读功能已在设置中关闭。");
@@ -127,7 +140,9 @@ public sealed partial class TtsService : ITtsService, IDisposable
                     "尚未安装本地朗读模型（sherpa-onnx Kokoro/MeloTTS），可在设置中配置或开启在线朗读。");
             }
 
-            audioBytes = await _localBackend.SynthesizeWavAsync(text.Trim(), effectiveVoice, clampedSpeed, cancellationToken).ConfigureAwait(false);
+            audioBytes = session is null
+                ? await _localBackend.SynthesizeWavAsync(text.Trim(), effectiveVoice, clampedSpeed, cancellationToken).ConfigureAwait(false)
+                : await session.SynthesizeWavAsync(text.Trim(), effectiveVoice, clampedSpeed, cancellationToken).ConfigureAwait(false);
         }
         else if (string.Equals(cfg.ProviderType, "online", StringComparison.OrdinalIgnoreCase))
         {

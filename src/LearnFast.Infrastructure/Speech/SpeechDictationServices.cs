@@ -6,6 +6,7 @@ using LearnFast.Contracts.Course;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Speech;
 using LearnFast.Infrastructure.Llm;
+using LearnFast.Infrastructure.Retrieval;
 
 namespace LearnFast.Infrastructure.Speech;
 
@@ -74,7 +75,7 @@ public sealed partial class WindowsAudioCaptureProbe : IAudioCaptureProbe
     private static partial uint waveInGetNumDevs();
 }
 
-/// <summary>本地 <c>sherpa-onnx</c> 运行库与流式模型就绪度状态。</summary>
+/// <summary>本地模型就绪度。仅指定语言时必须确认，自动模式有可用的确认模型才会使用。</summary>
 public sealed record SherpaModelReadiness(bool RuntimeLibraryPresent, string? StreamingDirectory,
     bool NeedsConfirmation, string? ConfirmationDirectory)
 {
@@ -97,9 +98,10 @@ public static class SherpaOnnxRuntimeProbe
     {
         var hasRuntime = LocalSpeechWorker.Installed;
         var streaming = LocalSpeechWorker.Locate(config.LocalModelDir, LocalSpeechWorker.Streaming, dataDirectory);
-        var confirm = config.Language != "auto";
-        var final = confirm ? LocalSpeechWorker.Locate(config.OfflineModelDir, LocalSpeechWorker.Offline, dataDirectory) : null;
-        return new(hasRuntime, streaming, confirm, final);
+        var required = config.Language is "zh" or "en";
+        var final = required || config.ConfirmAutoDictation
+            ? LocalSpeechWorker.Locate(config.OfflineModelDir, LocalSpeechWorker.Offline, dataDirectory) : null;
+        return new(hasRuntime, streaming, required, final);
     }
 }
 
@@ -121,14 +123,18 @@ public sealed partial class HybridSpeechRecognizer : ISpeechRecognizer, IDisposa
     private readonly string? _dataDirectory;
 
     private readonly Func<AsrConfigPayload> _fileConfig;
+    private readonly SileroVadService _vad;
+    private readonly bool _ownsVad;
 
     public HybridSpeechRecognizer(Func<AsrConfigPayload> configProvider, HttpClient? httpClient = null,
-        string? dataDirectory = null, Func<AsrConfigPayload>? fileConfig = null)
+        string? dataDirectory = null, Func<AsrConfigPayload>? fileConfig = null, SileroVadService? vad = null)
     {
         ArgumentNullException.ThrowIfNull(configProvider);
         _configProvider = configProvider;
         _fileConfig = fileConfig ?? configProvider;
         _dataDirectory = dataDirectory;
+        _ownsVad = vad is null;
+        _vad = vad ?? new SileroVadService(() => LocalModelLocator.ResolveSileroVadModelPath(null, dataDirectory));
         if (httpClient is null)
         {
             _http = SafeHttpClientFactory.CreatePublicHttpsClient();
@@ -162,27 +168,35 @@ public sealed partial class HybridSpeechRecognizer : ISpeechRecognizer, IDisposa
         }
         if (cfg.ProviderType != "local") throw new SpeechUnavailableException("asr_disabled", "ASR");
 
-        // Zipformer 提供双语实时预览，固定语言时由支持语言参数的 SenseVoice 在松键后确定最终文本。
+        // 自动模式只使用本机已有模型，不触发下载或切换在线服务。
         var profile = SherpaOnnxRuntimeProbe.Probe(cfg with { Language = language }, _dataDirectory);
         if (profile.Diagnostic is { } code) throw new SpeechUnavailableException(code, code);
-        var model = profile.StreamingDirectory!;
-        var finalModel = profile.ConfirmationDirectory;
-        using var recording = finalModel is null ? null : new MemoryStream();
-        var preview = "";
-        await foreach (var segment in LocalSpeechWorker.Recognize(pcm16kMonoStream, model, null, cancellationToken, recording).ConfigureAwait(false))
+        using var preview = new LocalSpeechWorker.Recognition(profile.StreamingDirectory!, null);
+        using var confirmation = profile.ConfirmationDirectory is { } model ? new LocalSpeechWorker.Recognition(model, language) : null;
+        using var recording = confirmation is null ? null : new MemoryStream();
+        var live = preview.Run(pcm16kMonoStream, cancellationToken, recording);
+        var result = recording is null ? live
+            : DictationTranscript.ConfirmAsync(live, Confirm, profile.NeedsConfirmation, Prepare, cancellationToken);
+        await foreach (var segment in result.ConfigureAwait(false))
         {
-            if (recording is null) yield return segment;
-            else
-            {
-                var combined = (preview + " " + segment.Text).Trim();
-                if (segment.IsFinal) preview = combined;
-                yield return segment with { Text = combined, IsFinal = false };
-            }
-        }
-        if (recording is null || recording.Length == 0) yield break;
-        recording.Position = 0;
-        await foreach (var segment in LocalSpeechWorker.Recognize(recording, finalModel!, language, cancellationToken).ConfigureAwait(false))
+            // 先交付预览再加载，避免把启动开销加在首字之前。始终只为当前口述持有进程。
             yield return segment;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!segment.IsFinal) confirmation?.Preload();
+        }
+
+        ValueTask<bool> Prepare(CancellationToken ct)
+        {
+            // 流式进程完全消费输入后才能修改私有副本。短录音有 60 秒上限，永不落盘。
+            var pcm = recording!.GetBuffer().AsMemory(0, checked((int)recording.Length));
+            return TranscriptionAudio.PrepareRecordingAsync(pcm, _vad, ct);
+        }
+
+        IAsyncEnumerable<SpeechTranscriptSegment> Confirm(CancellationToken ct)
+        {
+            recording!.Position = 0;
+            return confirmation!.Run(recording, ct);
+        }
     }
 
     public async Task<IReadOnlyList<SpeechTranscriptSegment>> TranscribeAsync(
@@ -198,7 +212,7 @@ public sealed partial class HybridSpeechRecognizer : ISpeechRecognizer, IDisposa
             var model = LocalSpeechWorker.Locate(cfg.OfflineModelDir ?? cfg.LocalModelDir, LocalSpeechWorker.Offline, _dataDirectory);
             if (!LocalSpeechWorker.Installed || model is null)
                 throw new SpeechUnavailableException(LocalSpeechWorker.Installed ? "missing_final_model" : "missing_asr_runtime", "SenseVoice");
-            return await LocalSpeechWorker.RecognizeFileAsync(mediaFilePath, model, language, cancellationToken).ConfigureAwait(false);
+            return await LocalSpeechWorker.RecognizeFileAsync(mediaFilePath, model, language, _vad, cancellationToken).ConfigureAwait(false);
         }
 
         EnsureOnlineReady(cfg);
@@ -208,6 +222,7 @@ public sealed partial class HybridSpeechRecognizer : ISpeechRecognizer, IDisposa
 
     public void Dispose()
     {
+        if (_ownsVad) _vad.Dispose();
         if (_ownsHttp)
         {
             _http.Dispose();
@@ -274,15 +289,19 @@ public sealed class DictationController
 
     public void OnInterimSegment(string text)
     {
-        State = DictationState.Listening;
+        // 停止采集后仍可能收到尾部帧的预览。此时不能重新显示为正在录音。
+        if (State != DictationState.Processing) State = DictationState.Listening;
         InterimText = text ?? string.Empty;
     }
+
+    /// <summary>录音设备已停止，等待最后的识别结果。没有预览的在线模式也需要显示此状态。</summary>
+    public void OnCaptureFinished() => State = DictationState.Processing;
 
     /// <summary>录音被取消或目标控件已切换。中间结果不进入已提交文本和撤销历史。</summary>
     public void DiscardInterim()
     {
         InterimText = string.Empty;
-        if (State == DictationState.Listening) State = DictationState.Idle;
+        if (State is DictationState.Listening or DictationState.Processing) State = DictationState.Idle;
     }
 
     public HotwordCorrectionResult CommitFinalSegment(string text, IReadOnlyList<GlossaryEntryPayload>? glossary = null,

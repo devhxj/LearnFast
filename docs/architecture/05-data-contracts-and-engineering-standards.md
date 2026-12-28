@@ -17,7 +17,9 @@
 | `embedding/config.enc` | 向量服务配置 |
 | `rerank/config.enc` | 重排配置。读取时兼容旧文件 `rerank.enc` |
 | `enhancers/config.enc` | 增强模型配置 |
-| `asr/config.enc` | 语音输入配置：语言、快捷键、模型目录，在线模式下的密钥 |
+| `asr/config.enc` | 口述语言、快捷键、实时与确认模型目录、自动检测时的识别偏好，以及独立的在线口述授权和密钥 |
+
+[`AsrConfigPayload`](../../src/LearnFast.Contracts/App/AsrConfigPayloads.cs) 的 `local_model_dir` 指向 Zipformer，`offline_model_dir` 指向 SenseVoice。`confirm_auto_dictation` 只影响本地 `language: "auto"` 的口述。默认及旧配置缺键时为 `true`，优先使用已安装的确认模型。设为 `false` 时直接采用流式识别的最终片段。切到 `zh` 或 `en` 仍保留该偏好，但固定语言一律要求整段确认。文件转写使用独立配置。新增偏好不触发模型下载，也不授予在线访问权限。
 
 开发机上，各类本地模型统一放在仓库根目录的 `models/`（不入库），目录布局、固定版本、校验值与许可核对见[本地模型验证报告](../verification/local-models-report.md)。
 

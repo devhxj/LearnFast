@@ -15,7 +15,7 @@ public sealed partial class MainPage
     private SpeechEditor? _speechInput;
     private SpeechEditor? _narration;
     private SpeechEditor? _activeSpeech;
-    private IDictationCapture? _sampleCapture;
+    private TimedDictationCapture? _sampleCapture;
     private CancellationTokenSource? _speechRequest;
     private bool _testingSpeech;
     private string? _inputFeedback;
@@ -47,11 +47,12 @@ public sealed partial class MainPage
             Key = draft, Palette = p, Layout = layout, Draft = draft,
             Feedback = input ? _inputFeedback : _narrationFeedback,
             Busy = _speechRequest is not null, Testing = _testingSpeech && draft == _activeSpeech,
+            Processing = input && _sampleCapture is { Processing: true },
             OnProbeDevice = input ? ProbeMicrophone : null,
             OnApply = probe => RunUiAction(() => ApplySpeechAsync(draft, probe)),
             OnStop = () =>
             {
-                if (input && _sampleCapture is not null) _sampleCapture.Finish();
+                if (input && _sampleCapture is { Processing: false }) _sampleCapture.Finish();
                 else _speechRequest?.Cancel();
             }
         };
@@ -134,23 +135,27 @@ public sealed partial class MainPage
     private async Task<string> RecordSampleAsync(DesktopAppRuntime runtime, AsrConfigPayload config, CancellationToken ct)
     {
         using var asr = runtime.CreateSpeechProbe(config);
-        using var capture = _sampleCapture = runtime.StartCapture();
+        using var capture = _sampleCapture = new TimedDictationCapture(runtime.StartCapture(),
+            TimeSpan.FromSeconds(8), stopped => DispatchUi(() =>
+            {
+                if (_sampleCapture != stopped || ct.IsCancellationRequested) return;
+                _inputFeedback = AppStrings.Get("speech.processing");
+                _workflowVersion.Value++;
+            }));
         using var stop = ct.Register(capture.Finish);
-        using var timeout = new Timer(_ => capture.Finish(), null, TimeSpan.FromSeconds(8), Timeout.InfiniteTimeSpan);
-        var segments = new List<string>();
+        var transcript = new DictationTranscript();
         await foreach (var part in asr.StreamAsync(capture.Samples, config.Language, cancellationToken: ct).ConfigureAwait(false))
         {
-            if (part.IsFinal) segments.Add(part.Text);
-            var preview = string.Join(" ", segments) + (part.IsFinal ? "" : part.Text);
+            var preview = transcript.Update(part);
             DispatchUi(() =>
             {
-                if (_sampleCapture != capture || ct.IsCancellationRequested) return;
+                if (_sampleCapture != capture || capture.Processing || ct.IsCancellationRequested) return;
                 _inputFeedback = preview;
                 _workflowVersion.Value++;
             });
         }
         ct.ThrowIfCancellationRequested();
-        var result = string.Join(" ", segments).Trim();
+        var result = transcript.Text;
         if (result.Length == 0) return AppStrings.Get("speech.no_words");
         await runtime.SaveOnboardingAsync(runtime.Onboarding with { MicChecked = true, MicAvailable = true }, ct);
         return AppStrings.Format("speech.heard", result);

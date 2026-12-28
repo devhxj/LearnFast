@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using LearnFast.Core.Abstractions;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
@@ -14,7 +13,7 @@ namespace LearnFast.Infrastructure.Speech;
 /// </remarks>
 public sealed class SileroVadService : IVoiceActivityDetector, IDisposable
 {
-    public const int SampleRateHz = 16_000;
+    public const int SampleRateHz = Pcm16Mono.SampleRate;
     public const int FrameSamples = 512;
     private const int StateElements = 2 * 1 * 64;
 
@@ -188,14 +187,7 @@ public sealed class SileroVadService : IVoiceActivityDetector, IDisposable
             return [];
         }
 
-        var floats = new float[sampleCount];
-        const float scale = 1.0f / 32768.0f;
-        for (var i = 0; i < sampleCount; i++)
-        {
-            floats[i] = BinaryPrimitives.ReadInt16LittleEndian(pcm16LeBytes.Slice(i * 2, 2)) * scale;
-        }
-
-        return DetectSegments(floats, speechThreshold, minSpeechMs, minSilenceMs, speechPadMs);
+        return DetectSegments(Pcm16Mono.ToSamples(pcm16LeBytes), speechThreshold, minSpeechMs, minSilenceMs, speechPadMs);
     }
 
     public float[] TrimSilence(ReadOnlySpan<float> pcm16kMono, float speechThreshold = 0.5f)

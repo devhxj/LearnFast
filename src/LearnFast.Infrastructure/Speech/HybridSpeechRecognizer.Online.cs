@@ -30,14 +30,15 @@ public sealed partial class HybridSpeechRecognizer
         using var recording = new MemoryStream();
         recording.Position = Pcm16Mono.HeaderSize;
         await Pcm16Mono.RecordAsync(pcm, recording, null, ct).ConfigureAwait(false);
-        if (recording.Length <= Pcm16Mono.HeaderSize) yield break;
-        var bytes = checked((int)recording.Length - Pcm16Mono.HeaderSize);
-        recording.Position = 0;
-        Pcm16Mono.WriteWaveHeader(recording, bytes);
-        recording.Position = 0;
         ct.ThrowIfCancellationRequested();
         if (_configProvider() != config)
             throw new SpeechUnavailableException("online_asr_not_configured", "录音期间配置已变更。");
+        if (recording.Length <= Pcm16Mono.HeaderSize) yield break;
+        var bytes = checked((int)recording.Length - Pcm16Mono.HeaderSize);
+        if (!Pcm16Mono.HasSignal(recording.GetBuffer().AsSpan(Pcm16Mono.HeaderSize, bytes))) yield break;
+        recording.Position = 0;
+        Pcm16Mono.WriteWaveHeader(recording, bytes);
+        recording.Position = 0;
         var result = await UploadAsync(config, recording, "dictation.wav", language, ct).ConfigureAwait(false);
         foreach (var segment in result)
             yield return segment with { EndSeconds = bytes / (double)Pcm16Mono.BytesPerSecond };

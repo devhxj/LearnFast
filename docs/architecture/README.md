@@ -42,9 +42,9 @@ LearnFast（中文名「学得快」）是本地优先的桌面学习应用。�
 | Arc StreamMark.RaTeX | 0.3.11 | MIT | LaTeX 公式排版的托管层，内嵌 KaTeX 字体（SIL OFL），需要原生库 `libratex_ffi`。Arc 官方只发布了 macOS arm64 的原生包 |
 | 上游 RaTeX | 1.0.0，Sylinko/RaTeX.Net | MIT | Linux 使用 `libratex_ffi.so`，主程序自检包括原生公式排版 |
 | Microsoft Agent Framework | 1.29.0，`Microsoft.Agents.AI`、`.Workflows`、`.Harness` | MIT | 2026-04-02 发布 1.0。工程声明 `IsAotCompatible`。Workflows 带事件流与检查点 |
-| Sdcb.SimdPaddleOCR | 3.0.0 | Apache-2.0 | 纯 C# 推理，无原生依赖，支持 NativeAOT。当前 Linux x64 包未强制 AVX2。手写识别质量、.NET 11 上的 GPU 后端待验证 |
+| Sdcb.SimdPaddleOCR | 3.0.0 | Apache-2.0 | 纯 C# 推理，无原生依赖，支持 NativeAOT。当前 Linux x64 包未强制 AVX2。已测多栏英文扫描和手写白板，课堂讲义和 .NET 11 GPU 后端待验证 |
 | 本地语音合成 | sherpa-onnx 2.0.4，Kokoro INT8 v1.1 | 见 [05](05-data-contracts-and-engineering-standards.md#第三方许可) | Linux 独立语音进程，权重与语言数据单独安装 |
-| 本地语音识别 | org.k2fsa.sherpa.onnx 2.0.4 及各平台 runtime 包 | Apache-2.0 | 官方 .NET 绑定，经 P/Invoke 调用原生库，完全离线。流式与非流式识别都支持，覆盖中英日韩粤。同一套库还提供语音合成与静音检测。Linux NativeAOT 真实权重推理已验证，普通话和英语真人口述准确率待验证 |
+| 本地语音识别 | org.k2fsa.sherpa.onnx 2.0.4 及各平台 runtime 包 | Apache-2.0 | Linux 独立进程运行 Zipformer 流式预览与 SenseVoice 确认和转写，宿主用 Silero VAD 检查静音。已测普通话和英语各 50 句真人录音，实体麦克风待验证 |
 | novelist | 主分支 | MITNC-1.0 | 五个工程全部 `IsAotCompatible`，Release win-x64 默认 `PublishAot`。已在 NativeAOT 下使用 MAF 1.29.0、ONNX Runtime 1.32.0、sqlite-vec、LibGit2Sharp 0.32.0 |
 | aula | 仅作功能参考 | AGPL-3.0-only | 第 7 条附加条款禁止衍生版本使用其名称与图标。只借鉴功能与交互 |
 | AwA.Code | 仅作结构参考 | 无许可证文件 | 只参考 Git 与 Markdown 的分层思路，不复制代码 |

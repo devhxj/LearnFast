@@ -120,6 +120,64 @@ public sealed class ReleaseFeatureTests
     }
 
     [Fact]
+    public void FloatingPointWaveMixesChannelsBeforeClippingAndSupportsOddReads()
+    {
+        using var wave = FloatWave(2, [1.5f, -.5f, -1, -1, 1, 1, .25f, -.25f]);
+        Assert.Equal(4d / 16000, WavePcmReader.DurationSeconds(wave));
+        Assert.Equal(0, wave.Position);
+        using var pcm = WavePcmReader.Open(wave);
+        var samples = new List<byte>();
+        while (pcm.ReadByte() is var value && value >= 0) samples.Add((byte)value);
+        Assert.Equal(new byte[] { 0, 64, 0, 128, 255, 127, 0, 0 }, samples);
+        Assert.Equal(wave.Length - 8, wave.Position);
+    }
+
+    [Fact]
+    public void FloatingPointWaveRejectsNonFiniteSamplesAndInconsistentFormat()
+    {
+        using var wave = FloatWave(1, [-.25f, float.NaN]);
+        using var pcm = WavePcmReader.Open(wave);
+        var sample = new byte[2];
+        pcm.ReadExactly(sample);
+        Assert.Equal(-8192, System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(sample));
+        Assert.Throws<InvalidDataException>(() => pcm.ReadByte());
+
+        // 同样的 32 位样本改成整数编码，不能当 IEEE 浮点数解释。
+        wave.Position = 20;
+        wave.WriteByte(1);
+        wave.Position = 0;
+        Assert.Null(WavePcmReader.DurationSeconds(wave));
+        Assert.Throws<InvalidDataException>(() => WavePcmReader.Open(wave));
+    }
+
+    private static MemoryStream FloatWave(short channels, float[] values)
+    {
+        var wave = new MemoryStream();
+        using var writer = new BinaryWriter(wave, System.Text.Encoding.ASCII, leaveOpen: true);
+        writer.Write("RIFF"u8);
+        writer.Write(58 + values.Length * sizeof(float));
+        writer.Write("WAVEfmt "u8);
+        writer.Write(18);
+        writer.Write((short)3);
+        writer.Write(channels);
+        writer.Write(16000);
+        writer.Write(16000 * channels * sizeof(float));
+        writer.Write((short)(channels * sizeof(float)));
+        writer.Write((short)32);
+        writer.Write((short)0);
+        writer.Write("fact"u8);
+        writer.Write(4);
+        writer.Write(values.Length / channels);
+        writer.Write("data"u8);
+        writer.Write(values.Length * sizeof(float));
+        foreach (var value in values) writer.Write(value);
+        writer.Write("JUNK"u8);
+        writer.Write(0);
+        wave.Position = 0;
+        return wave;
+    }
+
+    [Fact]
     public void WaveInputHonorsStereoRateAndDataBoundary()
     {
         using var wave = new MemoryStream();

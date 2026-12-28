@@ -372,14 +372,16 @@ new HarnessAgent(client, new HarnessAgentOptions
 ### OCR 链路
 
 ```
-页图 → 方向检测和校正 → 照片模式可展平 → 文字行 OCR → 文档或照片模式做版面与表格识别
-                                                    └→ 公式区和图示区供用户校对
+页图 → 方向检测和校正 → 照片模式可展平 → 文字行 OCR
+                                         ├→ 快速模式遇到并排正文时校正分栏顺序
+                                         └→ 文档和照片模式分析版面、表格、公式区和图示区
 ```
 
 | 项 | 约定 |
 |---|---|
 | 包 | `Sdcb.SimdPaddleOCR` 3.0.0，以及 ChineseV6Tiny、ChineseV6Small、ChineseV6Medium、DocLayoutV4、TableStructure、DocumentOrientation、DocumentUnwarping |
 | 模型档位 | 默认 Small，可选 Tiny 或 Medium。新配置只应用于后续读取和主动重识别，不改变既有页图和校对坐标 |
+| 阅读顺序 | [`OcrReadingOrder`](../../src/LearnFast.Core/Chunking/OcrReadingOrder.cs) 用实际像素比例排除短编号。至少三行并排正文共享竖向间隙时，快速模式也按 DocLayoutV4 的区域排列文字行。只调整顺序，完整保留行框和文字。行内置信度不能判断是否串栏 |
 | GPU | `OcrBackend.Auto`。有可用的 Vulkan 或 Metal 设备就用，否则留在 CPU。注：`Sdcb.SimdPaddleOCR 3.0.0` 包描述注明 Vulkan/Metal GPU 后端为 `.NET 10 only`，`.NET 11` 下默认按 CPU 路径规划（待实机验证） |
 | 线程 | OCR 是计算密集任务，放进单独的工作队列，不与界面线程和嵌入推理抢核 |
 | 纠错 | OCR 结果连同课程主题交给文本模型纠错。只改字词，不改行数和顺序。改动在读取检查里高亮 |
@@ -449,19 +451,17 @@ new HarnessAgent(client, new HarnessAgentOptions
 | 项 | 约定 |
 |---|---|
 | 接口 | `ISpeechRecognizer`。`StreamAsync(audioStream)` 边收音边返回中间结果和最终结果。`TranscribeAsync(file)` 整段转写并带时间戳 |
-| 本地引擎 | 默认 sherpa-onnx 的官方 .NET 绑定，经 P/Invoke 调用原生库。口述用流式的 Zipformer 模型，整段转写用非流式的 SenseVoice 模型，静音检测用它自带的 VAD |
-| 在线引擎 | OpenAI 兼容的 `audio/transcriptions` 接口，需要单独同意 |
-| 收音 | WASAPI 采集 16 kHz 单声道。采集放进独立线程，不与识别和界面抢核 |
-| 语言 | 普通话、英语、自动检测三种，使用支持中英双语的模型 |
-| 端点判定 | 静音检测加最长时长。按住说话时以松开为准 |
-| 热词 | 本课程的术语表作为热词传给模型，提高专业词的识别率 |
-| 后处理 | 模型输出自带标点。结果再交给文本模型按术语表纠错，只改字词，改动可以撤销 |
-| 界面 | 输入框旁的麦克风按钮。可以基于 `AwAUI.Arc.Special.Ai.Multimodal` 的 `DictationButton`，也可以自写 |
-| 模型 | 随完整包提供，核心包在首次启动时下载。下载后校验 SHA-256 |
-| 线程 | 识别放进独占的工作线程。模型加载一次后常驻，长时间不用时释放 |
+| 本地引擎 | 独立的 `speech/LearnFast.SpeechWorker` 使用 sherpa-onnx。Zipformer 做实时预览，SenseVoice 做整段确认和文件转写。宿主用独立版本的 ONNX Runtime 运行可选的 Silero VAD |
+| 在线引擎 | 兼容 `audio/transcriptions`。在线口述和文件转写分别同意。录音结束时复核配置与授权，空录音和数字静音不上传 |
+| 收音 | Linux 用 ALSA 的 `arecord`，Windows 用 `waveIn`。只有主动开始录音才打开设备。采样格式见 [`SpeechPcmFormat`](../../src/LearnFast.Contracts/App/SpeechPcmFormat.cs)，16 kHz 单声道小端 PCM16，预览每帧 100 ms。试录最长 8 秒，口述最长 60 秒 |
+| 语言与回退 | 普通话、英语需要 SenseVoice。自动检测的「准确优先」在已安装时使用整段确认，确认失败或无有效文字时可回退已结束的预览片段。已判定无人声、采集失败或取消时丢弃预览。「速度优先」和未安装确认模型的自动模式只使用 Zipformer |
+| 输入边界 | [`DictationTranscript`](../../src/LearnFast.Infrastructure/Speech/DictationTranscript.cs) 在确认进程正常退出后才交付最终片段。试录与口述共用合并逻辑。停止设备后可取消识别。只有原输入框、页、题目及编辑版本均未变化时才可落字 |
+| 音量与静音 | 仅对 Zipformer 浮点缓冲按累计峰值提高音量，最高增益 64 倍，目标半幅。整段识别每 25 秒分块，数字静音跳过推理。有 Silero 时，把未检出任何人声的块替换为等长静音。模型不可用或推理失败时保留原音。原件、时间戳与在线输入不受过滤影响 |
+| 文件 | WAV 直接解析 PCM16 和 IEEE Float32 单声道或双声道，先混音再限幅，拒绝非有限值。Linux 压缩音视频由系统 FFmpeg 通过管道解码，长文件按块转写 |
+| 术语与格式 | 结束后在本机按课程术语表替换别名，按输入用途整理标点和格式。导师或改课消息只有在用户主动校对时，才把这次口述文字和选定术语交给文本模型。可以撤销 |
+| 生命周期 | 模型由用户按需安装并验摘要。首个非空预览交付后，资源充足时才提前为本次录音加载确认进程。资源受限时等预览结束再启动。取消、退出枚举和正常结束均释放进程，短录音副本只保留在内存中 |
 
-- 原生库通过 P/Invoke 调用，NativeAOT 支持。实际发布是否干净、口述的字错率、首个中间结果的延迟，在 [M0 的 V15](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证) 里实测。
-- 备选是 Whisper.net。它更适合整段转写，用于口述时的延迟需要实测。
+[`SpeechInferenceBudget`](../../src/LearnFast.Infrastructure/Speech/SpeechInferenceBudget.cs) 限制离线识别和朗读的并行度。最多使用四个线程，单核机器至少使用一个。预加载要求至少四个逻辑核、4 GiB 运行时可用内存上限，并检查上次 GC 报告的内存负载与高压线之间还有至少 1 GiB 余量。这是调度估算，桌面和系统实际占用可能继续变化。自动口述的偏好与缺省值见 [05](05-data-contracts-and-engineering-standards.md)。
 
 ## 语音合成
 
@@ -472,11 +472,11 @@ new HarnessAgent(client, new HarnessAgentOptions
 | 接口 | `ITtsService.SynthesizeAsync(text, voice, speed)` 返回音频流。实现按 `provider_type` 在本地与在线之间分派，做法与 `HybridEmbeddingClient` 相同 |
 | 本地引擎 | 使用 sherpa-onnx 的 Kokoro，复用独立语音进程。模型与音色需单独安装 |
 | 在线引擎 | OpenAI 兼容的 `audio/speech` 接口，需要单独同意 |
-| 播放 | `AwAUI.Arc.Audio` 的 `AudioPlayer`，或 `AwAUI.Media` 的 `IMediaDataSource` 边生成边播放 |
+| 播放 | `DesktopAudio` 在 Linux 使用 ALSA 的 `aplay`，Windows 使用 `PlaySound`。当前语句播放时本地最多预取下一句，在线等播放端实际请求下一句才提交 |
 | 文本预处理 | 本地按句切分。数字、单位和符号按规则读出。公式块在写作阶段由文本模型附带一份读法，没有读法的公式不朗读 |
 | 水彩动画 | 旁白逐幕合成。开启朗读时，每幕的停留时长跟随音频的长度 |
 | 缓存 | 生成的音频按引擎、音色、语速和文本的哈希缓存在数据目录的 `tts-cache/`，不进导出包 |
-| 线程 | 合成放进后台队列，按句流式产出，不阻塞界面 |
+| 进程与缓存 | [`NarrateAsync`](../../src/LearnFast.Infrastructure/Speech/TtsService.Narration.cs) 按顺序交付音频流，推进到下一段时释放上一段。多段本地朗读仅在首次未命中缓存时启动 Kokoro。[`NarrationProtocol`](../../src/LearnFast.Contracts/App/NarrationProtocol.cs) 定义单行 Base64 请求和按 RIFF 长度分隔的 WAV 回复。停止播放时取消尚未交付的预取。配置改变时结束原会话 |
 
 - KokoroSharp 依赖 NumSharp、NAudio 和 Silk.NET。M0 V5 探针还发现三方 `onnxruntime.dll` 版本冲突：`KokoroSharp.CPU 0.8.5` 带 `1.22.0` + `soft_oal.dll`，`sherpa-onnx 2.0.4` 带 `1.28.2`，而 BGE 检索拟用 `1.32.0`。因此默认优先使用 `sherpa-onnx` 统一承担语音识别与合成，避免混装冲突（Linux 真实权重推理已验证，听感待核对）。
 - Qwen3-TTS 的中文效果更好，但模型约 5.5 GB，只作为可选下载，不随包分发。

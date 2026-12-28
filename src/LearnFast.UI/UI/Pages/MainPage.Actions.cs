@@ -134,14 +134,13 @@ public sealed partial class MainPage
         StopReading();
         var session = _reading = new CancellationTokenSource();
         var ct = session.Token;
-        var speed = runtime.EnhancersConfig.Tts.Speed;
+        var sentences = plan.Select(part => part.Text).ToArray();
         _workflowVersion.Value++;
         try
         {
-            foreach (var part in plan)
+            await foreach (var (index, stream) in runtime.Tts.NarrateAsync(sentences, ct).ConfigureAwait(false))
             {
-                ct.ThrowIfCancellationRequested();
-                await using var stream = await runtime.Tts.SynthesizeAsync(part.Text, string.Empty, speed, ct).ConfigureAwait(false);
+                var part = plan[index];
                 ct.ThrowIfCancellationRequested();
                 if (part.Film is { } film)
                 {

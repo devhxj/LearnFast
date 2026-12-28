@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="../Fixtures/fsrs6.json" LogicalName="fsrs6.json" />
+    <Compile Include="../../scripts/benchmarks/RecognitionScore.cs" Link="Benchmarks/RecognitionScore.cs" />
     <ProjectReference Include="..\..\src\LearnFast.Contracts\LearnFast.Contracts.csproj" />
     <ProjectReference Include="..\..\src\LearnFast.Core\LearnFast.Core.csproj" />
   </ItemGroup>

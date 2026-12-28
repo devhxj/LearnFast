@@ -1,18 +1,21 @@
-using System.Buffers.Binary;
 using System.Text;
 
 namespace LearnFast.Infrastructure.Speech;
 
-/// <summary>将未压缩的 16 位单声道、立体声 WAV 转为识别管道的 16 kHz PCM。只读 data 区，忽略附加标签。</summary>
+/// <summary>将单声道或立体声 WAV（PCM16、IEEE Float32）转换为识别管道的 16 kHz 单声道 PCM16。</summary>
 public static class WavePcmReader
 {
+    // RIFF fmt 块中的编码标签。位数只能用来校验对应的采样格式，不能单凭 32 位推断浮点编码。
+    private enum WaveEncoding : ushort { Pcm = 1, IeeeFloat = 3 }
+
+    /// <summary>读取文件头，返回只消费 data 区的流。源流由调用方关闭，非法浮点样本在读取时报告。</summary>
     public static Stream Open(Stream source)
     {
-        var (frames, rate, channels) = ReadFormat(source);
-        return new SampleStream(source, frames, rate, channels);
+        var (frames, rate, channels, encoding) = ReadFormat(source);
+        return new SampleStream(source, frames, rate, channels, encoding);
     }
 
-    /// <summary>读取旁白时长后恢复流位置。非 PCM16 的供应商音频继续交给平台播放器，动画采用字符时长。</summary>
+    /// <summary>读取旁白时长后恢复流位置。无法解析的供应商音频交给平台播放器，动画采用字符时长。</summary>
     public static double? DurationSeconds(Stream source)
     {
         if (!source.CanSeek || !source.CanRead) return null;
@@ -20,20 +23,21 @@ public static class WavePcmReader
         try
         {
             source.Position = 0;
-            var (frames, rate, _) = ReadFormat(source);
+            var (frames, rate, _, _) = ReadFormat(source);
             return frames / (double)rate;
         }
         catch (Exception error) when (error is InvalidDataException or EndOfStreamException) { return null; }
         finally { source.Position = position; }
     }
 
-    private static (long Frames, int Rate, int Channels) ReadFormat(Stream source)
+    private static (long Frames, int Rate, int Channels, WaveEncoding Encoding) ReadFormat(Stream source)
     {
         using var reader = new BinaryReader(source, Encoding.ASCII, leaveOpen: true);
         if (reader.ReadUInt32() != 0x46464952) throw new InvalidDataException("RIFF");
         var end = reader.ReadUInt32() + 8L;
         if (reader.ReadUInt32() != 0x45564157 || end > source.Length) throw new InvalidDataException("WAVE");
-        int channels = 0, rate = 0;
+        int channels = 0, rate = 0, frameBytes = 0;
+        WaveEncoding encoding = default;
         while (source.Position <= end - 8)
         {
             var id = reader.ReadUInt32();
@@ -42,28 +46,53 @@ public static class WavePcmReader
             if (next > end) throw new InvalidDataException("WAVE");
             if (id == 0x20746d66)
             {
-                if (size < 16 || reader.ReadUInt16() != 1) throw new InvalidDataException("PCM16");
+                if (size < 16) throw new InvalidDataException("WAVE fmt");
+                encoding = (WaveEncoding)reader.ReadUInt16();
+                var sampleBytes = encoding switch
+                {
+                    WaveEncoding.Pcm => sizeof(short),
+                    WaveEncoding.IeeeFloat => sizeof(float),
+                    _ => throw new InvalidDataException("WAVE encoding")
+                };
                 channels = reader.ReadUInt16();
                 rate = reader.ReadInt32();
                 reader.ReadUInt32();
-                if (channels is not (1 or 2) || rate is < 8000 or > 192000 || reader.ReadUInt16() != channels * 2 || reader.ReadUInt16() != 16)
-                    throw new InvalidDataException("PCM16");
+                frameBytes = channels * sampleBytes;
+                if (channels is not (1 or 2) || rate is < 8000 or > 192000 ||
+                    reader.ReadUInt16() != frameBytes || reader.ReadUInt16() != sampleBytes * 8)
+                    throw new InvalidDataException("WAVE fmt");
             }
-            if (id == 0x61746164 && channels > 0 && size > 0 && size % (channels * 2) == 0)
-                return (size / (2L * channels), rate, channels);
+            if (id == 0x61746164 && frameBytes > 0 && size > 0 && size % frameBytes == 0)
+                return (size / frameBytes, rate, channels, encoding);
             source.Position = next + (size & 1);
         }
         throw new InvalidDataException("WAVE data");
     }
 
     // 累计整数相位避免长录音的时间戳漂移。输入流生命周期由调用方负责。
-    private sealed class SampleStream(Stream source, long frames, int rate, int channels) : Stream
+    private sealed class SampleStream(Stream source, long frames, int rate, int channels, WaveEncoding encoding) : Stream
     {
         private readonly BinaryReader _reader = new(source, Encoding.ASCII, leaveOpen: true);
         private long _frame = -1;
         private long _phase;
         private short _value;
         private int _high = -1;
+
+        private short ReadMono()
+        {
+            if (encoding == WaveEncoding.Pcm)
+            {
+                var sample = _reader.ReadInt16();
+                return channels == 2 ? (short)((sample + _reader.ReadInt16()) / 2) : sample;
+            }
+
+            // 浮点录音允许短时超出满幅，先混音再限幅，避免左右声道抵消时丢失信息。
+            // double 累加允许两个有限 float 相加。非有限值不能进入后续语音推理。
+            double mono = _reader.ReadSingle();
+            if (channels == 2) mono = (mono + _reader.ReadSingle()) * 0.5;
+            if (!double.IsFinite(mono)) throw new InvalidDataException("WAVE sample");
+            return (short)Math.Clamp(Math.Round(mono * 32768), short.MinValue, short.MaxValue);
+        }
 
         public override int Read(byte[] buffer, int offset, int count)
         {
@@ -77,12 +106,11 @@ public static class WavePcmReader
                     _high = -1;
                     continue;
                 }
-                var target = _phase / 16000;
+                var target = _phase / Pcm16Mono.SampleRate;
                 if (target >= frames) break;
                 while (_frame < target)
                 {
-                    var sample = _reader.ReadInt16();
-                    _value = channels == 2 ? (short)((sample + _reader.ReadInt16()) / 2) : sample;
+                    _value = ReadMono();
                     _frame++;
                 }
                 _phase += rate;

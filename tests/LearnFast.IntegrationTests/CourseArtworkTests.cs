@@ -252,7 +252,8 @@ public sealed class CourseArtworkTests
             Assert.Null(damaged.Cover);
             await Assert.ThrowsAsync<InvalidDataException>(() => archive.ExportAsync(id, pack, cancellationToken: Ct));
         }
-        finally { directory.Delete(true); }
+        // 生成和导入都会留下 Git 快照，清理测试课时须一同处理只读对象文件。
+        finally { CookPipelineG7Tests.DeleteDirectoryForce(directory); }
     }
 
     private static void VerifyTodayAndReview(CourseWorkspace course)

@@ -10,7 +10,7 @@ public sealed partial class DesktopAppRuntime
 
     /// <summary>仅绑定当前试录草稿。释放时保留共享的受限 HTTP 连接池。</summary>
     public HybridSpeechRecognizer CreateSpeechProbe(AsrConfigPayload config) =>
-        new(() => config, _sharedHttpClient, DataDirectory);
+        new(() => config, _sharedHttpClient, DataDirectory, vad: VadService);
 
     /// <summary>只朗读测试短句，使用当前草稿而非上次保存的模型路径和音色。</summary>
     public TtsService CreateNarrationProbe(EnhancerProviderCardPayload config) =>

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Formats.Tar;
 using System.Security.Cryptography;
 using System.Text;
+using LearnFast.Contracts.App;
 using LearnFast.Core.Security;
 using LearnFast.Infrastructure.Persistence;
 
@@ -17,8 +18,9 @@ internal static class KokoroBundle
     private const int MaxFiles = 512;
 
     private static bool IsRuntimeFile(string name) =>
-        name is "model.int8.onnx" or "voices.bin" or "tokens.txt" or "LICENSE" or
-            "lexicon-gb-en.txt" or "lexicon-us-en.txt" or "lexicon-zh.txt" ||
+        name is "model.int8.onnx" or "voices.bin" or "tokens.txt" or "LICENSE" ||
+        NarrationProtocol.Lexicons.Contains(name) ||
+        // 保留上游包附带的数据，确保旧版安装清单仍能校验。推理只读取上面列出的词典。
         name.StartsWith("espeak-ng-data/", StringComparison.Ordinal);
 
     private static IEnumerable<string> ListFiles(string root, string prefix = "")

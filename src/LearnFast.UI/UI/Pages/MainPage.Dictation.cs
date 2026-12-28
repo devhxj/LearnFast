@@ -21,7 +21,7 @@ public sealed partial class MainPage
     private DictationTarget? _undoCorrection;
     private string[] _dictationTerms = [];
     private CancellationTokenSource? _proofreading;
-    private IDictationCapture? _capture;
+    private TimedDictationCapture? _capture;
     private CancellationTokenSource? _dictationRequest;
     private ExerciseCardState? _focusedAnswer;
     private bool _keyHeld;
@@ -53,6 +53,14 @@ public sealed partial class MainPage
         _editInstruction.Value = value;
     }
 
+    // 新建页的两个多行框互斥。手工编辑和口述都要推进版本，改回原文也不能让旧会话重新生效。
+    private void ChangeCourseText(ref string field, string value)
+    {
+        if (field == value) return;
+        _textRevision++;
+        field = value;
+    }
+
     /// <summary>确定本次录音的接收控件。录音期间可以重绘，但切换会话或改写输入后不得再自动落字。</summary>
     public DictationTarget? CaptureDictationTarget()
     {
@@ -67,8 +75,12 @@ public sealed partial class MainPage
         switch (tab)
         {
             case TabNewCourse when _topicSeedMode.Value && !MaterialsBusy:
-                return Bind(() => _seed, s => _seed = s, () => _topicSeedMode.Value && !MaterialsBusy,
+                return Bind(() => _seed, s => ChangeCourseText(ref _seed, s), () => _topicSeedMode.Value && !MaterialsBusy,
                     purpose: DictationPurpose.Prose);
+            case TabNewCourse when _usePaste && !MaterialsBusy:
+                // 资料正文逐字保留。即使同时填了网页地址，口述也不能修改外部请求的目标。
+                return Bind(() => _pasted, s => ChangeCourseText(ref _pasted, s),
+                    () => !_topicSeedMode.Value && _usePaste && !MaterialsBusy);
             case TabSearch:
                 return Bind(() => _query.Value, ChangeSearchQuery, () => true);
             case TabCourseEdit when _course is { } editing:
@@ -133,11 +145,18 @@ public sealed partial class MainPage
         if (_runtime?.AsrConfig is not { ProviderType: not "disabled" } settings || CaptureDictationTarget() is null) return new Div();
         _ = _micVersion.Value;
         var row = new Div { Style = "display:flex; flex-direction:row; gap:8px; align-items:center; flex-wrap:wrap;" };
-        row.Children.Add(new DictationTrigger
+        if (_capture is { Processing: true })
         {
-            Palette = palette, Layout = layout, Hotkey = settings.Hotkey, Recording = _capture is not null,
-            Start = () => RunUiAction(DictateAsync), Finish = () => _capture?.Finish(), Cancel = LeaveInput
-        });
+            row.Children.Add(UiPrimitives.Button(palette, layout, AppStrings.Get("speech.cancel_asr"),
+                UiButtonVariant.Secondary, LeaveInput, compact: true));
+            row.Children.Add(new Text(AppStrings.Get("speech.processing")) { Style = $"color:{palette.MutedInk}; font-size:13px;" });
+        }
+        else
+            row.Children.Add(new DictationTrigger
+            {
+                Palette = palette, Layout = layout, Hotkey = settings.Hotkey, Recording = _capture is not null,
+                Start = () => RunUiAction(DictateAsync), Finish = () => _capture?.Finish(), Cancel = LeaveInput
+            });
         if (_capture is not null && _runtime.Dictation.InterimText is { Length: > 0 } pending)
             row.Children.Add(new Text(pending) { Style = $"color:{palette.MutedInk}; font-size:13px; flex:1; min-width:100px;" });
         if (_undoCorrection?.CanUndo == true)
@@ -218,20 +237,24 @@ public sealed partial class MainPage
             return;
         }
         var glossary = ActiveTabId is TabStudy or TabExam or TabTutor or TabCourseEdit ? _course?.Manifest.Glossary : null;
-        using var capture = _capture = runtime.StartCapture();
+        // 即使窗口失焦丢了 KeyUp，也按时关闭设备。松键后立即显示确认状态，保留取消入口。
+        using var capture = _capture = new TimedDictationCapture(runtime.StartCapture(),
+            TimeSpan.FromSeconds(DictationController.MaxRecordingSeconds), stopped => DispatchUi(() =>
+            {
+                if (_capture != stopped || !target.IsCurrent) return;
+                controller.OnCaptureFinished();
+                _micVersion.Value++;
+            }));
         var request = _dictationRequest = new CancellationTokenSource();
         var ct = request.Token;
-        // 防止窗口失焦时丢失 KeyUp 后一直采集。
-        using var timeout = new Timer(_ => capture.Finish(), null, TimeSpan.FromSeconds(DictationController.MaxRecordingSeconds), Timeout.InfiniteTimeSpan);
         ResetProofreading();
         _workflowVersion.Value++;
         try
         {
-            var segments = new List<string>();
+            var transcript = new DictationTranscript();
             await foreach (var part in runtime.SpeechRecognizer.StreamAsync(capture.Samples, runtime.AsrConfig.Language, cancellationToken: ct).ConfigureAwait(false))
             {
-                if (part.IsFinal) segments.Add(part.Text);
-                var preview = string.Join(" ", segments) + (part.IsFinal ? "" : part.Text);
+                var preview = transcript.Update(part);
                 DispatchUi(() =>
                 {
                     if (target.IsCurrent && _capture == capture)
@@ -241,7 +264,7 @@ public sealed partial class MainPage
                     }
                 });
             }
-            var text = string.Join(" ", segments).Trim();
+            var text = transcript.Text;
             DispatchUi(() =>
             {
                 if (_capture != capture || !target.IsCurrent || ct.IsCancellationRequested) return;
@@ -263,7 +286,7 @@ public sealed partial class MainPage
                 request.Dispose();
                 if (_capture != capture) return;
                 _dictationRequest = null;
-                if (controller.State == DictationState.Listening)
+                if (controller.State is DictationState.Listening or DictationState.Processing)
                 {
                     if (_statusBanner.Value == controller.InterimText) _statusBanner.Value = string.Empty;
                     controller.DiscardInterim();

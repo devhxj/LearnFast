@@ -56,6 +56,7 @@ Designed around **modern Chinese watermark woodblock prints and serene open-canv
 ### From Scattered Files to a Structured Course
 
 - **Review extracted content first.** Imports PDFs (both text layers and scanned pages), PPTX, DOCX, images, subtitles, and plain text inside an isolated reader subprocess. Before course generation begins, a review screen overlays recognition boxes and highlights low-confidence areas so you can fill in LaTeX formulas, add figure captions, reorder or exclude pages, or re-run OCR on a single page. Only confirmed pages are used to build the course.
+- **Check columns and handwriting.** Fast OCR detects parallel columns and uses page layout to order the lines. Use document mode to extract tables, formula regions and figures. Check handwritten notes against the original photo.
 - **Structured generation that resumes cleanly.** Orchestrated with Microsoft Agent Framework Harness and Workflows through planning, outline confirmation, separate lesson and exercise writing, independent answer verification, assembly, and finalization. Each step caches progress by content hash so interrupted runs pick up right where they left off, with live progress and spend limits visible throughout.
 - **Built-in hybrid search per course.** Each course maintains its own `index.sqlite` combining full-text keyword search (FTS5) and vector search (`sqlite-vec`), merged into a single ranked list (RRF) with an optional reranking stage.
 
@@ -69,7 +70,8 @@ Designed around **modern Chinese watermark woodblock prints and serene open-canv
 
 - **Ask questions right where you get stuck.** Open a quick question beside any lesson step or switch to a full tutor conversation (with or without material search). Answers cite source pages, learning memory is kept in three layers, and anything written back to a course or memory requires item-by-item approval.
 - **Reversible course edits.** Incremental edits present a clear plan and ask for item-by-item confirmation before saving. You can undo changes cleanly via three-way merge and browse the course's version history at any time.
-- **Voice input, read-aloud, and optional enhancers.** Input boxes include a dictation button backed by course-term correction, alongside cached local read-aloud and offline recording transcription into reviewable pages (requires separately installed speech models). Vision, image generation, and cloud speech each require explicit opt-in and fall back to the text-model and local-rendering path when disabled.
+- **Local dictation and transcription.** Install the speech models, hold `F9` to talk and release to finish. Automatic language detection uses Zipformer for live previews and SenseVoice for a final pass when available. Choose speed over accuracy to skip the second pass. You can also transcribe recordings offline and review the timestamped text.
+- **Continuous narration.** Local playback prepares the next passage while you listen and caches the audio. Vision, image generation and online speech each require separate consent.
 
 ### Integrations, Exports, and Languages
 
@@ -128,9 +130,9 @@ artifacts/dist-linux-x64/LearnFast --smoke-test
 
 ## Current Status
 
-On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 688 tests passed (183 unit and 505 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
+On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 736 tests passed (193 unit and 543 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
 
-Local checks cover isolated Wayland, XWayland and X11 windows, shortcuts, scrolling, file selection, a temporary keyring and virtual audio. Retrieval, speech recognition and synthesis ran with real model weights. Microphone accuracy, real scanned documents, camera hardware, school accounts, paid APIs and a 200-page paid course run remain unverified. The reports below describe individual milestones.
+Desktop tests covered shortcuts, scrolling and window closure on isolated Wayland, XWayland and X11 displays. Local model checks covered retrieval, narration and 50 recorded utterances each in Mandarin and English. OCR checks used two multicolumn scans and eight handwritten whiteboards in English. Classroom handouts, physical microphones and cameras, human listening tests, school accounts, paid APIs and a paid 200-page course run remain unverified. The reports below describe individual milestones.
 
 ### Milestones and Verification Reports
 

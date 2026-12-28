@@ -2,6 +2,7 @@ using System.Diagnostics;
 using LearnFast.App.Composition;
 using LearnFast.App.State;
 using LearnFast.Contracts;
+using LearnFast.Contracts.App;
 using LearnFast.Infrastructure.Persistence;
 using LearnFast.Infrastructure.Speech;
 
@@ -77,7 +78,7 @@ internal static class DistributionChecks
         Console.WriteLine($"[G5] Kokoro cold={clock.ElapsedMilliseconds}ms wav={audio.Length}B");
         using var wav = new MemoryStream(audio);
         using var pcm = WavePcmReader.Open(wav);
-        using var asr = new HybridSpeechRecognizer(() => new(), dataDirectory: Environment.CurrentDirectory);
+        using var asr = new HybridSpeechRecognizer(() => new() { ConfirmAutoDictation = false }, dataDirectory: Environment.CurrentDirectory);
         clock.Restart();
         var final = false;
         await foreach (var segment in asr.StreamAsync(pcm, cancellationToken: timeout.Token))
@@ -86,6 +87,24 @@ internal static class DistributionChecks
             Console.WriteLine($"[G5] Zipformer final={segment.IsFinal} t={clock.ElapsedMilliseconds}ms chars={segment.Text.Length}");
         }
         if (!final) throw new InvalidDataException("Zipformer");
+        using var automatic = new HybridSpeechRecognizer(() => new(), dataDirectory: Environment.CurrentDirectory);
+        using var silence = new MemoryStream(new byte[5 * Pcm16Mono.BytesPerSecond]);
+        if (await automatic.StreamAsync(silence, cancellationToken: timeout.Token).AnyAsync(timeout.Token))
+            throw new InvalidDataException("Digital silence");
+        // 前置完整的 25 秒静音块。确认时应略过静音，后续可引用的原始位置保持不变。
+        const int leadSeconds = SpeechPcmFormat.TranscriptionBlockSeconds;
+        using var padded = new MemoryStream();
+        padded.Position = leadSeconds * Pcm16Mono.BytesPerSecond;
+        wav.Position = 0;
+        using (var samples = WavePcmReader.Open(wav))
+            await samples.CopyToAsync(padded, timeout.Token);
+        padded.Position = 0;
+        var expectedEnd = padded.Length / (double)Pcm16Mono.BytesPerSecond;
+        var confirmed = await automatic.StreamAsync(padded, "zh", cancellationToken: timeout.Token)
+            .Where(part => part.IsFinal).ToListAsync(timeout.Token);
+        if (confirmed is not [{ StartSeconds: leadSeconds }] || confirmed[0].EndSeconds != expectedEnd)
+            throw new InvalidDataException("SenseVoice silence offset");
+        Console.WriteLine($"[G5] Digital silence empty, confirmed segment {leadSeconds}–{expectedEnd:F3}s");
         // 使用不含扩展名提示的 WAV 字节流，让系统解码器完成格式探测、混声与重采样。
         var path = Path.GetTempFileName();
         try
@@ -97,6 +116,50 @@ internal static class DistributionChecks
             Console.WriteLine($"[G5] SenseVoice cold={clock.ElapsedMilliseconds}ms segments={segments.Count}");
         }
         finally { File.Delete(path); }
+        await CheckNarrationAsync(engine, timeout.Token);
         return 0;
+    }
+
+    /// <summary>使用同一模型合成两段，第一段含换行。按首段时长模拟播放，测量到下一段就绪仍需等待多久。</summary>
+    private static async Task CheckNarrationAsync(LocalSpeechWorker engine, CancellationToken ct)
+    {
+        var temp = Directory.CreateTempSubdirectory("learnfast-narration-");
+        try
+        {
+            var config = new EnhancerProviderCardPayload { Enabled = true, ProviderType = "local", Voice = "0" };
+            using var service = new TtsService(() => config, temp.FullName, engine);
+            string[] parts = ["今天我们学习三角函数。\n请在纸上画一个圆。", "再画一条半径。"];
+            var audio = new List<byte[]>();
+            var timer = Stopwatch.StartNew();
+            await foreach (var (index, stream) in service.NarrateAsync(parts, ct))
+            {
+                var wait = timer.ElapsedMilliseconds;
+                if (index != audio.Count || WavePcmReader.DurationSeconds(stream) is not { } duration || duration <= 0)
+                    throw new InvalidDataException("Kokoro sequence");
+                Console.WriteLine($"[G5] Narration part={index + 1} wait={wait}ms audio={duration:F3}s");
+                audio.Add(await ReadAsync(stream));
+                if (index == 0) await Task.Delay(TimeSpan.FromSeconds(duration), ct);
+                timer.Restart();
+            }
+            if (audio.Count != parts.Length || audio[0].AsSpan().SequenceEqual(audio[1]))
+                throw new InvalidDataException("Kokoro sequence");
+            timer.Restart();
+            await foreach (var (index, stream) in service.NarrateAsync(parts, ct))
+            {
+                var replay = await ReadAsync(stream);
+                if (!replay.AsSpan().SequenceEqual(audio[index])) throw new InvalidDataException("Kokoro cache");
+            }
+            if (service.CacheHits != parts.Length || service.CacheMisses != parts.Length)
+                throw new InvalidDataException("Kokoro cache");
+            Console.WriteLine($"[G5] Narration cache={service.CacheHits}/{parts.Length} replay={timer.ElapsedMilliseconds}ms");
+
+            async Task<byte[]> ReadAsync(Stream stream)
+            {
+                using var copy = new MemoryStream();
+                await stream.CopyToAsync(copy, ct);
+                return copy.ToArray();
+            }
+        }
+        finally { temp.Delete(true); }
     }
 }

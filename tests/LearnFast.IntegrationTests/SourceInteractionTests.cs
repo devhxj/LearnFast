@@ -14,6 +14,7 @@ using LearnFast.Contracts.Ingest;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Chunking;
 using LearnFast.Core.Layout;
+using LearnFast.Core.Speech;
 using Xunit;
 using Kinds = LearnFast.Contracts.LearnFastDomainConstants.SourceKinds;
 using Status = LearnFast.Contracts.LearnFastDomainConstants.SourcePageStatuses;
@@ -98,6 +99,42 @@ public sealed class SourceInteractionTests
                 PointerButtons.Left, PointerButtons.None, default, TimeSpan.FromMilliseconds(40)));
             Frame();
         }
+    }
+
+    [Fact]
+    public void SourceAndTopicDictationAreIndependentAndRejectHiddenOrEditedTargets()
+    {
+        using var language = AppStrings.PushScopedCulture("en");
+        using var window = new InteractionWindow(1200, 1000);
+        var page = new MainPage { InitialTab = MainPage.TabNewCourse, InitialLanguage = "en", SystemPrefersReducedMotion = true };
+        window.Mount(page);
+        var paste = AppStrings.Get("new_course.paste");
+        Assert.Null(page.CaptureDictationTarget());
+        window.Click(window.Bounds(paste, "button").Center);
+        var pasted = Assert.IsType<DictationTarget>(page.CaptureDictationTarget());
+        Assert.Equal(DictationPurpose.Verbatim, pasted.Purpose);
+        Assert.True(pasted.TryAppend(new("source", "Source", [])));
+        window.Click(window.Bounds(paste, "button").Center);
+        Assert.Null(page.CaptureDictationTarget());
+        window.Click(window.Bounds(paste, "button").Center);
+        Assert.False(pasted.TryUndoCorrection());
+        var latePaste = Assert.IsType<DictationTarget>(page.CaptureDictationTarget());
+        window.Click(AppStrings.Get("new_course.mode_seed"));
+        var seed = Assert.IsType<DictationTarget>(page.CaptureDictationTarget());
+        Assert.Equal(DictationPurpose.Prose, seed.Purpose);
+        Assert.True(seed.TryAppend(new("study", "Study.", [])));
+        window.Click(AppStrings.Get("new_course.mode_files"));
+        Assert.False(seed.TryUndoCorrection());
+        Assert.False(latePaste.TryAppend(new("late", "Late", [])));
+        var restored = Assert.IsType<DictationTarget>(page.CaptureDictationTarget());
+        Assert.True(restored.TryAppend(new(" text", " Text", [])));
+        Assert.True(restored.TryUndoCorrection());
+        window.Click(AppStrings.Get("new_course.web"));
+        var text = Assert.Single(window.Host.Root.Accessibility.FindByName(paste), n => n.Role == "textbox");
+        Assert.Equal("Source text", text.Value);
+        var manual = Assert.IsType<DictationTarget>(page.CaptureDictationTarget());
+        window.Type(paste, "update");
+        Assert.False(manual.TryAppend(new("late", "Late", [])));
     }
 
     private sealed class SuspendedAudio : ISourceAudioReader

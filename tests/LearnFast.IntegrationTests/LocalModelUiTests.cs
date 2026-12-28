@@ -66,6 +66,9 @@ public sealed class LocalModelUiTests : IDisposable
         Assert.Equal(0, mic.Count);
         using var window = new InteractionWindow(420, 2300);
         window.Mount(new MainPage { Runtime = runtime, InitialTab = MainPage.TabOnboarding, InitialLanguage = language });
+        Assert.True(window.Has(AppStrings.Get("main.onboarding_detail_3")));
+        Assert.Equal(0, mic.Count);
+        Assert.False(window.Has(AppStrings.Get("speech.record")));
         Assert.False(window.Has(LocalModelPackage.Embedding.Name));
         Assert.False(window.Has(AppStrings.Get("weights.download")));
         window.Click(LocalModelPackage.Dictation.Name);

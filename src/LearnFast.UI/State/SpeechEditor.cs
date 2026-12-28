@@ -15,6 +15,7 @@ public sealed class SpeechEditor : ConsentedProviderEditor
     public string Hotkey { get; set; } = AsrConfigPayload.DefaultHotkey;
     public bool Correction { get; set; }
     public bool FormatProse { get; set; }
+    public bool ConfirmAutoDictation { get; set; }
     public string OfflineDirectory { get; set; } = "";
     public string Speed { get; set; } = "1";
     public string Voice { get; set; } = "";
@@ -30,6 +31,7 @@ public sealed class SpeechEditor : ConsentedProviderEditor
         Hotkey = Hotkeys.Contains(input.Hotkey) ? input.Hotkey : AsrConfigPayload.DefaultHotkey;
         Correction = input.EnableGlossaryCorrection;
         FormatProse = input.FormatProse;
+        ConfirmAutoDictation = input.ConfirmAutoDictation;
         OfflineDirectory = input.OfflineModelDir ?? "";
     }
 
@@ -55,7 +57,7 @@ public sealed class SpeechEditor : ConsentedProviderEditor
         var config = _asr with
         {
             ProviderType = Mode, Language = Language, Hotkey = Hotkey, EnableGlossaryCorrection = Correction,
-            FormatProse = FormatProse,
+            FormatProse = FormatProse, ConfirmAutoDictation = ConfirmAutoDictation,
             LocalModelDir = ModelDirectory(), OfflineModelDir = string.IsNullOrWhiteSpace(OfflineDirectory) ? null : OfflineDirectory.Trim(),
             OnlineConsent = false
         };

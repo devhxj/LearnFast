@@ -15,6 +15,8 @@ public sealed record AsrConfigPayload
     public string Hotkey { get; init; } = DefaultHotkey;
     /// <summary>SenseVoice 模型目录。与实时口述的 Zipformer 目录独立。</summary>
     public string? OfflineModelDir { get; init; }
+    /// <summary>自动检测语言时，优先用已安装的整段模型确认文字。关闭后只用流式结果，指定语言不受此项影响。</summary>
+    public bool ConfirmAutoDictation { get; init; } = true;
     public string? LocalModelDir { get; init; }
     public string? Endpoint { get; init; }
     public string? Model { get; init; }

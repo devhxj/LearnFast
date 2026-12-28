@@ -8,6 +8,10 @@
   </PropertyGroup>
   <!-- 语音原生包自带与检索层不同版本的 ONNX Runtime。仅将目标 RID 的库部署到独立进程目录。 -->
   <ItemGroup>
+    <!-- 仅共享无依赖的管道格式与资源预算，语音进程独立链接其原生推理库。 -->
+    <Compile Include="../LearnFast.Contracts/App/SpeechPcmFormat.cs" Link="SpeechPcmFormat.cs" />
+    <Compile Include="../LearnFast.Contracts/App/NarrationProtocol.cs" Link="NarrationProtocol.cs" />
+    <Compile Include="../LearnFast.Infrastructure/Speech/SpeechInferenceBudget.cs" Link="SpeechInferenceBudget.cs" />
     <PackageDownload Include="org.k2fsa.sherpa.onnx" Version="[$(SherpaVersion)]" />
     <Reference Include="sherpa-onnx">
       <HintPath>$(NuGetPackageRoot)org.k2fsa.sherpa.onnx/$(SherpaVersion)/lib/net10.0/sherpa-onnx.dll</HintPath>

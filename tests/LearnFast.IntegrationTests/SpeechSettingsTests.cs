@@ -54,6 +54,10 @@ public sealed class SpeechSettingsTests
         using var http = new HttpClient(handler);
         using var recognizer = new HybridSpeechRecognizer(() => settings, http, fileConfig: () => settings with { OnlineConsent = false });
         using var pcm = new MemoryStream(new byte[3200]);
+        // 单个最低有效位仍是信号，不能把低音量录音误判为全零。
+        pcm.Position = 3198;
+        pcm.WriteByte(1);
+        pcm.Position = 0;
         var item = Assert.Single(await recognizer.StreamAsync(pcm, cancellationToken: Ct).ToListAsync(Ct));
         Assert.True(item.IsFinal);
         Assert.Equal("test", item.Text);
@@ -81,6 +85,8 @@ public sealed class SpeechSettingsTests
             await recognizer.StreamAsync(cancelled, cancellationToken: cancel.Token).ToListAsync(cancel.Token));
         using var empty = new MemoryStream();
         Assert.Empty(await recognizer.StreamAsync(empty, cancellationToken: Ct).ToListAsync(Ct));
+        using var silent = new MemoryStream(new byte[5 * 32000]);
+        Assert.Empty(await recognizer.StreamAsync(silent, cancellationToken: Ct).ToListAsync(Ct));
         using var excess = new MemoryStream(new byte[DictationController.MaxRecordingSeconds * 32000 + 2]);
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await recognizer.StreamAsync(excess, cancellationToken: Ct).ToListAsync(Ct));
@@ -114,6 +120,88 @@ public sealed class SpeechSettingsTests
         Assert.Equal(["start", "end", "start"], events);
     }
 
+    private sealed class AvailableMicrophone : IAudioCaptureProbe
+    {
+        public AudioCaptureProbeResult Probe() => new(AudioCaptureStatus.Available, 1, "stub");
+    }
+
+    // 模拟设备停止后尚未读完最后一帧。只有取消能解除读取，不返回采样，也不会发出网络请求。
+    private sealed class PendingCapture : MemoryStream, IDictationCapture
+    {
+        public Stream Samples => this;
+        public int StopCount { get; private set; }
+        public CancellationToken Request { get; private set; }
+        public void Finish() => StopCount++;
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Request = cancellationToken;
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UserCanCancelAfterRecordingStopsWithoutRestartingTheDevice(bool trial)
+    {
+        var root = Directory.CreateTempSubdirectory("learnfast-stopping-");
+        try
+        {
+            using var device = new PendingCapture();
+            var starts = 0;
+            using var runtime = new DesktopAppRuntime(Path.Join(root.FullName, "cfg"), Path.Join(root.FullName, "data"),
+                new InMemoryMasterKeyProvider(), new AvailableMicrophone(), useFakeAi: true)
+            {
+                StartCapture = () => { starts++; return device; }
+            };
+            await runtime.SaveAsrConfigAsync(Online, Ct);
+            await runtime.SaveOnboardingAsync(runtime.Onboarding with { CurrentStep = 3 }, Ct);
+            using var window = new InteractionWindow(1024, trial ? 2200 : 768);
+            window.Mount(new MainPage { Runtime = runtime, InitialTab = trial ? MainPage.TabOnboarding : MainPage.TabSearch });
+            var start = trial ? AppStrings.Get("speech.record") : AppStrings.Format("speech.hold", Online.Hotkey);
+            var finish = AppStrings.Get(trial ? "speech.stop" : "mic.stop");
+            var cancel = AppStrings.Get("speech.cancel_asr");
+            Assert.Equal(0, starts);
+            window.Click(start);
+            window.WaitFor(finish);
+            Assert.Equal(1, starts);
+            Assert.Equal(0, device.StopCount);
+            window.Click(finish);
+            window.WaitFor(cancel);
+            Assert.True(window.Has(AppStrings.Get("speech.processing")));
+            Assert.False(window.Has(finish));
+            Assert.Equal(1, device.StopCount);
+            Assert.False(device.Request.IsCancellationRequested);
+            if (!trial) Assert.Equal(DictationState.Processing, runtime.Dictation.State);
+            window.Capture(trial ? "speech-processing-trial" : "speech-processing-search");
+            window.Click(cancel);
+            window.WaitFor(start);
+            Assert.True(device.Request.IsCancellationRequested);
+            Assert.Equal(1, starts);
+            Assert.Equal(1, device.StopCount);
+            Assert.Equal(DictationState.Idle, runtime.Dictation.State);
+            Assert.Empty(runtime.Dictation.CommittedText);
+            Assert.False(window.Has(cancel));
+        }
+        finally { CookPipelineG7Tests.DeleteDirectoryForce(root); }
+    }
+
+    [Fact]
+    public void LatePreviewDoesNotReturnToListeningOrChangeCommittedText()
+    {
+        var controller = new DictationController(new AvailableMicrophone(), () => Online);
+        controller.CommitFinalSegment("original");
+        controller.OnCaptureFinished();
+        controller.OnInterimSegment("tail");
+        Assert.Equal(DictationState.Processing, controller.State);
+        Assert.Equal("tail", controller.InterimText);
+        controller.DiscardInterim();
+        Assert.Equal(DictationState.Idle, controller.State);
+        Assert.Empty(controller.InterimText);
+        Assert.Equal("original", controller.CommittedText);
+    }
+
     [Theory]
     [InlineData("zh-Hans")]
     [InlineData("en")]
@@ -129,7 +217,11 @@ public sealed class SpeechSettingsTests
         {
             Draft = input, Palette = ThemePalette.WarmPaper, Layout = window.Layout, OnApply = actions.Add
         });
+        Assert.True(input.Input().ConfirmAutoDictation);
+        window.Click(AppStrings.Get("speech.speed_first"));
+        Assert.False(input.Input().ConfirmAutoDictation);
         window.Click(AppStrings.Get("speech.en"));
+        Assert.False(input.Input().ConfirmAutoDictation);
         window.Click("F10");
         window.Click(AppStrings.Get("speech.correction_off"));
         window.Click(AppStrings.Get("speech.format_off"));
@@ -199,13 +291,14 @@ public sealed class SpeechSettingsTests
         {
             using (var app = Open())
             {
-                await app.SaveAsrConfigAsync(Online with { Hotkey = "F7" }, Ct);
+                await app.SaveAsrConfigAsync(Online with { Hotkey = "F7", ConfirmAutoDictation = false }, Ct);
                 await app.SaveThemeAsync(app.Theme with { LineHeight = 1.9 }, Ct);
                 await Task.WhenAll(app.UpdateEnhancerAsync("tts", card => card with { Voice = "3", Speed = 1.25 }, Ct),
                     app.UpdateEnhancerAsync("vision", card => card with { Model = "v" }, Ct));
             }
             using var restored = Open();
             Assert.Equal("F7", restored.AsrConfig.Hotkey);
+            Assert.False(restored.AsrConfig.ConfirmAutoDictation);
             Assert.Equal("zh", restored.AsrConfig.Language);
             Assert.Equal(1.9, restored.Theme.LineHeight);
             Assert.Equal("3", restored.EnhancersConfig.Tts.Voice);

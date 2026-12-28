@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using LearnFast.Contracts.App;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Chunking;
 using LearnFast.Infrastructure.Retrieval;
@@ -10,7 +12,7 @@ using LearnFast.Infrastructure.Persistence;
 namespace LearnFast.Infrastructure.Speech;
 
 /// <summary>只执行安装目录内的语音进程。模型目录无执行权限，正文与原始 PCM 均由宿主写入标准输入。</summary>
-public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDirectory = null) : ILocalTtsBackend
+public sealed partial class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDirectory = null) : ILocalTtsBackend
 {
     internal const string Streaming = "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20";
     internal const string Offline = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
@@ -28,8 +30,7 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
             {
                 Streaming => new[] { "encoder", "decoder", "joiner" }.All(part => Has($"{part}-epoch-99-avg-1.int8.onnx")),
                 Offline => Has("model.int8.onnx"),
-                Kokoro => Has("model.int8.onnx") && Has("voices.bin") &&
-                    new DirectoryInfo(Path.Combine(dir, "espeak-ng-data")) is { Exists: true, LinkTarget: null },
+                Kokoro => Has("model.int8.onnx") && Has("voices.bin") && NarrationProtocol.Lexicons.All(Has),
                 _ => false
             };
         }, data);
@@ -57,7 +58,7 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
 
     /// <summary>压缩音视频由另一个 worker 调用系统解码器。管道自然施加背压，长录像不需要临时 WAV。</summary>
     internal static async Task<IReadOnlyList<SpeechTranscriptSegment>> RecognizeFileAsync(
-        string file, string model, string language, CancellationToken ct)
+        string file, string model, string language, IVoiceActivityDetector detector, CancellationToken ct)
     {
         if (Path.GetExtension(file).Equals(".wav", StringComparison.OrdinalIgnoreCase))
         {
@@ -108,18 +109,58 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
 
         async Task<IReadOnlyList<SpeechTranscriptSegment>> CollectAsync(Stream samples)
         {
+            using var worker = new Recognition(model, language);
             var segments = new List<SpeechTranscriptSegment>();
-            await foreach (var segment in Recognize(samples, model, language, ct).ConfigureAwait(false))
+            await foreach (var segment in worker.Run(samples, ct, detector: detector).ConfigureAwait(false))
                 segments.Add(segment);
             return segments;
         }
     }
 
-    internal static async IAsyncEnumerable<SpeechTranscriptSegment> Recognize(
-        Stream pcm, string model, string? language, [EnumeratorCancellation] CancellationToken ct,
-        MemoryStream? recording = null)
+    /// <summary>单次输入专用的识别进程。串行消费预览和确认的枚举器持有它，退出枚举时一并释放。</summary>
+    internal sealed class Recognition(string model, string? language) : IDisposable
     {
-        using var process = Start(language is null ? "listen" : "transcribe", model, language ?? "auto");
+        private Process? _process;
+        private bool _considered;
+
+        private Process Launch() => Start(language is null ? "listen" : "transcribe", model, language ?? "auto");
+
+        /// <summary>仅收到真实预览后考虑提前加载。进程等在输入管道，录音结束并完成静音检测后才发送数据。</summary>
+        public void Preload()
+        {
+            if (_considered || _process is not null) return;
+            _considered = true;
+            var memory = GC.GetGCMemoryInfo();
+            if (!SpeechInferenceBudget.CanPreload(Environment.ProcessorCount, memory.TotalAvailableMemoryBytes,
+                memory.HighMemoryLoadThresholdBytes, memory.MemoryLoadBytes)) return;
+            try { _process = Launch(); }
+            catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException)
+            {
+                // 预加载是可选优化。保留完整采集，松键后再按正常路径启动并处理失败或回退。
+            }
+        }
+
+        public IAsyncEnumerable<SpeechTranscriptSegment> Run(Stream pcm, CancellationToken ct,
+            MemoryStream? recording = null, IVoiceActivityDetector? detector = null)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Recognize(_process ??= Launch(), pcm, ct, recording, detector);
+        }
+
+        public void Dispose()
+        {
+            // 取消、检测到无人声或用户中途关闭窗口时，预加载进程可能一直在等首个采样。
+            if (_process is not { } process) return;
+            _process = null;
+            try { Stop(process); }
+            finally { process.Dispose(); }
+        }
+    }
+
+    private static async IAsyncEnumerable<SpeechTranscriptSegment> Recognize(
+        Process process, Stream pcm, [EnumeratorCancellation] CancellationToken ct,
+        MemoryStream? recording, IVoiceActivityDetector? detector)
+    {
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var registration = cancel.Token.Register(() => Stop(process));
         var send = PumpAsync();
@@ -131,8 +172,8 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
                 if (parts.Length != 4 || parts[0] is not ("0" or "1")) throw new InvalidDataException("ASR");
                 var text = Encoding.UTF8.GetString(Convert.FromBase64String(parts[3]));
                 if (!string.IsNullOrWhiteSpace(text))
-                    yield return new(text, parts[0] == "1", long.Parse(parts[1], CultureInfo.InvariantCulture) / 16000d,
-                        long.Parse(parts[2], CultureInfo.InvariantCulture) / 16000d);
+                    yield return new(text, parts[0] == "1", long.Parse(parts[1], CultureInfo.InvariantCulture) / (double)Pcm16Mono.SampleRate,
+                        long.Parse(parts[2], CultureInfo.InvariantCulture) / (double)Pcm16Mono.SampleRate);
             }
             await process.WaitForExitAsync(ct).ConfigureAwait(false);
             if (process.ExitCode != 0) throw new InvalidDataException($"ASR ({process.ExitCode})");
@@ -149,8 +190,13 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
         {
             try
             {
-                if (recording is null) await pcm.CopyToAsync(process.StandardInput.BaseStream, 3200, cancel.Token).ConfigureAwait(false);
-                else await Pcm16Mono.RecordAsync(pcm, recording, process.StandardInput.BaseStream, cancel.Token).ConfigureAwait(false);
+                var pipe = process.StandardInput.BaseStream;
+                if (detector is not null)
+                    await TranscriptionAudio.CopyAsync(pcm, pipe, detector, cancel.Token).ConfigureAwait(false);
+                else if (recording is not null)
+                    await Pcm16Mono.RecordAsync(pcm, recording, pipe, cancel.Token).ConfigureAwait(false);
+                else
+                    await pcm.CopyToAsync(pipe, LearnFast.Contracts.App.SpeechPcmFormat.StreamingFrameSamples * sizeof(short), cancel.Token).ConfigureAwait(false);
             }
             finally { process.StandardInput.Close(); }
         }

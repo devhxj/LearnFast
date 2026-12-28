@@ -15,6 +15,7 @@ public sealed partial class SpeechSettingsView : Component
     public required SpeechEditor Draft { get; set; }
     public bool Busy { get; set; }
     public bool Testing { get; set; }
+    public bool Processing { get; set; }
     public string? Feedback { get; set; }
     public Action? OnProbeDevice { get; init; }
     public Action<bool>? OnApply { get; init; }
@@ -55,10 +56,19 @@ public sealed partial class SpeechSettingsView : Component
             {
                 children.Add(Field("speech.sense_voice", draft.OfflineDirectory, s => draft.OfflineDirectory = s,
                     AppStrings.Get("settings.local_dir")));
-                children.Add(Note("speech.language_hint"));
             }
             children.Add(UiPrimitives.SegmentedControl(p, layout, SpeechEditor.Languages.Select(value =>
                 Choice(AppStrings.Get("speech." + value), draft.Language == value, () => draft.Language = value)).ToList()));
+            if (local)
+            {
+                if (draft.Language == "auto")
+                    children.Add(UiPrimitives.SegmentedControl(p, layout,
+                    [
+                        Choice(AppStrings.Get("speech.accuracy"), draft.ConfirmAutoDictation, () => draft.ConfirmAutoDictation = true),
+                        Choice(AppStrings.Get("speech.speed_first"), !draft.ConfirmAutoDictation, () => draft.ConfirmAutoDictation = false)
+                    ]));
+                children.Add(Note(draft.Language == "auto" ? "speech.language_hint" : "speech.fixed_language_hint"));
+            }
             children.Add(Note("speech.hotkey"));
             children.Add(UiPrimitives.SegmentedControl(p, layout, SpeechEditor.Hotkeys.Select(value =>
                 Choice(value, draft.Hotkey == value, () => draft.Hotkey = value)).ToList()));
@@ -95,7 +105,7 @@ public sealed partial class SpeechSettingsView : Component
             actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.probe_mic"),
                 UiButtonVariant.Secondary, OnProbeDevice, enabled: !Busy, compact: true));
         if (Testing)
-            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("speech.stop"),
+            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(Processing ? "speech.cancel_asr" : "speech.stop"),
                 UiButtonVariant.TintDanger, () => OnStop?.Invoke(), compact: true));
         else if (draft.Mode != "disabled")
             actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(mic ? "speech.record" : "speech.play"),
