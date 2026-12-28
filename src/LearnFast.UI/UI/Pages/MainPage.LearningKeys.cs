@@ -30,9 +30,12 @@ public sealed partial class MainPage
         if (ActiveTabId != TabStudy || !_answerElements.TryGetValue(card, out var anchor)
             || anchor.Current is not { } target || target.Root != root) return;
         // 推荐题可能在提交后换位。等新布局确定再移焦，不让旧按钮的 Enter 接着触发下一题。
-        target.Focus(new FocusOptions { PreventScroll = true, FocusVisible = true });
         _workspaceScroll.Stop();
-        _ = _workspaceScroll.Controller.ScrollIntoView(target, ScrollAlignment.Nearest);
+        // 键盘移焦沿祖先立即滚到可见处。单独启动平滑滚动会使窄窗口的下一次按键先于题面到达。
+        // 推荐题重排时焦点身份可能不变，此时才需要主动请求同一元素重新定位。
+        if (target.IsFocused)
+            _ = _workspaceScroll.Controller.ScrollIntoView(target, ScrollAlignment.Nearest);
+        else target.Focus(new FocusOptions { FocusVisible = true });
     }
 
     private static int OptionIndex(string key) => key is [var ch] ? ch switch

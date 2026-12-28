@@ -30,9 +30,9 @@ public sealed partial class ReviewView : Component
     public ArcMotionLevel? DecorationLevel { get; init; }
     public Action<int>? OnRate { get; init; }
     public Action? OnUndo { get; init; }
-    public string? CourseTitle { get; init; }
-    public CourseManifestPayload? Manifest { get; init; }
-    public PagePreviewPixels? Cover { get; init; }
+    public string? CourseTitle { get; set; }
+    public CourseManifestPayload? Manifest { get; set; }
+    public PagePreviewPixels? Cover { get; set; }
     public ISourcePageReader? SourceReader { get; init; }
     public IReadOnlyList<CoursePlanInput> Library { get; set; } = [];
     public Action<string>? OnChooseCourse { get; init; }

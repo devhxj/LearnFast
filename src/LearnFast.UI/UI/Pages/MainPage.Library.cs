@@ -96,7 +96,7 @@ public sealed partial class MainPage
             // 生成任务完成时只更新使用课程列表、计划和日历的页面，保留其他页面的输入与滚动。
             // 首次加载还要通知桌面宿主，供首帧计时使用。真正切换当前课程仍通过 OpenCourseAsync 刷新。
             if (_library.Count > 0 || _course is not null) RefreshPlan(render: false);
-            if ((firstLoad && OnPagePresented is not null) || ActiveTabId is TabCourses or TabToday or TabReview or TabStats or TabPhase3)
+            if ((firstLoad && OnPagePresented is not null) || ActiveTabId is TabCourses or TabToday or TabReview or TabStats or TabPhase3 or TabCourseEdit)
                 _workflowVersion.Value++;
             if (_course is null && StudyState is null && inputs.Count > 0)
                 RunUiAction(() => OpenCourseAsync(inputs[0].Manifest.Id, null));
@@ -129,6 +129,7 @@ public sealed partial class MainPage
             if (_studySeconds > 0) SaveStudy();
             await previous.FlushAsync();
         }
+        var publication = _lastPublication;
         // 新会话在 UI 采用之前完全由工作线程持有，包括题库索引、当日队列和历史对话。
         var workspace = await Task.Run(async () =>
         {
@@ -152,6 +153,8 @@ public sealed partial class MainPage
             _tutorFocused = false;
             if (_course?.Manifest.Id != workspace.Manifest.Id) ChangeInstruction(string.Empty);
             _course = workspace;
+            // 从「可先学」点开到首次渲染期间可能又有主题就绪，接住在旧课程仍活跃时到达的通知。
+            if (!ReferenceEquals(publication, _lastPublication)) RefreshPublishedCourse(workspace);
             if (_draftCourseId == id && _panel is { IsRunning: false }) _panel.SyncDisputes(workspace.Topics);
             _mistakeTopic = null;
             _liveFsrsFit = null;

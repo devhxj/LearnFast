@@ -19,8 +19,10 @@ namespace LearnFast.App.UI.Pages;
 /// </summary>
 public sealed partial class StudyView : Component
 {
+    // AwAUI 的 init 属性变化会卸载整个子树。可更新的题池和回调不能成为身份的一部分，
+    // 例如连续两次 Build 捕获的委托实例不同，点击输入框后的首次刷新也必须保留光标。
     public required StudyPageState State { get; init; }
-    public LearnFast.Core.Abstractions.PagePreviewPixels? Cover { get; init; }
+    public LearnFast.Core.Abstractions.PagePreviewPixels? Cover { get; set; }
     public LearnFast.Core.Abstractions.ISourcePageReader? SourceReader { get; init; }
     public required ThemePalette Palette { get; init; }
     /// <summary>同一课节的进度版本。更换 State 时重建视图，进度或尺寸变化保留输入焦点。</summary>
@@ -30,26 +32,26 @@ public sealed partial class StudyView : Component
     public ArcMotionLevel MotionLevel { get; init; } = ArcMotionLevel.Full;
     public TutorPageState? EmbeddedTutorState { get; init; }
     public Node? TutorPanel { get; set; }
-    public Action? OnToggleTutor { get; init; }
+    public Action? OnToggleTutor { get; set; }
     public bool ShowTutorSidebar { get; set; }
-    public Action? OnStateChanged { get; init; }
-    public Action<string>? OnOpenSideQuestion { get; init; }
-    public Action? OnReadAloudStep { get; init; }
+    public Action? OnStateChanged { get; set; }
+    public Action<string>? OnOpenSideQuestion { get; set; }
+    public Action? OnReadAloudStep { get; set; }
     public bool ReadingAloud { get; set; }
-    public Action? OnStopReading { get; init; }
-    public IReadOnlyList<TopicFilePayload> Lessons { get; init; } = [];
-    public IReadOnlyList<ExerciseCardState> PracticeCards { get; init; } = [];
-    public ExerciseCardState? Recommended { get; init; }
-    public Action? OnReference { get; init; }
-    public Action? OnNextVariant { get; init; }
-    public Action<ExerciseCardState>? OnAssisted { get; init; }
-    public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
+    public Action? OnStopReading { get; set; }
+    public IReadOnlyList<TopicFilePayload> Lessons { get; set; } = [];
+    public IReadOnlyList<ExerciseCardState> PracticeCards { get; set; } = [];
+    public ExerciseCardState? Recommended { get; set; }
+    public Action? OnReference { get; set; }
+    public Action? OnNextVariant { get; set; }
+    public Action<ExerciseCardState>? OnAssisted { get; set; }
+    public Action<ExerciseCardState>? OnAnswerFocus { get; set; }
     public Action<ElementNode, ExerciseCardState>? BindAnswer { get; set; }
     public bool CanGradeWithModel { get; set; }
-    public Action<ExerciseCardState>? OnSubmitPractice { get; init; }
-    public Action<ExerciseCardState>? OnAskHint { get; init; }
-    public Action<ExercisePayload, LearnFast.Core.Abstractions.GradingResult>? OnAnsweredQuestion { get; init; }
-    public Action<string, string>? OnSelectLesson { get; init; }
+    public Action<ExerciseCardState>? OnSubmitPractice { get; set; }
+    public Action<ExerciseCardState>? OnAskHint { get; set; }
+    public Action<ExercisePayload, LearnFast.Core.Abstractions.GradingResult>? OnAnsweredQuestion { get; set; }
+    public Action<string, string>? OnSelectLesson { get; set; }
 
     protected override Node Build()
     {
@@ -375,7 +377,7 @@ public sealed partial class StudyView : Component
             {
                 section.Children.Add(new LessonVisualView
                 {
-                    Key = (State.Manifest, b), Block = b, Manifest = State.Manifest, SourceReader = SourceReader,
+                    Key = (State.Manifest.Id, b), Block = b, Manifest = State.Manifest, SourceReader = SourceReader,
                     Layout = layout, Palette = p, OnAsk = OnOpenSideQuestion
                 });
                 break;

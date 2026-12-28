@@ -17,14 +17,14 @@ public sealed partial class StudyActivityView : Component
     public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
     public int Revision { get; set; }
     public ISourcePageReader? SourceReader { get; init; }
-    public Action? OnReturn { get; init; }
-    public Action? OnReview { get; init; }
-    public Action? OnReference { get; init; }
-    public Action? OnNextVariant { get; init; }
-    public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
+    public Action? OnReturn { get; set; }
+    public Action? OnReview { get; set; }
+    public Action? OnReference { get; set; }
+    public Action? OnNextVariant { get; set; }
+    public Action<ExerciseCardState>? OnAnswerFocus { get; set; }
     public Action<ElementNode, ExerciseCardState>? BindAnswer { get; set; }
     public bool CanGradeWithModel { get; set; }
-    public Action<ExerciseCardState>? OnSubmit { get; init; }
+    public Action<ExerciseCardState>? OnSubmit { get; set; }
 
     protected override Node Build()
     {

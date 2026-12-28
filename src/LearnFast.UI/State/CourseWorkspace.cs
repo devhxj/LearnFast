@@ -98,18 +98,33 @@ public sealed partial class CourseWorkspace
         if (Review.CurrentCard is { } visible && cards.TryGetValue(visible.Id, out var current)
             && SameContent(visible, current, ContractsJsonContext.Default.CardPayload))
             cards[visible.Id] = visible;
+        // 追加未入卷的主题不能使学习者刚预览或打印的试卷换题。重写原题、空卷、主动改课会重新编排。
+        if (_nextExam is { } plan && (plan.Instance.QuestionIds.Count == 0 ||
+            Manifest.ExamTemplates.Count != manifest.ExamTemplates.Count ||
+            Manifest.ExamTemplates.Zip(manifest.ExamTemplates).Any(pair =>
+                !SameContent(pair.First, pair.Second, ContractsJsonContext.Default.ExamTemplatePayload)) ||
+            plan.Instance.QuestionIds.Any(id => !_exercises.TryGetValue(id, out var oldQuestion)
+                || !ReferenceEquals(oldQuestion, exercises.GetValueOrDefault(id)))))
+            _nextExam = null;
         _exercises = exercises;
         Exam?.RefreshPracticePool(exercises);
-        _nextExam = null;
+        var activeTopic = PracticeTopic;
         if (Manifest.CoverSha256 != manifest.CoverSha256) Cover = null;
         Manifest = manifest;
         Topics = topics;
         Tutor.CourseTitle = manifest.Title;
         Review.RefreshCatalog(cards, now);
         var topic = topics.FirstOrDefault(t => t.TopicId == (Study?.Topic.TopicId ?? Tutor.ActiveTopicId));
-        if (topic is null || Study is { } active && topic.Lessons.All(l => l.Id != active.Lesson.Id))
+        if (topic is not null && ReferenceEquals(topic, activeTopic))
         {
-            SelectLesson(topic?.TopicId, null);
+            if (Study is { } unchanged) unchanged.RefreshLesson(manifest, topic, unchanged.Lesson);
+            return;
+        }
+        if (topic is null || Study is { } active && topic.Lessons.All(l => l.Id != active.Lesson.Id)
+            || Study is null && topic.Lessons.Count > 0)
+        {
+            // 原课次被删除时只切换后台的课文。已打开的错题或诊断继续使用自己的题卡。
+            LoadLesson(topic?.TopicId, null);
             return;
         }
         if (Study is { } study)
@@ -127,6 +142,11 @@ public sealed partial class CourseWorkspace
     public void SelectLesson(string? topicId, string? lessonId)
     {
         ReturnToLesson();
+        LoadLesson(topicId, lessonId);
+    }
+
+    private void LoadLesson(string? topicId, string? lessonId)
+    {
         _variant = null;
         var topic = Topics.FirstOrDefault(t => t.TopicId == topicId) ?? Topics.FirstOrDefault();
         if (topic is null)

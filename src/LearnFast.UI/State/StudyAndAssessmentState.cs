@@ -258,6 +258,13 @@ public sealed class StudyPageState
     /// <summary>同一课次刷新时，仅保留位置、内容均没变化的课堂问答，避免旧答案解锁改过的新题。</summary>
     internal void RefreshLesson(CourseManifestPayload manifest, TopicFilePayload topic, LessonPayload lesson)
     {
+        if (ReferenceEquals(Lesson, lesson) && manifest.Language == Manifest.Language)
+        {
+            Manifest = manifest;
+            Topic = topic;
+            if (ActiveCitation is null) ActiveCitationId = null;
+            return;
+        }
         _films.Clear();
         var oldSteps = Lesson.Steps;
         var answers = _answers;

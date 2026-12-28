@@ -74,6 +74,47 @@ public sealed class StudyActivityTests : IDisposable
         Assert.Equal(1, study.ConceptState.ConsecutiveFirstTryCorrect);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddingAReadyTopicKeepsVariantsPreviewAndUnrelatedPractice(bool hasLessons)
+    {
+        var course = await OpenAsync(t => hasLessons ? t : t with { Lessons = [] });
+        var full = course.Manifest;
+        var published = course.Topics;
+        var partial = full with { Topics = [full.Topics[0], full.Topics[1] with { Status = "needs_review" }] };
+        course.RefreshContent(partial, [published[0]], Now);
+        Assert.True(course.NextVariant());
+        var variant = course.Practice[0];
+        variant.InputText = "3.";
+        var preview = course.NextExam;
+        var study = course.Study;
+        var block = study?.Lesson.Steps.SelectMany(s => s).Single(b => b.Type == "film");
+        var playback = study?.Playback(block!);
+        playback?.Seek(17);
+        course.SetPractice([published[0].Exercises[0]], StudyActivity.Mistakes);
+        var temporary = Assert.Single(course.Practice);
+        temporary.InputText = "练习草稿";
+        course.RefreshContent(full, published, Now);
+        Assert.Equal(StudyActivity.Mistakes, course.Activity);
+        Assert.Same(temporary, Assert.Single(course.Practice));
+        Assert.Equal("练习草稿", temporary.InputText);
+        Assert.Same(preview, course.NextExam);
+        Assert.Same(study, course.Study);
+        if (hasLessons)
+        {
+            Assert.Same(playback, study!.Playback(block!));
+            Assert.Equal(17, playback!.Frame);
+            Assert.Same(full, study.Manifest);
+        }
+        course.ReturnToLesson();
+        Assert.Same(variant, course.Practice[0]);
+        Assert.Equal("3.", variant.InputText);
+        var updated = full with { ExamTemplates = [] };
+        course.RefreshContent(updated, published, Now);
+        Assert.NotSame(preview, course.NextExam);
+    }
+
     [Fact]
     public async Task GeneratedPracticeKeepsDraftAndWrongSnapshotWithoutChangingTheExamPool()
     {

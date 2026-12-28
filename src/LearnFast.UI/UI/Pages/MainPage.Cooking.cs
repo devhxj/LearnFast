@@ -347,7 +347,13 @@ public sealed partial class MainPage
         try
         {
             Subscribe<CookProgressEventPayload>(LearnFastDomainConstants.EventChannels.CookProgress,
-                evt => evt.RunId == panel.RunId && panel.ApplyProgressEvent(evt));
+                evt =>
+                {
+                    if (evt.RunId != panel.RunId || !panel.ApplyProgressEvent(evt)) return false;
+                    if (evt.TopicStatus == LearnFastDomainConstants.TopicStatuses.Ready)
+                        AnnouncePublication(id, settled: false);
+                    return true;
+                });
             foreach (var channel in LearnFastDomainConstants.EventChannels.CookStageChannels)
                 Subscribe<CookStageEventPayload>(channel, evt => evt.RunId == panel.RunId && panel.ApplyStageEvent(evt));
             var keys = new List<string> { "plan" };
@@ -408,7 +414,7 @@ public sealed partial class MainPage
                     _examDateInput = string.Empty;
                     _targetDifficulty = null;
                 }
-                RunUiAction(LoadLibraryAsync);
+                if (!approve) RunUiAction(LoadLibraryAsync);
             });
         }
         catch (SourceOriginalChangedException changed)
@@ -450,6 +456,12 @@ public sealed partial class MainPage
                 _cookPresentationPending = false;
                 _cooking = null;
                 cancellation.Dispose();
+                // 暂停、失败、取消也可能已经提交了部分主题。即使末条事件还在排队，也要以磁盘为准。
+                if (approve)
+                {
+                    AnnouncePublication(id, settled: true);
+                    RunUiAction(LoadLibraryAsync);
+                }
                 if (ActiveTabId is TabCookPanel or TabOutline or TabNewCourse or TabIngestReview) _workflowVersion.Value++;
             });
         }

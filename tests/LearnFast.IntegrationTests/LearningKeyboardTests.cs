@@ -77,15 +77,18 @@ public sealed class LearningKeyboardTests
     }
 
     [Theory]
-    [InlineData(460, 660)]
-    [InlineData(1250, 820)]
-    public void IncorrectAnswerUnlocksFollowingPromptAndEnterRevealsItOnlyOnce(int width, int height)
+    [InlineData(460, 660, "en")]
+    [InlineData(460, 660, "ja")]
+    [InlineData(1250, 820, "ko")]
+    [InlineData(1250, 820, "zh-Hans")]
+    public void IncorrectAnswerUnlocksFollowingPromptAndEnterRevealsItOnlyOnce(int width, int height, string culture)
     {
+        using var language = AppStrings.PushScopedCulture(culture);
         var first = Ask(Types.SingleChoice, "0");
         var next = Ask(Types.MultiChoice, "[2]");
         var study = CreateStudy(first, new() { Type = "text", Markdown = string.Join("\n", Enumerable.Repeat("解释正文", 45)) }, next);
         using var ui = new InteractionWindow(width, height);
-        ui.Mount(new MainPage { InitialTab = MainPage.TabStudy, StudyState = study });
+        ui.Mount(new MainPage { InitialTab = MainPage.TabStudy, StudyState = study, InitialLanguage = culture });
         Assert.Equal(ui.Layout.ShowKeyboardShortcutHints, ui.Has(string.Join(" · ",
             AppStrings.Get("exercise.keys_select"), AppStrings.Get("exercise.keys_check"))));
         ui.TypeKey(PhysicalKey.Digit2);

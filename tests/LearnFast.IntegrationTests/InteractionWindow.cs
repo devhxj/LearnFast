@@ -144,14 +144,20 @@ internal ref struct InteractionWindow
     /// <summary>在创建窗口的线程泵送后台工作回调，直到指定的实际控件出现或测试超时。</summary>
     public void WaitFor(string name)
     {
+        var root = Host.Root;
+        WaitUntil(() => root.Accessibility.FindFirstByName(name) is not null, name);
+    }
+
+    public void WaitUntil(Func<bool> ready, string description)
+    {
         var limit = Environment.TickCount64 + 10000;
-        while (!Has(name) && Environment.TickCount64 < limit)
+        while (!ready() && Environment.TickCount64 < limit)
         {
             TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
             Thread.Yield();
             Frame();
         }
-        Assert.True(Has(name), name);
+        Assert.True(ready(), description);
     }
 
     public void Capture(string name, bool compare = false)

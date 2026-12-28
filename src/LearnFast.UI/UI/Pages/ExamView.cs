@@ -21,10 +21,10 @@ public sealed partial class ExamView : Component
 {
     public ExamSessionState? Session { get; init; }
     public ExamPlan? Preview { get; init; }
-    public IReadOnlyList<TopicSummaryPayload> Topics { get; init; } = [];
+    public IReadOnlyList<TopicSummaryPayload> Topics { get; set; } = [];
     public IReadOnlyList<ExamHistoryItem> History { get; set; } = [];
     public int UnreadableExams { get; set; }
-    public CourseManifestPayload? Manifest { get; init; }
+    public CourseManifestPayload? Manifest { get; set; }
     public ISourcePageReader? SourceReader { get; init; }
     public Action<ExamHistoryItem>? OnOpenReport { get; set; }
     public Action? OnPreview { get; set; }

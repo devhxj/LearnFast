@@ -19,7 +19,7 @@ namespace LearnFast.App.UI.Components;
 public sealed partial class LessonVisualView : Component
 {
     public required ContentBlockPayload Block { get; init; }
-    public required CourseManifestPayload Manifest { get; init; }
+    public required CourseManifestPayload Manifest { get; set; }
     public required ThemePalette Palette { get; set; }
     public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
     public ISourcePageReader? SourceReader { get; init; }
@@ -42,7 +42,7 @@ public sealed partial class LessonVisualView : Component
         var p = Palette;
         var plot = Block.Type == LearnFastDomainConstants.BlockTypes.FunctionPlot;
         // 首次 Build 早于 OnMount。切换课文或接纳新的属性时，滑杆与选区也必须跟随内容重置。
-        if (!ReferenceEquals(_boundBlock, Block) || !ReferenceEquals(_boundManifest, Manifest))
+        if (!ReferenceEquals(_boundBlock, Block) || _boundManifest?.Id != Manifest.Id)
         {
             _boundBlock = Block;
             _boundManifest = Manifest;
