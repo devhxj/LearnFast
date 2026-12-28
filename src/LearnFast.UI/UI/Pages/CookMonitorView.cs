@@ -24,7 +24,8 @@ public sealed partial class CookMonitorView : Component
     public Action? OnPause { get; init; }
     public Action? OnResume { get; set; }
     public Action? OnReviewOutline { get; init; }
-    public Action? OnCancel { get; init; }
+    public bool Ending { get; set; }
+    public Action? OnCancel { get; set; }
     public Action<int>? OnChangeConcurrency { get; set; }
     public Action<string>? OnRemoveFailedTopic { get; init; }
     public Action<string>? OnReviewExercises { get; init; }
@@ -74,7 +75,7 @@ public sealed partial class CookMonitorView : Component
                 message += " " + PanelState.PauseReason;
             root.Children.Add(UiPrimitives.AlertBanner(p, message, reason == EndReasons.Completed ? UiTone.Success : UiTone.Info));
         }
-        if (PanelState.IsStopping) root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("cook.stopping"), UiTone.Info));
+        if (PanelState.IsStopping || Ending) root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("cook.stopping"), UiTone.Info));
         else if (!PanelState.IsTerminal) root.Children.Add(BuildControlsBar(p, layout));
         if (PanelState.PendingItems.Count > 0) root.Children.Add(BuildPendingReviewSection(p, layout));
         root.Children.Add(BuildTopicLanes(p, layout));
@@ -131,10 +132,7 @@ public sealed partial class CookMonitorView : Component
 
         var left = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: center;" };
         if (PanelState.IsRunning)
-        {
             left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.pause"), UiButtonVariant.TintWarning, () => OnPause?.Invoke(), compact: true));
-            left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.cancel"), UiButtonVariant.TintDanger, () => OnCancel?.Invoke(), compact: true));
-        }
         else if (PanelState.CanResume)
         {
             var resume = PanelState.PendingItems.Count == 0 ? "cook.resume" : "cook.retry_units";
@@ -144,6 +142,12 @@ public sealed partial class CookMonitorView : Component
         }
         else if (PanelState.EndReason == EndReasons.AwaitingOutlineApproval)
             left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("outline.title"), UiButtonVariant.Success, () => OnReviewOutline?.Invoke(), compact: true));
+
+        if (OnCancel is not null)
+            left.Children.Add(new EndGenerationAction
+            {
+                Key = (PanelState.RunId, PanelState.EndReason), Palette = p, Layout = layout, Confirm = OnCancel
+            });
 
         var stepBtnH = UiDesignTokens.ButtonHeight(layout, compact: true);
         var stepper = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px;" };

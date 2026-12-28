@@ -38,7 +38,9 @@ public sealed partial class MainPage
     private bool _outlineApproved;
     private int _concurrency = 3;
 
-    private IReadOnlyList<CookRunRecordPayload> _pending = [];
+    // 首次检查用资料书签确认删除。进入规划后，离开当前会话的条目必须保留列表加载时的版本。
+    private sealed record PendingRun(CookRunRecordPayload Record, CookRunSnapshot? Snapshot);
+    private IReadOnlyList<PendingRun> _pending = [];
 
     /// <summary>恢复检查、待批准的大纲或已批准的生成进度。重启应用本身不会发送模型请求。</summary>
     public async Task RestoreCookAsync(CookRunRecordPayload run)
@@ -119,7 +121,7 @@ public sealed partial class MainPage
     // 移除仍属大纲编辑，用户可在批准前撤销，不能从监视器直接丢弃课程文件或已确认内容。
     private void AmendOutline(CookPanelState panel, string? removeTopicId = null)
     {
-        if (_cooking is not null || panel != _panel || OutlineEditor is not { } editor || panel.IsTerminal) return;
+        if (_cooking is not null || MaterialsBusy || panel != _panel || OutlineEditor is not { } editor || panel.IsTerminal) return;
         if (removeTopicId is not null)
         {
             if (editor.Draft.Topics.Count <= 1 || !panel.PendingItems.Any(i => i.TopicId == removeTopicId) ||

@@ -23,12 +23,12 @@ public sealed partial class MainPage
         if (run.OutlineEdits is { } edits && OutlineEditor is { } editor &&
             !editor.Restore(edits, run.SourceEdits is not null || versions.Revoked.Count > 0))
             _statusBanner.Value = AppStrings.Get("outline.invalid_draft");
-        _draftSession = new(_runtime!.CourseRepository, run, versions, review, checkpoint, OutlineEditor, (session, saved) => DispatchUi(() =>
+        _draftSession = new(_runtime!.CourseRepository, run, versions, review, checkpoint, OutlineEditor, (session, saved, snapshot) => DispatchUi(() =>
         {
             if (session != _draftSession || _dataRetired || _discardingReview) return;
             if (saved.Record.SourceEdits is not null) _outlineApproved = false;
             // 保留正在确认的同一条目。编辑期间只更新库数据，不让定时保存重建正文和列表。
-            _pending = _pending.Select(item => session.IsFor(item) ? saved.Record : item).ToArray();
+            _pending = _pending.Select(item => session.IsFor(item.Record) ? new PendingRun(saved.Record, snapshot) : item).ToArray();
             if (_confirmDiscard is { } confirming && session.IsFor(confirming)) _confirmDiscard = saved.Record;
             if (saved.ChangedOriginals.Count == 0)
             {
@@ -41,13 +41,13 @@ public sealed partial class MainPage
             _statusBanner.Value = AppStrings.Get("source.original_changed");
             _workflowVersion.Value++;
         }));
-        _pending = _pending.Where(item => !_draftSession.IsFor(item)).Prepend(run).ToArray();
+        _pending = _pending.Where(item => !_draftSession.IsFor(item.Record)).Prepend(new PendingRun(run, checkpoint)).ToArray();
     }
 
     // 定时保存、离页和退出共用同一队列。规划先等待队列排空，再独占资料及运行记录。
     private Task SaveCourseDraft(bool periodic = false, bool planning = false)
     {
-        if (_draftSession is not { } session || _cooking is not null || _dataRetired || _dataRequest is not null || _discardingReview)
+        if (_draftSession is not { } session || _cooking is not null || _dataRetired || _dataRequest is not null || _discardingReview || _endingCook)
             return Task.CompletedTask;
         var previous = session.Pending;
         var save = session.Save(periodic, planning);
@@ -128,7 +128,7 @@ public sealed partial class MainPage
                     _panel = null;
                     runtime.Lifecycle.ActiveCookPanel = null;
                 }
-                if (removed) _pending = _pending.Where(item => item.RunId != run.RunId || item.CourseId != run.CourseId).ToArray();
+                if (removed) RemovePending(run);
                 _workflowVersion.Value++;
                 RunUiAction(LoadLibraryAsync);
             });

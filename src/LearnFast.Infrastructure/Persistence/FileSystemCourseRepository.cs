@@ -38,14 +38,18 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         ListDirectories(ResolveCourseFile(courseId, "sources"));
 
     /// <summary>只枚举宿主运行目录。半成品不作为正式课程打开，恢复必须由用户选择。</summary>
-    public async Task<IReadOnlyList<CookRunRecordPayload>> ListPendingRunsAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<CookRunRecordPayload>> ListPendingRunsAsync(CancellationToken ct = default) =>
+        (await ListPendingSnapshotsAsync(ct).ConfigureAwait(false)).Select(item => item.Record).ToArray();
+
+    /// <summary>课程库保留展示时的主文件版本。结束操作不能重新读取并擅自批准更新后的运行。</summary>
+    public async Task<IReadOnlyList<CookRunSnapshot>> ListPendingSnapshotsAsync(CancellationToken ct = default)
     {
-        var pending = new List<CookRunRecordPayload>();
+        var pending = new List<CookRunSnapshot>();
         foreach (var id in ListDirectories())
         {
             foreach (var runId in ListDirectories(ResolveCourseFile(id, "runs")))
             {
-                var run = await LoadPendingRunAsync(id, runId, ct).ConfigureAwait(false);
+                var run = await LoadPendingSnapshotAsync(id, runId, ct).ConfigureAwait(false);
                 if (run is not null) pending.Add(run);
             }
         }

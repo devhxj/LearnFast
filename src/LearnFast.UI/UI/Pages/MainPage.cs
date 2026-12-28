@@ -477,7 +477,7 @@ public sealed partial class MainPage : Component
                 OnOperationChanged = LeaveInput,
                 OnCreatePlan = CreatePlan,
                 CanRecheck = _runtime?.HasTextModel == true,
-                AwaitingGeneration = _course is { } editing && (_pending.Any(run => run.CourseId == editing.Manifest.Id && run.ApprovedOutline is not null)
+                AwaitingGeneration = _course is { } editing && (_pending.Any(item => item.Record.CourseId == editing.Manifest.Id && item.Record.ApprovedOutline is not null)
                     || _draftCourseId == editing.Manifest.Id && _cooking is not null),
                 OnResolveExercise = ResolveExercise,
                 OnApplyPlan = ApplyPlan,
@@ -913,15 +913,10 @@ public sealed partial class MainPage : Component
             leadingIcon: UiIconKind.Book,
             iconTone: UiTone.Info));
 
-        foreach (var run in _pending)
-        {
-            var title = string.IsNullOrWhiteSpace(run.OutlineEdits?.CourseTitle)
-                ? run.ApprovedOutline?.CourseTitle ?? run.RunId : run.OutlineEdits.CourseTitle;
-            wrap.Children.Add(run.SourceReview is not null
-                ? BuildSourceReviewRow(p, layout, run)
-                : UiPrimitives.Button(p, layout, $"{AppStrings.Get("cook.resume")} · {title}",
-                    UiButtonVariant.TintInfo, () => RunUiAction(() => RestoreCookAsync(run)), enabled: _cooking is null && !MaterialsBusy));
-        }
+        foreach (var item in _pending)
+            wrap.Children.Add(item.Record.SourceReview is not null
+                ? BuildSourceReviewRow(p, layout, item.Record)
+                : BuildPendingCookRow(p, layout, item));
         foreach (var input in _library)
         {
             var id = input.Manifest.Id;
@@ -1169,7 +1164,8 @@ public sealed partial class MainPage : Component
             OnPause = () => StopCook(true),
             OnResume = () => { if (state.CanResume) RunUiAction(() => RunCookAsync(_outlineApproved)); },
             OnReviewOutline = OutlineEditor is null ? null : () => AmendOutline(state),
-            OnCancel = () => StopCook(false),
+            Ending = _endingCook,
+            OnCancel = () => EndFromMonitor(state),
             OnChangeConcurrency = c => { state.MaxWriteConcurrency = c; Volatile.Write(ref _concurrency, c); _workflowVersion.Value++; },
             OnRemoveFailedTopic = topicId => AmendOutline(state, topicId),
             OnReviewExercises = topicId =>

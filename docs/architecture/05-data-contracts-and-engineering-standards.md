@@ -236,6 +236,8 @@
 
 每个单元可处于待处理、进行中、已完成、失败、待人工处理五种状态。大纲等待批准时使用 `awaiting_outline_approval`。运行记录还区分 `paused`、`completed`、`max_iterations`、`timeout`、`cancelled`、`rate_limited`、`failed`，仅 `completed` 和 `cancelled` 关闭恢复入口。
 
+本地结束将 `end_reason` 改为 `cancelled`，更新 `completed_at_utc` 并清空 `pause_reason`、`outline_edits` 和 `source_edits`，保留已批准的大纲、已完成单元和 `usage.json`。主记录提交后追加一个结束事件。旧日志损坏时保留原文件并提示用户，课程库仍以主记录决定能否恢复。
+
 ## 事件与审批
 
 事件经进程内事件总线分发。总线实现 `IBridgeEventSink`，按事件名订阅，绑定界面 `IDispatcher` 后在非界面线程发事件时自动切回界面线程。单个订阅者的异常不影响其他订阅者。

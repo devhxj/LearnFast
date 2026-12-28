@@ -67,7 +67,7 @@ public sealed partial class MainPage
         // 目录枚举和缓存命中的 JSON 反序列化都可能同步完成。批量读取期间不占用 UI 线程。
         var (pending, inputs, warning) = await Task.Run(async () =>
         {
-            var runs = await repo.ListPendingRunsAsync().ConfigureAwait(false);
+            var runs = await repo.ListPendingSnapshotsAsync().ConfigureAwait(false);
             var list = new List<CoursePlanInput>();
             string? error = null;
             foreach (var id in repo.ListCourseIds())
@@ -92,7 +92,7 @@ public sealed partial class MainPage
             _library = inputs;
             var firstLoad = !_libraryLoaded;
             _libraryLoaded = true;
-            _pending = pending;
+            _pending = pending.Select(snapshot => new PendingRun(snapshot.Record, snapshot)).ToArray();
             // 生成任务完成时只更新使用课程列表、计划和日历的页面，保留其他页面的输入与滚动。
             // 首次加载还要通知桌面宿主，供首帧计时使用。真正切换当前课程仍通过 OpenCourseAsync 刷新。
             if (_library.Count > 0 || _course is not null) RefreshPlan(render: false);

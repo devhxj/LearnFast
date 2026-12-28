@@ -1,5 +1,6 @@
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Ingest;
+using LearnFast.Core.Abstractions;
 using LearnFast.Core.Chunking;
 using LearnFast.Infrastructure.Persistence;
 
@@ -8,7 +9,8 @@ namespace LearnFast.App.State;
 /// <summary>检查和大纲编辑共用一条有序的保存队列。回到资料页后，仍以刚写完的大纲版本为基线。</summary>
 /// <remarks>界面只捕获不可变快照。后台独占实际提交版本，直到批准、重排或放弃等待队列完成后再移交。</remarks>
 internal sealed class CourseDraftSession(FileSystemCourseRepository repository, CookRunRecordPayload run, SourceFileVersions versions,
-    IngestReviewState review, CookRunSnapshot? checkpoint, OutlineEditorState? editor, Action<CourseDraftSession, SourceReviewSave> committed)
+    IngestReviewState review, CookRunSnapshot? checkpoint, OutlineEditorState? editor,
+    Action<CourseDraftSession, SourceReviewSave, CookRunSnapshot?> committed)
 {
     private SourceManifestPayload?[] _requested = review.Sources.Select(s => versions.Revoked.Contains(s.SourceId) ? null : s).ToArray();
     private (string? Id, int Page) _cursor = (review.SelectedSourceId, review.SelectedPageNumber);
@@ -37,6 +39,14 @@ internal sealed class CourseDraftSession(FileSystemCourseRepository repository, 
         await Pending.ConfigureAwait(false);
         if (!InitialReview) throw new CookRunChangedException();
         await SourceReviewStore.DiscardAsync(repository, _stored).ConfigureAwait(false);
+    }
+
+    /// <summary>排在已提交保存之后。未保存的编辑已由用户明确放弃，原件错误不阻止结束，主文件版本冲突仍须拒绝。</summary>
+    public async Task<CookCancellation> CancelAsync(IBridgeEventSink sink)
+    {
+        await Pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (InitialReview || _checkpoint is null) throw new CookRunChangedException();
+        return await _checkpoint.CancelAsync(repository, sink).ConfigureAwait(false);
     }
 
     public Task Save(bool periodic, bool planning)
@@ -83,7 +93,7 @@ internal sealed class CourseDraftSession(FileSystemCourseRepository repository, 
             _stored = save.Record;
             _saved = sources;
             _unavailable.UnionWith(save.ChangedOriginals);
-            committed(this, save);
+            committed(this, save, InitialReview ? null : _checkpoint);
             // 先前的保存可能刚撤销确认，而界面通知尚在排队。禁止用规划按钮捕获的旧快照启动模型。
             if (planning && sources.FirstOrDefault(HasStaleOriginal) is { } stale)
                 throw new SourceOriginalChangedException(stale.SourceId);

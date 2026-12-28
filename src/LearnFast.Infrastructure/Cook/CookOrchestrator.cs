@@ -134,15 +134,14 @@ public sealed partial class CookOrchestrator
         var runDir = PathSandbox.ResolveSafePath(courseDir, $"runs/{request.RunId}");
         var runJsonPath = PathSandbox.ResolveSafePath(runDir, "run.json");
         var usageJsonPath = Path.Combine(runDir, "usage.json");
-        var eventsPath = Path.Combine(runDir, "events.jsonl");
 
         var initialCaps = request.CapabilitiesProvider();
         var budget = request.Budget ?? new BudgetLedger(ModelPricing.Unknown);
-        var eventSeq = 0L;
+        using var mutation = CourseMutation.Enter(courseDir);
+        using var events = new CookEventLog(runDir, request.RunId, _eventSink);
         var executedUnits = 0;
         var reusedUnits = 0;
         var roleUsage = new ConcurrentDictionary<string, CookRoleUsagePayload>(StringComparer.Ordinal);
-        var eventLock = new SemaphoreSlim(1, 1);
         var pendingEmits = new ConcurrentBag<Task>();
         var stateLock = new object();
         var stage = Stages.Plan;
@@ -154,10 +153,10 @@ public sealed partial class CookOrchestrator
         bool outlineApproved = false;
 
         void ScheduleEmit<TPayload>(string channel, string kind, string? runKey, TPayload payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo) =>
-            pendingEmits.Add(EmitWithSeqAsync(channel, kind, runKey, _ => payload, typeInfo));
+            pendingEmits.Add(events.AppendAsync(channel, kind, runKey, _ => payload, typeInfo));
 
         Task EmitAsync<TPayload>(string channel, string kind, string? runKey, TPayload payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo) =>
-            EmitWithSeqAsync(channel, kind, runKey, _ => payload, typeInfo);
+            events.AppendAsync(channel, kind, runKey, _ => payload, typeInfo);
 
         Task ReportStageAsync(string next, int total)
         {
@@ -169,7 +168,7 @@ public sealed partial class CookOrchestrator
         }
 
         Task ReportUnitAsync(CookWorkItem item, string status, string? reason = null) =>
-            EmitWithSeqAsync(LearnFastDomainConstants.EventChannels.CookProgress, "progress", item.UnitId,
+            events.AppendAsync(LearnFastDomainConstants.EventChannels.CookProgress, "progress", item.UnitId,
                 seq => new CookProgressEventPayload(request.RunId, seq, stage, item.Kind, item.UnitId, item.TopicId, status,
                     Reason: reason, ExerciseId: item.Exercise?.Id),
                 ContractsJsonContext.Default.CookProgressEventPayload);
@@ -186,26 +185,6 @@ public sealed partial class CookOrchestrator
                 unitStatuses, budget, roleUsage, reason, detail,
                 issues.Values.OrderBy(i => i.UnitId, StringComparer.Ordinal).ToArray(),
                 readyTopics.Keys.Order(StringComparer.Ordinal).ToArray(), stage);
-
-        async Task EmitWithSeqAsync<TPayload>(string channel, string kind, string? runKey, Func<long, TPayload> payloadFactory, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo)
-        {
-            await eventLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-            try
-            {
-                // 在同一串行锁内递增序号并落盘，确保 events.jsonl 序号严格单调且无跳号。
-                var seq = Interlocked.Increment(ref eventSeq);
-                var payload = payloadFactory(seq);
-                var json = JsonSerializer.Serialize(payload, typeInfo);
-                var entry = new CookEventLogEntryPayload(seq, channel, request.RunId, runKey, kind, json, DateTimeOffset.UtcNow.ToString("O"));
-                await AtomicJsonStore.AppendLineAsync(eventsPath, entry, ContractsJsonContext.Default.CookEventLogEntryPayload, CancellationToken.None).ConfigureAwait(false);
-                // 在锁内按落盘顺序投递。没有 UI 调度器时订阅回调同步执行，不能让并行单元同时改动面板。
-                _eventSink?.Publish(channel, payload);
-            }
-            finally
-            {
-                eventLock.Release();
-            }
-        }
 
         // 先提交可恢复状态，再通知前端。终止事件只含稳定的状态码，不把供应商错误正文复制进事件流。
         async Task<CookPipelineResult> StopAsync(string reason, string? detail = null)
@@ -224,19 +203,7 @@ public sealed partial class CookOrchestrator
             }
             var saved = await PersistAsync(reason, detail).ConfigureAwait(false);
             var total = outline?.Topics.Count ?? 0;
-            var channel = reason switch
-            {
-                EndReasons.AwaitingOutlineApproval => Channels.CookApprovalRequired,
-                EndReasons.Cancelled => Channels.CookCancelled,
-                EndReasons.Paused or EndReasons.RateLimited => Channels.CookPaused,
-                _ => Channels.CookFailed
-            };
-            var approval = reason == EndReasons.AwaitingOutlineApproval;
-            var payload = approval
-                ? new CookStageEventPayload(request.RunId, "outline_approval", "pending", 1, 1)
-                : new CookStageEventPayload(request.RunId, stage, reason, readyTopics.Count, total);
-            await EmitAsync(channel, approval ? "approval_required" : reason, approval ? "plan" : null,
-                payload, ContractsJsonContext.Default.CookStageEventPayload).ConfigureAwait(false);
+            await events.ReportStopAsync(saved.Record).ConfigureAwait(false);
             return new(request.RunId, reason, readyTopics.Count, total, reusedUnits, executedUnits, null, outline, detail)
             {
                 OutlineRevision = OutlineApproval.RevisionOf(reuseKeys.GetValueOrDefault("plan"), outline),
@@ -244,12 +211,13 @@ public sealed partial class CookOrchestrator
             };
         }
 
-        using var mutation = CourseMutation.Enter(courseDir);
         try
         {
             // 先核对用户刚刚确认的检查版本，再创建目录或写事件。旧请求不能让已放弃的草稿复活。
             var read = await AtomicJsonStore.ReadAsync(runJsonPath, ContractsJsonContext.Default.CookRunRecordPayload).ConfigureAwait(false);
             var priorRun = read.Value;
+            // 非界面调用方可以省略审批摘要，但同一运行号也不能重启用户已明确结束的任务。
+            if (priorRun?.EndReason == EndReasons.Cancelled) throw new CookRunChangedException();
             if (request.ExpectedRunHash is { } baseline)
             {
                 CookRunSnapshot.AssertCurrent(read, request.CourseId, request.RunId, baseline);
@@ -283,10 +251,6 @@ public sealed partial class CookOrchestrator
                 budget.Restore(usage);
                 foreach (var pair in usage.ByRole) roleUsage[pair.Key] = pair.Value;
             }
-            // 规划、审批和断点续跑共用同一个事件文件，序号取最后一条已持久化记录。
-            if (File.Exists(eventsPath) && File.ReadLines(eventsPath).LastOrDefault(line => !string.IsNullOrWhiteSpace(line)) is { } last)
-                eventSeq = JsonSerializer.Deserialize(last, ContractsJsonContext.Default.CookEventLogEntryPayload)?.Sequence
-                    ?? throw new InvalidDataException("无法恢复课程生成事件序号。");
             // 1. 门禁：仅允许包含已确认资料页的课程进入规划（不变量 3）。
             var confirmedHashes = ReuseKeyCalculator.CollectConfirmedSourceHashes(request.Sources);
             if (confirmedHashes.Count == 0)
@@ -675,12 +639,12 @@ public sealed partial class CookOrchestrator
                         foreach (var exercise in topicPayload.Exercises.Where(e => !ExerciseEligibility.CanPractice(e)))
                         {
                             var reviewKey = $"verdict:{exercise.Id}";
-                            await EmitWithSeqAsync(Channels.CookProgress, "needs_review", reviewKey,
+                            await events.AppendAsync(Channels.CookProgress, "needs_review", reviewKey,
                                 seq => new CookProgressEventPayload(request.RunId, seq, Stages.Assemble, "verdict",
                                     reviewKey, tid, "needs_review", ExerciseId: exercise.Id),
                                 ContractsJsonContext.Default.CookProgressEventPayload).ConfigureAwait(false);
                         }
-                        await EmitWithSeqAsync(
+                        await events.AppendAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,
                             "topic_ready",
                             tid,
@@ -766,8 +730,6 @@ public sealed partial class CookOrchestrator
                     // 事件落盘异常不掩盖主结果。
                 }
             }
-
-            eventLock.Dispose();
         }
     }
 

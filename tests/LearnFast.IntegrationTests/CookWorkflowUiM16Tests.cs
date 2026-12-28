@@ -286,7 +286,7 @@ public sealed class CookWorkflowUiM16Tests
         panel.Begin(Stages.Write);
         panel.ApplyAgentEvent(new("run", "topic:t01:lesson", 1, "end", "cancelled", EndReason: EndReasons.Cancelled));
         if (endReason != null) panel.Finish(endReason);
-        host.Mount(new CookMonitorView { PanelState = panel, Palette = ThemePalette.WarmPaper });
+        host.Mount(new CookMonitorView { PanelState = panel, Palette = ThemePalette.WarmPaper, OnCancel = () => { } });
         host.RunFrame();
         var names = host.Root.Accessibility.Nodes.Select(n => n.Name).ToList();
         Assert.Contains(AppStrings.Get(label), names);
@@ -295,7 +295,8 @@ public sealed class CookWorkflowUiM16Tests
         if (endReason == EndReasons.Cancelled) Assert.Contains(AppStrings.Get("status.cancelled"), names);
         if (running) Assert.Contains(AppStrings.Get("status.draft"), names);
         Assert.Equal(running, names.Contains(AppStrings.Get("cook.pause")));
-        Assert.Equal(running, names.Contains(AppStrings.Get("cook.cancel")));
+        Assert.Equal(!panel.IsTerminal, names.Contains(AppStrings.Get("cook.end")));
+        Assert.DoesNotContain(AppStrings.Get("cook.end_confirm"), names);
         Assert.Equal(endReason == EndReasons.Paused, names.Contains(AppStrings.Get("cook.resume")));
         Assert.Equal(!panel.IsTerminal, names.Contains(AppStrings.Format("cook.concurrency_label", panel.MaxWriteConcurrency)));
     }

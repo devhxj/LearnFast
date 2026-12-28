@@ -35,7 +35,7 @@ public sealed partial class MainPage
     private volatile MaterialRead? _materialRead;
     private bool _savingAttachment;
     private string? _readProgress;
-    private bool MaterialsBusy => _materialRead is not null || _savingAttachment || _discardingReview;
+    private bool MaterialsBusy => _materialRead is not null || _savingAttachment || _discardingReview || _endingCook;
 
     /// <summary>可从进度页、离开页面和窗口卸载触发。已批准的资料提交是独立事务，不能在移动目录后中断。</summary>
     public void CancelMaterialRead()
@@ -49,7 +49,7 @@ public sealed partial class MainPage
     }
 
     private Node BuildReadProgress(ThemePalette palette, AdaptiveLayoutProfile layout) =>
-        UiPrimitives.PageHeader(palette, layout, AppStrings.Get(_savingAttachment || _discardingReview ? "ingest.saving" : "ingest.preparing"),
+        UiPrimitives.PageHeader(palette, layout, AppStrings.Get(_materialRead is null ? "ingest.saving" : "ingest.preparing"),
             _readProgress, _materialRead is null ? null : UiPrimitives.Button(palette, layout,
                 AppStrings.Get("ingest.cancel_read"), UiButtonVariant.Secondary, CancelMaterialRead));
 
