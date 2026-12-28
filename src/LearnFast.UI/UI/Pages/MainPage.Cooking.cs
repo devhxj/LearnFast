@@ -69,7 +69,7 @@ public sealed partial class MainPage
     // 同一时刻只有检查或大纲其中一份会话拥有写入权。切换草稿前等最后一次提交完成。
     private Task SaveCourseDraft() => _outlineSession is null ? SaveSourceReview() : SaveOutline();
 
-    /// <summary>恢复检查点只导航到检查或大纲。重启应用本身不会发送模型请求。</summary>
+    /// <summary>恢复检查、待批准的大纲或已批准的生成进度。重启应用本身不会发送模型请求。</summary>
     public async Task RestoreCookAsync(CookRunRecordPayload run)
     {
         EnsureInitializedFromProps();
@@ -84,10 +84,11 @@ public sealed partial class MainPage
         }
         // 库中按钮可能早于最后一次保存或定稿。重新读取当前版本，目录枚举、图片解码和原件校验都留在后台。
         var repository = runtime.CourseRepository;
-        var (saved, review, cover) = await Task.Run<(CookRunSnapshot?, IngestReviewState?, CourseArtwork?)>(async () =>
+        var config = runtime.LlmConfig;
+        var (saved, review, cover, panel) = await Task.Run<(CookRunSnapshot?, IngestReviewState?, CourseArtwork?, CookPanelState?)>(async () =>
         {
             var snapshot = await repository.LoadPendingSnapshotAsync(run.CourseId, run.RunId);
-            if (snapshot?.Record is not { } current) return (null, null, null);
+            if (snapshot?.Record is not { } current) return (null, null, null, null);
             var art = current.CoverSha256 is null ? null :
                 await CourseArtwork.TryLoadAsync(repository.GetCourseDirectory(current.CourseId), current.CoverSha256);
             var sources = new List<SourceManifestPayload>();
@@ -101,9 +102,19 @@ public sealed partial class MainPage
                 state.SelectedSourceId = bookmark.SourceId;
                 state.SelectedPageNumber = bookmark.PageNumber;
             }
-            return (snapshot, state, art);
+            var progress = new CookPanelState { RunId = current.RunId };
+            if (current.SourceReview is null)
+            {
+                var date = CourseWorkspace.LocalDate(DateTimeOffset.UtcNow);
+                var ledger = await BudgetLedger.OpenAsync(repository, config, current.CourseId, current.RunId, date, preview: true);
+                var manifest = current.OutlineApproved ? await repository.LoadManifestAsync(current.CourseId) : null;
+                var published = manifest?.Topics.Where(t => t.Status == LearnFastDomainConstants.TopicStatuses.Ready)
+                    .Select(t => t.Id).ToHashSet(StringComparer.Ordinal) ?? [];
+                progress.Restore(current, published, ledger.ReadTotals());
+            }
+            return (snapshot, state, art, progress);
         }).ConfigureAwait(false);
-        if (saved is null || review is null) return;
+        if (saved is null || review is null || panel is null) return;
         run = saved.Record;
         DispatchUi(() =>
         {
@@ -120,17 +131,35 @@ public sealed partial class MainPage
             OutlineEditor = run.ApprovedOutline is null ? null :
                 new(run.ApprovedOutline, revision, CourseScaleProfile.Resolve(run.ScaleTier), _review.Sources, _runtime.Validator, cover);
             TrackOutline(saved);
-            _outlineApproved = false;
+            _outlineApproved = run.OutlineApproved && OutlineEditor is not null && run.OutlineEdits is null;
             _concurrency = _runtime.Settings.MaxTopicConcurrency;
-            _panel = new CookPanelState { RunId = run.RunId, MaxWriteConcurrency = _concurrency };
-            if (OutlineEditor is not null)
+            _panel = panel;
+            _panel.MaxWriteConcurrency = _concurrency;
+            if (OutlineEditor is not null && !_outlineApproved)
             {
                 _panel.RegisterOutlineTopics(OutlineEditor.Draft);
                 _panel.Finish(EndReasons.AwaitingOutlineApproval);
             }
             _runtime.Lifecycle.ActiveCookPanel = _panel;
-            NavigateTo(OutlineEditor is null || !_review.CanEnterPlanning() ? TabIngestReview : TabOutline);
+            NavigateTo(OutlineEditor is null || !_review.CanEnterPlanning() ? TabIngestReview :
+                _outlineApproved ? TabCookPanel : TabOutline);
         });
+    }
+
+    // 移除仍属大纲编辑，用户可在批准前撤销，不能从监视器直接丢弃课程文件或已确认内容。
+    private void AmendOutline(CookPanelState panel, string? removeTopicId = null)
+    {
+        if (_cooking is not null || panel != _panel || OutlineEditor is not { } editor || panel.IsTerminal) return;
+        if (removeTopicId is not null)
+        {
+            if (editor.Draft.Topics.Count <= 1 || !panel.PendingItems.Any(i => i.TopicId == removeTopicId) ||
+                panel.CanOpenTopicForEarlyStudy(removeTopicId)) return;
+            editor.RemoveTopic(removeTopicId);
+        }
+        _outlineApproved = false;
+        panel.RegisterOutlineTopics(editor.Draft);
+        panel.Finish(EndReasons.AwaitingOutlineApproval);
+        NavigateTo(TabOutline);
     }
 
     private async Task PickMaterialAsync()
@@ -326,10 +355,7 @@ public sealed partial class MainPage
         void ShowUsage()
         {
             if (budget is null) return;
-            var totals = budget.ReadTotals();
-            panel.TotalInputTokens = totals.InputTokens;
-            panel.TotalOutputTokens = totals.OutputTokens;
-            panel.KnownCostSpent = totals.Cost;
+            panel.ShowUsage(budget.ReadTotals());
         }
         void Subscribe<T>(string channel, Func<T, bool> apply) =>
             subscriptions.Add(runtime.EventBus.Subscribe<T>(channel, evt => DispatchUi(() =>
@@ -349,7 +375,7 @@ public sealed partial class MainPage
                 Subscribe<CookStageEventPayload>(channel, evt => evt.RunId == panel.RunId && panel.ApplyStageEvent(evt));
             var keys = new List<string> { "plan" };
             foreach (var topic in OutlineEditor?.Draft.Topics ?? [])
-                foreach (var lane in new[] { "lesson", "exercises", "cards" }) keys.Add($"topic:{topic.Id}:{lane}");
+                foreach (var lane in new[] { "lesson", "exercises", "cards" }) keys.Add(CookUnitId.ForTopic(topic.Id, lane));
             foreach (var key in keys)
                 subscriptions.Add(runtime.EventBus.Subscribe<CookAgentEventPayload>(LearnFastDomainConstants.EventChannels.CookAgent(key),
                     evt =>
@@ -372,11 +398,7 @@ public sealed partial class MainPage
                 if (reviewing is null && editing is null)
                     foreach (var source in sources) await runtime.CourseRepository.SaveSourceAsync(id, source, CancellationToken.None);
                 var date = CourseWorkspace.LocalDate(DateTimeOffset.UtcNow);
-                var other = config.MaxDailyCost.HasValue
-                    ? await runtime.CourseRepository.ReadOtherRunCostsAsync(date, id, request.RunId, CancellationToken.None) : 0;
-                var pricing = new ModelPricing(config.InputPricePerMillion, config.OutputPricePerMillion,
-                    config.CachedInputPricePerMillion, config.PriceSource, config.PriceVerifiedDate);
-                budget = new BudgetLedger(pricing, config.MaxRunTokens, config.MaxRunCost, config.MaxDailyCost, other, date);
+                budget = await BudgetLedger.OpenAsync(runtime.CourseRepository, config, id, request.RunId, date);
                 var runner = runtime.CreateCookOrchestrator(sources, config);
                 return await runner.RunAsync(request with
                 {

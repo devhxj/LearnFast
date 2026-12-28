@@ -1150,10 +1150,10 @@ public sealed partial class MainPage : Component
             },
             OnPause = () => StopCook(true),
             OnResume = () => { if (state.CanResume) RunUiAction(() => RunCookAsync(_outlineApproved)); },
-            OnReviewOutline = () => NavigateTo(TabOutline),
+            OnReviewOutline = OutlineEditor is null ? null : () => AmendOutline(state),
             OnCancel = () => StopCook(false),
             OnChangeConcurrency = c => { state.MaxWriteConcurrency = c; Volatile.Write(ref _concurrency, c); _workflowVersion.Value++; },
-            OnResolvePending = id => { state.ResolvePendingItem(id); _workflowVersion.Value++; }
+            OnRemoveFailedTopic = topicId => AmendOutline(state, topicId)
         };
     }
 

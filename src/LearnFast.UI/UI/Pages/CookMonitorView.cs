@@ -11,7 +11,7 @@ using EndReasons = LearnFast.Contracts.LearnFastDomainConstants.RunEndReasons;
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>
-/// 双泳道课程生成进度（套色版画课表风格）：5 列等宽阶段进度条、友好中文状态标签、对称课/练双泳道与整齐并发步进。
+/// 生成阶段、预算及课、练、卡和独立审题的实时进度。待处理项必须通过实际重试或编辑解决。
 /// </summary>
 public sealed partial class CookMonitorView : Component
 {
@@ -26,7 +26,7 @@ public sealed partial class CookMonitorView : Component
     public Action? OnReviewOutline { get; init; }
     public Action? OnCancel { get; init; }
     public Action<int>? OnChangeConcurrency { get; set; }
-    public Action<string>? OnResolvePending { get; set; }
+    public Action<string>? OnRemoveFailedTopic { get; init; }
 
     protected override Node Build()
     {
@@ -46,6 +46,14 @@ public sealed partial class CookMonitorView : Component
             costText);
 
         root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("cook.title"), summaryText, leadingIcon: UiIconKind.WaveChart, iconTone: UiTone.Success));
+        var budget = PanelState.Budget;
+        var limits = new List<string>();
+        static string Amount(decimal? value) => value?.ToString("F4") ?? AppStrings.Get("common.unknown");
+        if (budget.RemainingTokens is { } tokens) limits.Add(AppStrings.Format("cook.remaining_tokens", tokens.ToString("N0")));
+        if (budget.RunLimit is { } run) limits.Add(AppStrings.Format("cook.remaining_cost", Amount(budget.RemainingCost), Amount(run)));
+        if (budget.DailyLimit is { } daily) limits.Add(AppStrings.Format("cook.remaining_daily", Amount(budget.RemainingDailyCost), Amount(daily)));
+        if (limits.Count != 0)
+            root.Children.Add(new Text(string.Join("  ·  ", limits)) { Style = $"font-size: 13px; color: {p.MutedInk};" });
         root.Children.Add(BuildStageStrip(p, layout));
         if (PanelState.EndReason is { } reason)
         {
@@ -56,6 +64,9 @@ public sealed partial class CookMonitorView : Component
                 EndReasons.AwaitingOutlineApproval => AppStrings.Get("outline.title"),
                 EndReasons.RateLimited => AppStrings.Get("cook.rate_limited"),
                 EndReasons.Paused => AppStrings.Get("cook.paused"),
+                EndReasons.MaxIterations or EndReasons.Timeout when PanelState.PendingItems.Count > 0 => AppStrings.Get("cook.partial"),
+                EndReasons.MaxIterations => AppStrings.Get("cook.max_iterations"),
+                EndReasons.Timeout => AppStrings.Get("cook.timeout"),
                 _ => AppStrings.Get("cook.interrupted")
             };
             if (PanelState.CanResume && !string.IsNullOrWhiteSpace(PanelState.PauseReason))
@@ -64,8 +75,9 @@ public sealed partial class CookMonitorView : Component
         }
         if (PanelState.IsStopping) root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("cook.stopping"), UiTone.Info));
         else if (!PanelState.IsTerminal) root.Children.Add(BuildControlsBar(p, layout));
+        if (PanelState.PendingItems.Count > 0) root.Children.Add(BuildPendingReviewSection(p, layout));
         root.Children.Add(BuildTopicLanes(p, layout));
-        root.Children.Add(BuildPendingReviewSection(p, layout));
+        if (PanelState.PendingItems.Count == 0) root.Children.Add(BuildPendingReviewSection(p, layout));
         return root;
     }
 
@@ -123,7 +135,12 @@ public sealed partial class CookMonitorView : Component
             left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.cancel"), UiButtonVariant.TintDanger, () => OnCancel?.Invoke(), compact: true));
         }
         else if (PanelState.CanResume)
-            left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.resume"), UiButtonVariant.Success, () => OnResume?.Invoke(), compact: true, icon: UiIconKind.Play));
+        {
+            var resume = PanelState.PendingItems.Count == 0 ? "cook.resume" : "cook.retry_units";
+            left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(resume), UiButtonVariant.Success, () => OnResume?.Invoke(), compact: true, icon: UiIconKind.Play));
+            if (OnReviewOutline is not null)
+                left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.revise_outline"), UiButtonVariant.Secondary, OnReviewOutline, compact: true));
+        }
         else if (PanelState.EndReason == EndReasons.AwaitingOutlineApproval)
             left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("outline.title"), UiButtonVariant.Success, () => OnReviewOutline?.Invoke(), compact: true));
 
@@ -160,10 +177,12 @@ public sealed partial class CookMonitorView : Component
 
             var children = new List<Node>
             {
-                UiPrimitives.EqualGrid(layout.IsCompactPhone ? 1 : 2, 10,
+                UiPrimitives.EqualGrid(layout.IsCompactPhone ? 1 : layout.IsTouchLayout ? 2 : 4, 10,
                 [
                     LaneSlot(p, AppStrings.Get("cook.lane_lesson"), UiIconKind.Book, lane.LessonStatus),
-                    LaneSlot(p, AppStrings.Get("cook.lane_exercise"), UiIconKind.Sparkles, lane.ExerciseStatus)
+                    LaneSlot(p, AppStrings.Get("cook.lane_exercise"), UiIconKind.Sparkles, lane.ExerciseStatus),
+                    LaneSlot(p, AppStrings.Get("cook.lane_cards"), UiIconKind.Cards, lane.CardStatus),
+                    LaneSlot(p, AppStrings.Get("cook.lane_review"), UiIconKind.Check, lane.ReviewStatus)
                 ])
             };
 
@@ -192,14 +211,26 @@ public sealed partial class CookMonitorView : Component
         var children = new List<Node>();
         if (PanelState.PendingItems.Count > 0)
         {
-            var rows = PanelState.PendingItems.Select<PendingReviewItem, Node>(item =>
-                UiPrimitives.AlignedRow(
-                    p,
-                    layout,
-                    item.ItemId,
-                    UiPrimitives.LocalizeStatus(item.Reason),
-                    UiPrimitives.Button(p, layout, AppStrings.Get("cook.mark_resolved"), UiButtonVariant.Secondary, () => OnResolvePending?.Invoke(item.ItemId), compact: true)))
-                .ToList();
+            var rows = new List<Node>();
+            var lanes = PanelState.Lanes;
+            foreach (var group in PanelState.PendingItems.GroupBy(i => i.TopicId))
+            {
+                var lane = lanes.FirstOrDefault(l => l.TopicId == group.Key);
+                var description = string.Join(" · ", group.Select(item => AppStrings.Get(item.Kind switch
+                {
+                    "lesson" => "cook.lane_lesson", "exercises" => "cook.lane_exercise",
+                    "cards" => "cook.lane_cards", _ => "cook.lane_review"
+                }) + " " + AppStrings.Get(item.Reason switch
+                {
+                    EndReasons.Timeout => "cook.timeout", EndReasons.MaxIterations => "cook.max_iterations",
+                    "needs_review" => "cook.disputed", _ => "status.failed"
+                })).Distinct());
+                Node action = PanelState.CanResume && OnRemoveFailedTopic is not null && lanes.Count > 1 && lane?.IsReadyToLearn == false
+                    ? UiPrimitives.Button(p, layout, AppStrings.Get("cook.remove_from_outline"), UiButtonVariant.Secondary,
+                        () => OnRemoveFailedTopic(group.Key), compact: true)
+                    : UiPrimitives.Badge(p, group.Count().ToString(), UiTone.Warning);
+                rows.Add(UiPrimitives.AlignedRow(p, layout, lane?.Title ?? group.Key, description, action));
+            }
             children.Add(UiPrimitives.HairlineList(p, rows));
         }
 
@@ -235,7 +266,7 @@ public sealed partial class CookMonitorView : Component
                         new Text(laneName) { Style = $"font-size: 13px; font-weight: 600; color: {p.Ink};" }
                     }
                 },
-                UiPrimitives.Badge(p, UiPrimitives.LocalizeStatus(status), tone)
+                UiPrimitives.Badge(p, status == "needs_review" ? AppStrings.Get("cook.disputed") : UiPrimitives.LocalizeStatus(status), tone)
             }
         };
     }

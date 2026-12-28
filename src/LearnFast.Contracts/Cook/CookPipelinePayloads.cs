@@ -138,6 +138,11 @@ public sealed record CookRunRecordPayload
     public string? PauseReason { get; init; }
     public Dictionary<string, string> UnitReuseKeys { get; init; } = [];
     public Dictionary<string, string> UnitStatuses { get; init; } = [];
+    /// <summary>尚未通过的生成单元。只保存定位信息和稳定原因码，禁止保存供应商响应及题面。</summary>
+    public IReadOnlyList<CookUnitIssue> UnitIssues { get; init; } = [];
+    /// <summary>已在本次运行写入课程清单的主题。旧检查点可缺省。</summary>
+    public IReadOnlyList<string>? ReadyTopicIds { get; init; }
+    public string? Stage { get; init; }
     public IReadOnlyList<string> SourceIds { get; init; } = [];
     /// <summary>仅在等待首次读取检查时存在。开始规划后由编排器用实际进度替换，不能作为模型或大纲授权。</summary>
     public SourceReviewBookmark? SourceReview { get; init; }
@@ -150,6 +155,23 @@ public sealed record CookRunRecordPayload
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
+}
+
+/// <summary>一次写作、盲审或装配的失败定位。允许从对应大纲条目重试或移除整个主题。</summary>
+public sealed record CookUnitIssue(string TopicId, string UnitId, string Kind, string Reason, string? ExerciseId = null);
+
+/// <summary>写作检查点、事件订阅和进度恢复共用同一套稳定的单元编号。</summary>
+public static class CookUnitId
+{
+    public static string ForTopic(string topicId, string kind) => $"topic:{topicId}:{kind}";
+
+    public static string? TopicOf(string key)
+    {
+        const string prefix = "topic:";
+        if (!key.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var end = key.LastIndexOf(':');
+        return end > prefix.Length ? key[prefix.Length..end] : null;
+    }
 }
 
 /// <summary>同一波次的草稿、证据与复用键一起替换，避免取消时把不同波次的内容拼到一起。</summary>

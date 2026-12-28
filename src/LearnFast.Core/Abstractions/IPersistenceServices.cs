@@ -36,7 +36,11 @@ public sealed record PredictedScoreSummary(
     IReadOnlyList<string> WeakestTopicIds);
 
 /// <summary>单次课程校验问题，包含字段路径与原因码。</summary>
-public sealed record CourseValidationIssue(string Path, string Code, string Message);
+public sealed record CourseValidationIssue(string Path, string Code, string Message)
+{
+    /// <summary>能够单独重交的草稿。装配时按此归属失效，不能从本地化文案或 JSON 路径推测。</summary>
+    public DraftPart? Part { get; init; }
+}
 
 /// <summary>课程校验结果。</summary>
 public sealed record CourseValidationResult(bool IsValid, IReadOnlyList<CourseValidationIssue> Issues);

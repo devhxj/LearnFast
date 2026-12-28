@@ -219,6 +219,8 @@
 
 有大纲的运行还可带 `outline_edits`，只保存原规划版本、课程名、主题列表、是否采用样卷和当前选择的规模。恢复时按 `approved_outline` 的版本验证，术语、公式、证据和样卷仍来自原规划。草稿可以有未填完的标题，不能直接交给写作。保存与批准都先核对打开时的 `run.json` 摘要。批准后由宿主重新校验并清除编辑记录。
 
+开始写作后，`stage` 记录最近阶段，`unit_issues` 按单元编号保存未完成项的主题、类型、原因码和可选题号，`ready_topic_ids` 记录本次确认可先学的主题。旧检查点允许省略这些字段。恢复面板同时核对课程清单的就绪状态，从同一运行的 `usage.json` 读取用量，不回放未校验文本。单元超时和轮次上限不停止其他主题，装配失败按 `CourseValidationIssue.Part` 失效相关草稿。限流、断网和预算保护仍优先停止全局派发。
+
 每个单元可处于待处理、进行中、已完成、失败、待人工处理五种状态。大纲等待批准时使用 `awaiting_outline_approval`。运行记录还区分 `paused`、`completed`、`max_iterations`、`timeout`、`cancelled`、`rate_limited`、`failed`，仅 `completed` 和 `cancelled` 关闭恢复入口。
 
 ## 事件与审批

@@ -7,6 +7,7 @@ using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Chunking;
 using LearnFast.Core.Validation;
+using LearnFast.Infrastructure.Cook;
 using PageStatus = LearnFast.Contracts.LearnFastDomainConstants.SourcePageStatuses;
 using EndReasons = LearnFast.Contracts.LearnFastDomainConstants.RunEndReasons;
 using Stages = LearnFast.Contracts.LearnFastDomainConstants.CookStages;
@@ -296,7 +297,7 @@ public sealed partial class IngestReviewState
         _sources.FindIndex(s => string.Equals(s.SourceId, sourceId, StringComparison.Ordinal));
 }
 
-/// <summary>单主题双泳道监控快照。</summary>
+/// <summary>单主题写作和独立审核的进度。只有宿主确认装配完成后才允许提前学习。</summary>
 public sealed class TopicLaneSnapshot
 {
     public required string TopicId { get; init; }
@@ -304,6 +305,10 @@ public sealed class TopicLaneSnapshot
     public string LessonStatus { get; set; } = "pending";
     public string ExerciseStatus { get; set; } = "pending";
     public string CardStatus { get; set; } = "pending";
+    internal Dictionary<string, string> Reviews { get; } = new(StringComparer.Ordinal);
+    public string ReviewStatus => Reviews.ContainsValue("failed") ? "failed"
+        : Reviews.ContainsValue("needs_review") ? "needs_review"
+        : IsReadyToLearn ? "completed" : Reviews.ContainsValue("running") ? "running" : "pending";
     public string TopicStatus { get; set; } = LearnFastDomainConstants.TopicStatuses.Draft;
     public string LastToolCall { get; set; } = string.Empty;
     public string LastSnippet { get; set; } = string.Empty;
@@ -311,7 +316,7 @@ public sealed class TopicLaneSnapshot
 }
 
 /// <summary>待人工确认或裁决项。</summary>
-public sealed record PendingReviewItem(string ItemId, string TopicId, string Kind, string Reason);
+public sealed record PendingReviewItem(string ItemId, string TopicId, string Kind, string Reason, string? ExerciseId = null);
 
 /// <summary>
 /// 课程生成双泳道进度面板状态机：消费实时事件或回放 <c>events.jsonl</c>，保证严格按序号去重有序、不丢帧不乱序。
@@ -338,10 +343,48 @@ public sealed class CookPanelState
     public long TotalInputTokens { get; set; }
     public long TotalOutputTokens { get; set; }
     public decimal? KnownCostSpent { get; set; }
+    public BudgetTotals Budget { get; private set; }
     public IReadOnlyList<long> AppliedGlobalSequences => _appliedGlobalSequences;
     public IReadOnlyCollection<TopicLaneSnapshot> Lanes => _lanes.Values.OrderBy(l => l.TopicId, StringComparer.Ordinal).ToList();
     public IReadOnlyList<PendingReviewItem> PendingItems => _pendingItems;
     public int ReadyTopicCount => _lanes.Values.Count(l => l.IsReadyToLearn);
+
+    public void ShowUsage(BudgetTotals totals)
+    {
+        Budget = totals;
+        TotalInputTokens = totals.InputTokens;
+        TotalOutputTokens = totals.OutputTokens;
+        KnownCostSpent = totals.Cost;
+    }
+
+    /// <summary>从最后一次提交的波次恢复。事件可能比检查点多出半波，不能据此显示可学或重放模型输出。</summary>
+    internal void Restore(CookRunRecordPayload run, IReadOnlySet<string> published, BudgetTotals totals)
+    {
+        RunId = run.RunId;
+        Begin(run.Stage ?? Stages.Plan);
+        ShowUsage(totals);
+        if (run.ApprovedOutline is { } outline) RegisterOutlineTopics(outline);
+        foreach (var lane in _lanes.Values)
+        {
+            string Status(string kind) => run.UnitStatuses.GetValueOrDefault(CookUnitId.ForTopic(lane.TopicId, kind)) switch
+            {
+                "completed" => "completed", "failed" => "failed", _ => "pending"
+            };
+            lane.LessonStatus = Status("lesson");
+            lane.ExerciseStatus = Status("exercises");
+            lane.CardStatus = Status("cards");
+            if (published.Contains(lane.TopicId) && run.ReadyTopicIds?.Contains(lane.TopicId) != false)
+                lane.TopicStatus = LearnFastDomainConstants.TopicStatuses.Ready;
+        }
+        foreach (var issue in run.UnitIssues)
+        {
+            if (!_lanes.TryGetValue(issue.TopicId, out var lane) || lane.IsReadyToLearn) continue;
+            if (issue.Kind is "review" or "verdict") lane.Reviews[issue.UnitId] = "failed";
+            _pendingItems.Add(new(issue.UnitId, issue.TopicId, issue.Kind, issue.Reason, issue.ExerciseId));
+        }
+        // 异常关机的 running 记录也只提供恢复入口，绝不自动调用模型。
+        Finish(run.EndReason == EndReasons.Running ? EndReasons.Paused : run.EndReason, run.PauseReason);
+    }
 
     /// <summary>开始一次尝试。每次恢复后角色序号重新从头计数，运行文件的全局序号继续递增。</summary>
     public void Begin(string stage)
@@ -352,6 +395,7 @@ public sealed class CookPanelState
         foreach (var lane in _lanes.Values)
         {
             lane.LessonStatus = lane.ExerciseStatus = lane.CardStatus = "pending";
+            lane.Reviews.Clear();
             lane.TopicStatus = LearnFastDomainConstants.TopicStatuses.Draft;
             lane.LastSnippet = lane.LastToolCall = string.Empty;
         }
@@ -376,6 +420,8 @@ public sealed class CookPanelState
             if (lane.LessonStatus == "running") lane.LessonStatus = "pending";
             if (lane.ExerciseStatus == "running") lane.ExerciseStatus = "pending";
             if (lane.CardStatus == "running") lane.CardStatus = "pending";
+            foreach (var key in lane.Reviews.Where(p => p.Value == "running").Select(p => p.Key).ToArray())
+                lane.Reviews.Remove(key);
         }
     }
 
@@ -450,6 +496,9 @@ public sealed class CookPanelState
             case "cards":
                 lane.CardStatus = evt.UnitStatus;
                 break;
+            case "review" or "verdict":
+                lane.Reviews[evt.UnitId] = evt.UnitStatus;
+                break;
         }
 
         if (!string.IsNullOrWhiteSpace(evt.TopicStatus))
@@ -461,10 +510,10 @@ public sealed class CookPanelState
         {
             if (_pendingItems.All(p => p.ItemId != evt.UnitId))
             {
-                _pendingItems.Add(new PendingReviewItem(evt.UnitId, evt.TopicId, evt.UnitKind, evt.UnitStatus));
+                _pendingItems.Add(new(evt.UnitId, evt.TopicId, evt.UnitKind, evt.Reason ?? evt.UnitStatus, evt.ExerciseId));
             }
         }
-        else if (evt.UnitStatus == "completed") ResolvePendingItem(evt.UnitId);
+        else if (evt.UnitStatus == "completed") _pendingItems.RemoveAll(p => p.ItemId == evt.UnitId);
 
         return true;
     }
@@ -484,7 +533,7 @@ public sealed class CookPanelState
 
         _lastAgentSeqByRunKey[evt.RunKey] = evt.Sequence;
 
-        var topicId = ExtractTopicIdFromRunKey(evt.RunKey);
+        var topicId = CookUnitId.TopicOf(evt.RunKey);
         if (topicId is not null)
         {
             if (!_lanes.TryGetValue(topicId, out var lane))
@@ -506,9 +555,6 @@ public sealed class CookPanelState
 
         return true;
     }
-
-    public void ResolvePendingItem(string itemId) =>
-        _pendingItems.RemoveAll(p => string.Equals(p.ItemId, itemId, StringComparison.Ordinal));
 
     /// <summary>按序号排序并回放 <c>events.jsonl</c> 行集合（乱序与重复帧均会被稳定归序去重）。</summary>
     public int ReplayEventsJsonl(IEnumerable<string> jsonLines)
@@ -561,15 +607,4 @@ public sealed class CookPanelState
         return true;
     }
 
-    private static string? ExtractTopicIdFromRunKey(string runKey)
-    {
-        if (!runKey.StartsWith("topic:", StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        var rest = runKey[6..];
-        var colon = rest.IndexOf(':');
-        return colon > 0 ? rest[..colon] : rest;
-    }
 }

@@ -144,6 +144,7 @@ public sealed class CookOrchestrator
         var stateLock = new object();
         var stage = Stages.Plan;
         var readyTopics = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        var issues = new ConcurrentDictionary<string, CookUnitIssue>(StringComparer.Ordinal);
         var reuseKeys = new Dictionary<string, string>(StringComparer.Ordinal);
         var unitStatuses = new Dictionary<string, string>(StringComparer.Ordinal);
         CookOutlinePayload? outline = null;
@@ -164,10 +165,24 @@ public sealed class CookOrchestrator
                 ContractsJsonContext.Default.CookStageEventPayload);
         }
 
-        Task ReportUnitAsync(CookWorkItem item, string status) =>
+        Task ReportUnitAsync(CookWorkItem item, string status, string? reason = null) =>
             EmitWithSeqAsync(LearnFastDomainConstants.EventChannels.CookProgress, "progress", item.UnitId,
-                seq => new CookProgressEventPayload(request.RunId, seq, stage, item.Kind, item.UnitId, item.TopicId, status),
+                seq => new CookProgressEventPayload(request.RunId, seq, stage, item.Kind, item.UnitId, item.TopicId, status,
+                    Reason: reason, ExerciseId: item.Exercise?.Id),
                 ContractsJsonContext.Default.CookProgressEventPayload);
+
+        Task FailUnitAsync(CookWorkItem item, string reason)
+        {
+            lock (stateLock) unitStatuses[item.UnitId] = "failed";
+            issues[item.UnitId] = new(item.TopicId, item.UnitId, item.Kind, reason, item.Exercise?.Id);
+            return ReportUnitAsync(item, "failed", reason);
+        }
+
+        Task<CookRunSnapshot> PersistAsync(string reason, string? detail = null) =>
+            PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, outlineApproved, reuseKeys,
+                unitStatuses, budget, roleUsage, reason, detail,
+                issues.Values.OrderBy(i => i.UnitId, StringComparer.Ordinal).ToArray(),
+                readyTopics.Keys.Order(StringComparer.Ordinal).ToArray(), stage);
 
         async Task EmitWithSeqAsync<TPayload>(string channel, string kind, string? runKey, Func<long, TPayload> payloadFactory, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> typeInfo)
         {
@@ -204,8 +219,7 @@ public sealed class CookOrchestrator
                     ScaleTier = prior.ScaleTier, SavedCoverSha256 = prior.CoverSha256, ModelVersionDigest = prior.ModelVersionDigest
                 };
             }
-            var saved = await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, outlineApproved, reuseKeys,
-                unitStatuses, budget, roleUsage, reason, detail).ConfigureAwait(false);
+            var saved = await PersistAsync(reason, detail).ConfigureAwait(false);
             var total = outline?.Topics.Count ?? 0;
             var channel = reason switch
             {
@@ -403,8 +417,7 @@ public sealed class CookOrchestrator
             }
             else checkpoint = null;
             // 第一波写作也可以被暂停，须先持久化本次批准的大纲和权重。
-            await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
-                unitStatuses, budget, roleUsage, EndReasons.Running, null).ConfigureAwait(false);
+            await PersistAsync(EndReasons.Running).ConfigureAwait(false);
             var existingManifest = await _repository.LoadManifestAsync(request.CourseId, cancellationToken).ConfigureAwait(false);
             var citations = new CookEvidence(outline, request.Sources, checkpoint?.Citations ?? existingManifest?.Citations);
             var topicStates = new ConcurrentDictionary<string, TopicWorkState>(StringComparer.Ordinal);
@@ -425,16 +438,16 @@ public sealed class CookOrchestrator
                 // 不纳入大纲其他主题，局部调整仍能复用未改动的写作单元。
                 var inputHash = ReuseKeyCalculator.ComputeTextSha256(planReuseKey + "\n" +
                     JsonSerializer.Serialize(t, ContractsJsonContext.Default.CookOutlineTopicPayload));
-                EnqueueWork(new CookWorkItem("lesson", t.Id, $"topic:{t.Id}:lesson", 100, inputHash));
+                EnqueueWork(new CookWorkItem("lesson", t.Id, CookUnitId.ForTopic(t.Id, "lesson"), 100, inputHash));
                 // 只有练习生成受获批样卷题型影响。取消模板时课与卡仍可复用。
                 var requestedTypes = outline.ExamTemplate?.Sections
                     .Where(section => ExamPlanner.CoversTopic(section, t.Id))
                     .Select(section => section.ExerciseType).OfType<string>().Distinct(StringComparer.Ordinal).ToArray() ?? [];
                 var exerciseHash = requestedTypes.Length == 0 ? inputHash :
                     ReuseKeyCalculator.ComputeTextSha256(inputHash + "\n" + string.Join(',', requestedTypes));
-                EnqueueWork(new CookWorkItem("exercises", t.Id, $"topic:{t.Id}:exercises", 100, exerciseHash,
+                EnqueueWork(new CookWorkItem("exercises", t.Id, CookUnitId.ForTopic(t.Id, "exercises"), 100, exerciseHash,
                     RequestedTypes: requestedTypes));
-                EnqueueWork(new CookWorkItem("cards", t.Id, $"topic:{t.Id}:cards", 100, inputHash));
+                EnqueueWork(new CookWorkItem("cards", t.Id, CookUnitId.ForTopic(t.Id, "cards"), 100, inputHash));
             }
 
             void EnqueueWork(CookWorkItem item)
@@ -582,11 +595,16 @@ public sealed class CookOrchestrator
                         return;
                     }
 
-                    if (outcome.EndReason != LearnFastDomainConstants.RunEndReasons.Completed)
+                    if (outcome.EndReason is EndReasons.MaxIterations or EndReasons.Timeout)
                     {
-                        lock (stateLock) unitStatuses[item.UnitId] = "failed";
-                        await ReportUnitAsync(item, "failed").ConfigureAwait(false);
-                        RecordFatalStop(outcome.EndReason, outcome.ErrorMessage ?? item.UnitId);
+                        // 单角色用尽修复次数或时间只阻止本主题发布。全局额度、限流、网络错误仍立即停派。
+                        await FailUnitAsync(item, outcome.EndReason).ConfigureAwait(false);
+                        return;
+                    }
+                    if (outcome.EndReason != EndReasons.Completed)
+                    {
+                        await FailUnitAsync(item, outcome.EndReason).ConfigureAwait(false);
+                        RecordFatalStop(outcome.EndReason, null);
                         return;
                     }
 
@@ -607,12 +625,13 @@ public sealed class CookOrchestrator
                 var snapshot = new CookDraftCheckpoint(topicStates.ToDictionary(k => k.Key, k => k.Value.ToTopicFilePayload()),
                     citations.Checkpoint(), reuseKeys, unitStatuses);
                 await AtomicJsonStore.WriteAsync(draftFile, snapshot, ContractsJsonContext.Default.CookDraftCheckpoint, 1, 1).ConfigureAwait(false);
-                await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
-                    unitStatuses, budget, roleUsage, EndReasons.Running, null).ConfigureAwait(false);
+                await PersistAsync(EndReasons.Running).ConfigureAwait(false);
 
                 // 每波结束后立即检查是否已有主题完成写作+复核，达成者先写盘并标 ready「可先学」。
-                foreach (var (tid, state) in topicStates)
+                foreach (var entry in outline.Topics)
                 {
+                    var tid = entry.Id;
+                    var state = topicStates[tid];
                     if (!readyTopics.ContainsKey(tid) && state.IsReadyToPublish())
                     {
                         await ReportStageAsync(Stages.Assemble, outline.Topics.Count).ConfigureAwait(false);
@@ -622,7 +641,21 @@ public sealed class CookOrchestrator
                             manifest.Citations.Keys.ToHashSet(StringComparer.Ordinal), publishedIds, scale: scale);
                         if (!validation.IsValid)
                         {
-                            RecordFatalStop("failed", validation.Issues[0].Message);
+                            // 单份草稿合法仍可能跨主题重号或引用另一单元不存在的题。只失效所属单元，
+                            // 同步改写复用检查点，防止下次恢复反复装配完全相同的坏草稿。
+                            var parts = validation.Issues.Select(i => i.Part).Distinct().ToArray();
+                            foreach (var part in parts.Contains(null) ? Enum.GetValues<DraftPart>() : parts.OfType<DraftPart>())
+                            {
+                                var kind = part switch
+                                {
+                                    DraftPart.Lesson => "lesson", DraftPart.Exercises => "exercises",
+                                    DraftPart.Cards => "cards", _ => throw new ArgumentOutOfRangeException()
+                                };
+                                state.InvalidateUnit(kind);
+                                await FailUnitAsync(new(kind, tid, CookUnitId.ForTopic(tid, kind), 0, ""), EndReasons.Failed).ConfigureAwait(false);
+                            }
+                            await AtomicJsonStore.WriteAsync(draftFile, snapshot, ContractsJsonContext.Default.CookDraftCheckpoint, 1, 1).ConfigureAwait(false);
+                            await PersistAsync(EndReasons.Running).ConfigureAwait(false);
                             continue;
                         }
                         await _repository.SaveTopicAsync(request.CourseId, topicPayload, expectedBaselineHash: null, cancellationToken).ConfigureAwait(false);
@@ -630,8 +663,7 @@ public sealed class CookOrchestrator
                         readyTopics[tid] = 0;
                         // 先落主题，再提交含对应引用的清单，最后通知 UI。下一波取消仍可从上个已完成的主题继续。
                         await _repository.SaveManifestAsync(BuildManifest(), cancellationToken: cancellationToken).ConfigureAwait(false);
-                        await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, true, reuseKeys,
-                            unitStatuses, budget, roleUsage, EndReasons.Running, null).ConfigureAwait(false);
+                        await PersistAsync(EndReasons.Running).ConfigureAwait(false);
 
                         await EmitWithSeqAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,
@@ -649,6 +681,8 @@ public sealed class CookOrchestrator
                 }
             }
 
+            if (issues.Values.OrderBy(i => i.UnitId, StringComparer.Ordinal).FirstOrDefault() is { } first)
+                return await StopAsync(first.Reason).ConfigureAwait(false);
             if (readyTopics.Count != outline.Topics.Count)
                 return await StopAsync(EndReasons.Failed, "仍有主题未通过完整校验。").ConfigureAwait(false);
 
@@ -664,8 +698,7 @@ public sealed class CookOrchestrator
                 commitSha = _git.CommitCourseSnapshot(courseDir, $"cook: finalize run {request.RunId} ({readyTopics.Count}/{outline.Topics.Count} topics ready)");
             }
 
-            await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, outlineApproved: true, reuseKeys, unitStatuses, budget, roleUsage,
-                LearnFastDomainConstants.RunEndReasons.Completed, null).ConfigureAwait(false);
+            await PersistAsync(EndReasons.Completed).ConfigureAwait(false);
 
             await EmitAsync(
                 LearnFastDomainConstants.EventChannels.CookCompleted,
@@ -688,7 +721,18 @@ public sealed class CookOrchestrator
             var saved = (await AtomicJsonStore.ReadAsync(runJsonPath, ContractsJsonContext.Default.CookRunRecordPayload).ConfigureAwait(false)).Value;
             outline = saved?.ApprovedOutline;
             outlineApproved = saved?.OutlineApproved == true;
-            request = request with { SavedCoverSha256 = saved?.CoverSha256 };
+            // 使用最后一次完整落盘的同一个对象，避免早于批准的暂停清空大纲手稿或混用新旧规模。
+            if (saved is not null)
+            {
+                request = request with
+                {
+                    PreviousRecord = saved, SavedCoverSha256 = saved.CoverSha256, ScaleTier = saved.ScaleTier,
+                    ModelVersionDigest = saved.ModelVersionDigest
+                };
+                issues.Clear();
+                foreach (var issue in saved.UnitIssues) issues[issue.UnitId] = issue;
+                foreach (var id in saved.ReadyTopicIds ?? []) readyTopics[id] = 0;
+            }
             reuseKeys = saved?.UnitReuseKeys ?? [];
             unitStatuses = saved?.UnitStatuses ?? [];
             return await StopAsync(reason).ConfigureAwait(false);
@@ -936,7 +980,10 @@ public sealed class CookOrchestrator
         BudgetLedger budget,
         ConcurrentDictionary<string, CookRoleUsagePayload> roleUsage,
         string endReason,
-        string? pauseReason)
+        string? pauseReason,
+        IReadOnlyList<CookUnitIssue> issues,
+        IReadOnlyList<string> readyTopicIds,
+        string stage)
     {
         var runRecord = new CookRunRecordPayload
         {
@@ -955,6 +1002,9 @@ public sealed class CookOrchestrator
             SourceIds = request.Sources.Select(source => source.SourceId).ToArray(),
             UnitReuseKeys = reuseKeys,
             UnitStatuses = unitStatuses,
+            UnitIssues = issues,
+            ReadyTopicIds = readyTopicIds,
+            Stage = stage,
             ApprovedOutline = outline,
             // 成功批准会创建新的大纲对象。只有回到同一份待编辑规划时才保留未提交的输入。
             OutlineEdits = !EndReasons.IsTerminal(endReason) && ReferenceEquals(request.PreviousRecord?.ApprovedOutline, outline)
@@ -1069,6 +1119,11 @@ public sealed class CookOrchestrator
         public void CompleteUnit(string kind)
         {
             lock (_lock) _completed.Add(kind);
+        }
+
+        public void InvalidateUnit(string kind)
+        {
+            lock (_lock) _completed.Remove(kind);
         }
 
         public void ReplaceAnswer(ExercisePayload corrected)

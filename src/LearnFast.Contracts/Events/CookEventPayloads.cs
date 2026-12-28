@@ -17,7 +17,9 @@ public sealed record CookProgressEventPayload(
     string UnitId,
     string TopicId,
     string UnitStatus,
-    string? TopicStatus = null);
+    string? TopicStatus = null,
+    string? Reason = null,
+    string? ExerciseId = null);
 
 /// <summary>代理运行器向外发射的单条流式事件。</summary>
 public sealed record CookAgentEventPayload(

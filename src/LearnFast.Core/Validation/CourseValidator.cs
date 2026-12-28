@@ -92,10 +92,13 @@ public sealed partial class CourseValidator : ICourseValidator
 
         var exercises = scale?.Exercises ?? new CountRange(_limits.MinExercises, _limits.MaxExercises);
         var cards = scale?.Cards ?? new CountRange(_limits.MinCards, _limits.MaxCards);
-        if (part is null or DraftPart.Exercises && !exercises.Contains(topic.Exercises.Count))
-            issues.Add(new("$.exercises", "exercise_count_out_of_range", $"每主题须提交 {exercises} 道题。"));
-        if (part is null or DraftPart.Cards && !cards.Contains(topic.Cards.Count))
-            issues.Add(new("$.cards", "card_count_out_of_range", $"每主题须提交 {cards} 张卡。"));
+        // 按校验阶段给错误附上可重交的草稿归属，包含引用、媒体和判分等深层校验返回的错误。
+        var firstUnassigned = issues.Count;
+        void AssignPart(DraftPart owner)
+        {
+            for (; firstUnassigned < issues.Count; firstUnassigned++)
+                issues[firstUnassigned] = issues[firstUnassigned] with { Part = owner };
+        }
         if (part is null or DraftPart.Lesson && scale is not null)
         {
             if (!scale.Lessons.Contains(topic.Lessons.Count))
@@ -160,7 +163,11 @@ public sealed partial class CourseValidator : ICourseValidator
             }
         }
 
+        AssignPart(DraftPart.Lesson);
+
         // 2. 练习校验（结构、ID 唯一、引用、去重、防泄答案、容差、答案自检）
+        if (part is null or DraftPart.Exercises && !exercises.Contains(topic.Exercises.Count))
+            issues.Add(new("$.exercises", "exercise_count_out_of_range", $"每主题须提交 {exercises} 道题。"));
         var seenExerciseIds = new HashSet<string>(StringComparer.Ordinal);
         var seenFingerprints = existingExerciseFingerprints is null
             ? new HashSet<string>(StringComparer.Ordinal)
@@ -243,7 +250,11 @@ public sealed partial class CourseValidator : ICourseValidator
             }
         }
 
+        AssignPart(DraftPart.Exercises);
+
         // 3. 闪卡校验
+        if (part is null or DraftPart.Cards && !cards.Contains(topic.Cards.Count))
+            issues.Add(new("$.cards", "card_count_out_of_range", $"每主题须提交 {cards} 张卡。"));
         var seenCardIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < topic.Cards.Count; i++)
         {
@@ -283,6 +294,8 @@ public sealed partial class CourseValidator : ICourseValidator
             }
         }
 
+        AssignPart(DraftPart.Cards);
+
         // 课、题、卡分别提交，只有装配时才拥有完整的跨单元引用集合。
         if (part is null && scale is not null)
         {
@@ -293,6 +306,7 @@ public sealed partial class CourseValidator : ICourseValidator
             }
         }
 
+        AssignPart(DraftPart.Lesson);
         if (issues.Count == 0 && accepted is not null)
         {
             accepted.Lessons.UnionWith(seenLessonIds);

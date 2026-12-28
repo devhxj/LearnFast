@@ -1,5 +1,8 @@
 using LearnFast.Contracts;
 using LearnFast.Contracts.Cook;
+using LearnFast.Contracts.Serialization;
+using LearnFast.Core.Security;
+using LearnFast.Infrastructure.Persistence;
 
 namespace LearnFast.Infrastructure.Cook;
 
@@ -19,7 +22,14 @@ public sealed record ModelPricing(
 public sealed record BudgetDecision(bool Allowed, string? PauseReason = null);
 
 /// <summary>同一时刻的运行面板读数。单价未配置或历史调用无法计价时费用为 null。</summary>
-public readonly record struct BudgetTotals(long InputTokens, long OutputTokens, decimal? Cost);
+public readonly record struct BudgetTotals(long InputTokens, long OutputTokens, decimal? Cost)
+{
+    public long? RemainingTokens { get; init; }
+    public decimal? RunLimit { get; init; }
+    public decimal? RemainingCost { get; init; }
+    public decimal? DailyLimit { get; init; }
+    public decimal? RemainingDailyCost { get; init; }
+}
 
 /// <summary>
 /// 课程生成任务预算账本（V13）：同时管控单次运行（轮次、Token、金额）与可选全局每日金额上限。
@@ -61,11 +71,44 @@ public sealed class BudgetLedger
     public bool HasUnknownPriceUsage { get; private set; }
     public string PriceSource => _pricing.Source;
 
+    /// <summary>只读预览与执行使用相同的限额和本地日期。执行时由编排器在写锁内恢复本次账本。</summary>
+    public static async Task<BudgetLedger> OpenAsync(FileSystemCourseRepository repository, LlmProviderConfigPayload config,
+        string courseId, string runId, string date, bool preview = false, CancellationToken ct = default)
+    {
+        var other = config.MaxDailyCost.HasValue
+            ? await repository.ReadOtherRunCostsAsync(date, courseId, runId, ct).ConfigureAwait(false) : 0;
+        var pricing = new ModelPricing(config.InputPricePerMillion, config.OutputPricePerMillion,
+            config.CachedInputPricePerMillion, config.PriceSource, config.PriceVerifiedDate);
+        var ledger = new BudgetLedger(pricing, config.MaxRunTokens, config.MaxRunCost, config.MaxDailyCost, other, date);
+        if (preview)
+        {
+            PathSandbox.ValidateSafeIdentifier(runId, nameof(runId));
+            var path = PathSandbox.ResolveSafePath(repository.GetCourseDirectory(courseId), $"runs/{runId}/usage.json");
+            if ((await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.CookUsageSummaryPayload, ct).ConfigureAwait(false)).Value is { } saved)
+            {
+                if (saved.RunId != runId) throw new InvalidDataException(nameof(saved.RunId));
+                ledger.Restore(saved);
+            }
+        }
+        return ledger;
+    }
+
     /// <summary>在同一把锁下读取并行角色的 Token 与费用，避免混用两次记账或读到更新中的 decimal。</summary>
     public BudgetTotals ReadTotals()
     {
         lock (_gate)
-            return new(TotalInputTokens, TotalOutputTokens, _pricing.IsKnown && !HasUnknownPriceUsage ? KnownCostSpent : null);
+        {
+            var spent = _pricing.IsKnown && !HasUnknownPriceUsage ? KnownCostSpent : null;
+            return new(TotalInputTokens, TotalOutputTokens, spent)
+            {
+                RemainingTokens = _maxRunTokens is { } tokens ? Math.Max(0, tokens - TotalInputTokens - TotalOutputTokens) : null,
+                RunLimit = _maxRunCost,
+                RemainingCost = _maxRunCost is { } cost && spent.HasValue ? Math.Max(0, cost - spent.Value) : null,
+                DailyLimit = _maxDailyCost,
+                RemainingDailyCost = _maxDailyCost is { } daily && spent.HasValue
+                    ? Math.Max(0, daily - _dailyCostSpentBeforeRun - _dailyCosts.GetValueOrDefault(_date)) : null
+            };
+        }
     }
 
     /// <summary>以持久化账本为准。恢复同一实例时覆盖计数，审批、暂停和重开都不会重复扣费。</summary>
