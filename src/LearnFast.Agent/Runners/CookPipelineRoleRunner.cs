@@ -66,12 +66,17 @@ public sealed class CookPipelineRoleRunner : ICookDraftExecutor
             "submit_outline" => $"规划 {scale.Topics} 个主题，权重 {CourseScaleProfile.TopicWeight}。每个主题带 source_refs，公式表每项带 refs。",
             "submit_lesson" => $"本主题写 {scale.Lessons} 课，共 {scale.Blocks} 块。至少 {scale.MinVisuals} 个可视化块。" +
                 "每课使用 steps 二维数组，每个教学块带 refs。块类型有 text(markdown)、heading(text)、formula(latex)、" +
-                "ask(kind=single_choice,options,answer)，可视化块有 function_plot(expression,x_min,x_max)、" +
+                "ask(prompt,kind,answer)，单选 single_choice 和多选 multi_choice 带 options，答案为零基序号或序号数组，" +
+                "数值 numeric 用有限数值答案，可附 unit、tolerance。可视化块有 function_plot(expression,x_min,x_max)、" +
                 "diagram(kind=primitives,primitives)、diagram(kind=mermaid,mermaid)、film(primitives,scenes)。" +
                 "资料图用 diagram(kind=image,image_ref)，image_ref 必须属于该块 refs。曲线可附 parameters 滑杆数组，" +
                 "每项含单字母 name、min、max、value、step。动画每幕 focus 必须是本块内的 part_id。",
-            "submit_exercises" => $"本主题出 {scale.Exercises} 道练习，每题带 refs。题型可用 single_choice、multi_choice、" +
-                "true_false、numeric、short_answer、expression，选项答案从 0 编号。",
+            "submit_exercises" => $"本主题出 {scale.Exercises} 道练习，每题带 refs、解析 solution 和 2 到 3 条不泄露答案的 hints。" +
+                $"题型可用 {string.Join('、', LearnFastDomainConstants.ExerciseTypes.All)}。选项答案从 0 编号。" +
+                "排序题 options 按题面顺序给出，answer 是全部索引排列。匹配和图上标注以对象保存键值，" +
+                "标注题用 primitives 画图，label_targets 的 part_id 各绑定一个可见部件，答案对象用相同的键。题干不引用私有编号。" +
+                "预测题 prediction_sample_points 是递增的横坐标，answer 是等长的有限纵坐标数组，prediction_y_range 给出公开纵轴上下界 min、max。" +
+                "开放题给出 rubric_criteria，每项含 id、title、max_points。",
             "submit_cards" => $"本主题出 {scale.Cards} 张闪卡，每卡带 refs。front 是问题，back 是完整解答。" +
                 "填空句用 cloze 文本片段数组，待回忆的关键词标记 hidden=true，其余片段保持可见。" +
                 "front_media、back_media 可带 latex，有图的资料页可用本卡 refs 中的编号作为 image_ref。",

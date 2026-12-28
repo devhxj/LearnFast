@@ -80,6 +80,29 @@ internal ref struct InteractionWindow
 
     public void Click(Point point) => Press(point, 20);
 
+    /// <summary>每个采样点单独过一帧，覆盖组件重建时手势是否中断。</summary>
+    public void Drag(Point from, Point to, params Point[] via)
+    {
+        _window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1,
+            from, PointerButtons.Left, PointerButtons.Left, default, TimeSpan.FromMilliseconds(_clock += 20)));
+        Frame();
+        foreach (var point in via)
+        {
+            _window.SendPointer(new RawPointerEvent(RawPointerEventType.Move, PointerType.Mouse, 1,
+                point, PointerButtons.None, PointerButtons.Left, default, TimeSpan.FromMilliseconds(_clock += 20)));
+            Frame();
+        }
+        _window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1,
+            to, PointerButtons.Left, PointerButtons.None, default, TimeSpan.FromMilliseconds(_clock += 20)));
+        Frame();
+    }
+
+    public void TypeFocused(string content)
+    {
+        _window.SendText(content);
+        Frame();
+    }
+
     public void Press(Point point, int milliseconds)
     {
         _window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1,

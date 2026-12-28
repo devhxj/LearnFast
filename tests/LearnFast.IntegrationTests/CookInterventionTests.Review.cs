@@ -131,6 +131,64 @@ public sealed partial class CookInterventionTests
     }
 
     [Fact]
+    public async Task BlindReviewReceivesPublicGeometryPairKeysAndSamplesWithNoPrivateAnswers()
+    {
+        using var app = Open();
+        var expected = new Dictionary<string, string>();
+        var prompts = new Dictionary<string, string>();
+        var probe = new Probe(app)
+        {
+            ReviewAnswer = request =>
+            {
+                if (!expected.TryGetValue(request.RunKey, out var response)) return null;
+                prompts.Add(request.RunKey, request.UserPrompt);
+                return new() { ExerciseId = request.RunKey["review:".Length..], Answer = response };
+            },
+            AfterSubmit = session =>
+            {
+                if (expected.Count > 0 || session.ExercisesDraft is not { } draft) return;
+                var items = draft.Exercises.ToArray();
+                items[0] = items[0] with
+                {
+                    Type = LearnFastDomainConstants.ExerciseTypes.DiagramLabeling, Prompt = "给两个部件命名", Options = null,
+                    Primitives = [new("circle", [13, 24, 4], "private_id", "private_label"), new("line", [-5, 0, 3, 1], "part")],
+                    LabelTargets = [new("part", "private_key"), new("private_id", "private_key_two")],
+                    Answer = JsonElement.Parse("""{"private_id":"private_key_two","part":"private_key"}"""), Solution = "private_explanation"
+                };
+                items[1] = items[1] with
+                {
+                    Type = LearnFastDomainConstants.ExerciseTypes.CurvePrediction, Prompt = "预测第三个峰值", Options = null,
+                    PredictionSamplePoints = [3, 7, 11], PredictionYRange = new(-1, 3),
+                    Answer = JsonElement.Parse("[1.789,1.888,2.189]"), Solution = "private_explanation"
+                };
+                items[2] = items[2] with
+                {
+                    Type = LearnFastDomainConstants.ExerciseTypes.Matching, Prompt = "填写配对", Options = null,
+                    Answer = JsonElement.Parse("""{"visible_key":"private_value"}"""), Solution = "private_explanation"
+                };
+                expected.Add("review:" + items[0].Id, "P2:private_key_two,P1:private_key");
+                expected.Add("review:" + items[1].Id, "1.789,1.888,2.189");
+                expected.Add("review:" + items[2].Id, "visible_key:private_value");
+                session.RecordExercisesDraft(draft with { Exercises = items });
+            }
+        };
+        var result = await probe.Runner.RunAsync(await SeedAsync(app), Ct);
+        Assert.True(result.EndReason == End.Completed, result.PauseReason);
+        Assert.Equal(3, prompts.Count);
+        Assert.All(prompts.Values, prompt =>
+        {
+            Assert.DoesNotContain("private_", prompt);
+            Assert.DoesNotContain("1.789", prompt);
+        });
+        Assert.Contains(prompts.Values, p => p.Contains("P2") && p.Contains("[13,24,4]"));
+        Assert.Contains(prompts.Values, p => p.Contains("[3,7,11]") && p.Contains("[-1, 3]"));
+        Assert.Contains(prompts.Values, p => p.Contains("visible_key"));
+        Assert.DoesNotContain(probe.Requests, k => k.StartsWith("verdict:", StringComparison.Ordinal));
+        var (_, topics) = await CourseWorkspace.ReadContentAsync(app.CourseRepository, "course");
+        Assert.All(topics.SelectMany(t => t.Exercises), ex => Assert.Equal("verified", ex.Review.Status));
+    }
+
+    [Fact]
     public async Task OpenQuestionsUseTheirRubricAndAreNeverSentToTheBlindAnswerRole()
     {
         using var app = Open();

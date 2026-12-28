@@ -29,6 +29,8 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(FilmScenePayload))]
 [JsonSerializable(typeof(ExercisePayload))]
 [JsonSerializable(typeof(int[]))]
+[JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(IReadOnlyList<DiagramPartPayload>))]
 [JsonSerializable(typeof(double[]))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(VariableDomainPayload))]

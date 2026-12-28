@@ -87,6 +87,11 @@ public sealed record ContentBlockPayload
     public string? Prompt { get; init; }
     public IReadOnlyList<string>? Options { get; init; }
     public JsonElement? Answer { get; init; }
+    /// <summary>课内数值问答沿用练习的相对容差与单位换算规则。旧单选块不写入这些字段。</summary>
+    public double? Tolerance { get; init; }
+    public string? Unit { get; init; }
+    public Dictionary<string, double>? UnitTable { get; init; }
+    public bool? IsApproximateData { get; init; }
     public Dictionary<string, string>? Diagnosis { get; init; }
     public IReadOnlyList<string> Refs { get; init; } = [];
     public string? Expression { get; init; }
@@ -154,7 +159,12 @@ public sealed record ExercisePayload
     public TemplateInstancePayload? TemplateInstance { get; init; }
     public IReadOnlyList<RubricCriterionPayload>? RubricCriteria { get; init; }
     public IReadOnlyList<DiagramLabelTargetPayload>? LabelTargets { get; init; }
+    /// <summary>图上标注的封闭原语。锚点的原始名称与标签不属于公开题面。</summary>
+    public IReadOnlyList<DiagramPartPayload>? Primitives { get; init; }
+    /// <summary>预测曲线的公开横坐标，严格递增。答案数组只存对应的纵坐标。</summary>
     public IReadOnlyList<double>? PredictionSamplePoints { get; init; }
+    /// <summary>画板的公开纵轴范围。旧题未声明时仍可逐点填写任意有限数值。</summary>
+    public PredictionRangePayload? PredictionYRange { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
@@ -165,6 +175,9 @@ public sealed record RubricCriterionPayload(string Id, string Title, double MaxP
 
 /// <summary>图上标注题目标锚点（绑定封闭绘图原语的 <c>part_id</c>，二期 M2.3）。</summary>
 public sealed record DiagramLabelTargetPayload(string PartId, string Label);
+
+/// <summary>预测图的纵轴范围，两个端点都可绘制。</summary>
+public sealed record PredictionRangePayload(double Min, double Max);
 
 /// <summary>表达式题变量的采样定义域。</summary>
 public sealed record VariableDomainPayload

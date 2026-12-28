@@ -129,7 +129,8 @@ public sealed partial class ExamView : Component
             var details = rep.Items.Select((item, index) =>
             {
                 var prompt = Session.Exercises.GetValueOrDefault(item.ExerciseId)?.Prompt ?? item.ExerciseId;
-                var result = !Session.HasAnswer(item.ExerciseId) ? "exam.unanswered" : item.Outcome switch
+                // 交卷前提醒未填完的格子。交卷后部分作答也有真实评分，不能将部分得分显示成未答。
+                var result = string.IsNullOrWhiteSpace(Session.Instance.DraftAnswers.GetValueOrDefault(item.ExerciseId)) ? "exam.unanswered" : item.Outcome switch
                 {
                     LearnFastDomainConstants.GradingOutcomes.Correct => "exam.correct",
                     LearnFastDomainConstants.GradingOutcomes.Partial => "exam.partial",
@@ -232,12 +233,12 @@ public sealed partial class ExamView : Component
             return UiPrimitives.AlertBanner(Palette, AppStrings.Get("action.no_exam"), UiTone.Warning);
         var marked = exam.FlaggedQuestionIds.Contains(id);
         var editor = ExerciseResponse.Editor(Palette, Layout, exercise, exam.DraftAnswers.GetValueOrDefault(id, ""),
-            (answer, choiceChanged) =>
+            (answer, redraw) =>
             {
                 var wasAnswered = session.HasAnswer(id);
                 var confirming = session.ConfirmingSubmission;
                 session.SetDraftAnswer(id, answer);
-                SaveDraft(choiceChanged || confirming || wasAnswered != session.HasAnswer(id));
+                SaveDraft(redraw || confirming || wasAnswered != session.HasAnswer(id));
             });
         var controls = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px; justify-content:space-between; width:100%;" };
         controls.Children.Add(UiPrimitives.Button(Palette, Layout, "← " + AppStrings.Get("exam.previous"), UiButtonVariant.Secondary,

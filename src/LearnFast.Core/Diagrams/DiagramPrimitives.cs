@@ -79,6 +79,8 @@ public sealed record DiagramValidationResult(bool IsValid, IReadOnlyList<string>
 /// </summary>
 public static class DiagramSerializer
 {
+    /// <summary>题图中性编号在 SVG 坐标系中的半径，供绘制和指针命中共用。</summary>
+    public const double MarkerRadius = 5;
     private static readonly FrozenSet<string> AllowedTokens = new HashSet<string>(StringComparer.Ordinal)
     {
         "paper", "card", "ink", "muted_ink", "cinnabar", "indigo", "moss", "ochre"
@@ -223,7 +225,7 @@ public static class DiagramSerializer
 
     /// <summary>仅对指定 part_id 应用已解析的动画状态，其他图元保持原位置。旋转围绕图形坐标原点。</summary>
     public static string RenderToSvg(DiagramSpec spec, WatercolorPalette palette,
-        string? focus = null, Watercolor.FilmFrameState? frame = null)
+        string? focus = null, Watercolor.FilmFrameState? frame = null, bool showMarkers = false)
     {
         var validation = Validate(spec);
         if (!validation.IsValid)
@@ -290,6 +292,17 @@ public static class DiagramSerializer
             if (animated) sb.Append("</g>");
         }
 
+        // 仅练习图启用。编号最后绘制，避免被后续填充盖住，点击位置取同一部件中心。
+        if (showMarkers)
+        {
+            foreach (var p in spec.Primitives)
+            {
+                if (p.PartId is not { Length: > 0 } marker || DiagramSelection.Center(p) is not { } center) continue;
+                var color = palette.Resolve(p.StrokeToken);
+                sb.Append($"<circle cx=\"{Fmt(center.X)}\" cy=\"{Fmt(center.Y)}\" r=\"{Fmt(MarkerRadius)}\" fill=\"{palette.Card}\" stroke=\"{color}\" stroke-width=\"0.6\" />");
+                sb.Append($"<text x=\"{Fmt(center.X)}\" y=\"{Fmt(center.Y + 1.4)}\" font-size=\"4\" text-anchor=\"middle\" fill=\"{palette.Ink}\">{EscapeAttr(marker)}</text>");
+            }
+        }
         sb.Append("</svg>");
         var svg = sb.ToString();
         if (Encoding.UTF8.GetByteCount(svg) > DiagramBudgets.MaxSerializedBytes)

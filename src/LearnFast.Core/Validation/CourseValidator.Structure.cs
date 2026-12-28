@@ -43,6 +43,7 @@ public sealed partial class CourseValidator
         && OptionalStrings(e.AcceptedAnswers) && e.Domain?.Values.Any(domain => domain is null) != true
         && e.Diagnosis?.Values.Any(value => value is null) != true
         && e.RubricCriteria?.Any(r => r is null || string.IsNullOrWhiteSpace(r.Id) || r.Title is null) != true
+        && e.Primitives?.Any(p => p is null || p.Coordinates is null) != true
         && e.LabelTargets?.Any(t => t is null || string.IsNullOrWhiteSpace(t.PartId) || t.Label is null) != true;
 
     private static bool ReadableBlock(ContentBlockPayload? block) =>

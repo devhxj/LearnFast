@@ -194,6 +194,7 @@ flowchart LR
 | [大纲编辑恢复](../../tests/LearnFast.IntegrationTests/OutlineRecoveryTests.cs) | 未完成标题、增删主题与权重、规模切换、重新规划失败、重置、过期版本、未授权引用、关闭窗口与切课 |
 | 课程校验 | 结构、引用与 `quote`、答案自检、内容规则（表情/容差/防泄答案/去重）、公式、Mermaid、绘图原语与兜底 SVG 各类不合法输入的退回与修复 |
 | 判分与 FSRS | 五态结论、各题型用例、语言「差一点」规则、表达式等价反例集、FSRS-6 官方向量对拍（勿混用 FSRS-4.5 向量） |
+| 课内题与结构化作答 | `LessonQuestionTests`、`StructuredAnswerTests`、`AnswerFieldTests`、`AnswerCorrectionTests`、`CookInterventionTests` 覆盖分步门槛、选区与公式、点击标注、拖动插值、部分草稿恢复、盲审和审批撤销 |
 | 掌握度与今日计划 | 带遗忘 Beta 分布、预期分数可信区间、闪卡权重封顶、时间预算占比、考前阶段规则、75% 选题阶梯 |
 | 存储与兼容 | 清单加分主题文件、高版本拒存、未知键与未知块保留、损坏回退上一版、导入课程 `origin` 标记与 ZIP/XXE 防护 |
 | 安全边界 | 提示围栏、回合级信任状态、联网地址来源闸门、SSRF 逐跳与连接 IP 检查、截断工具调用拦截、Ed25519 签名校验 |

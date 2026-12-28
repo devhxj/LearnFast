@@ -159,7 +159,7 @@
 | `diagram` | `kind`（`mermaid` / `primitives` / `svg` / `image`）、对应载荷、`caption`、`refs` | 示意图、封闭原语插画、兜底 SVG 或资料裁剪图 |
 | `function_plot` | `expressions`、`x_range`、`y_range`、`parameters`（二期滑杆）、`refs` | 函数图像，由本地数学引擎采样生成 |
 | `callout` | `variant`（`key_point` / `pitfall` / `extension`）、`title`、`markdown`、`refs` | 要点、易错、延伸三类折叠提示框 |
-| `ask` | `kind`（`single_choice` / `multi_choice` / `numeric`）、题干、答案、`diagnosis`、`refs` | 「先猜一猜」预习互动块，不计入正式掌握度 |
+| `ask` | `kind`（`single_choice` / `multi_choice` / `numeric`）、`prompt`、`answer`、`diagnosis`、`refs`。选项和数值字段与同型练习一致 | 分步模式下未预览的首个有效回答计入概念检查。复用课次、步骤和块位置定位，课内题不加入组卷池 |
 | `film` | `title`、`assets`、`scenes`（`title` 互异、`focus`、`caption`、`action`）、`refs` | 2–6 幕水彩动画，同时支持整帧播放与逐页翻看 |
 
 ### 封闭绘图原语（`diagram.kind = "primitives"`）
@@ -181,11 +181,21 @@
 | `numeric` | `answer`（数值）、`tolerance`（相对容差，近似值必填）、`unit`、`unit_table`（可选换算表） | `answer` 为有限实数，容差 ≥ 0，带单位自答判为 `Correct` |
 | `expression` | `answer`（标准表达式）、`variables`、`domain`（各变量采样区间或整数域标记）、`required_form`（可选） | 标准答案可被数学引擎无错解析，在定义域内无未捕获奇点且自答判为 `Correct` |
 
+### 二期五种练习题型
+
+| `type` | 题面与答案 | 草稿及约束 |
+|---|---|---|
+| `ordering` | `options` 按题面次序，`answer` 为从零开始的完整索引排列 | 草稿按选择次序记录索引，兼容字母编号。旧题无选项时只读取答案长度 |
+| `matching` | `answer` 为键到非空答案文本的对象 | 仅展示键。草稿保存为 JSON 对象，仍读取旧的分隔符格式 |
+| `diagram_labeling` | `primitives` 沿用课文的封闭原语，`label_targets` 每个 `part_id` 绑定一个部件，`answer` 以原始编号为键 | 公开图使用 P1、P2 等中性编号。颜色、几何、编号唯一性和目标完整性通过宿主检查。旧题可以没有图 |
+| `curve_prediction` | `prediction_sample_points` 为严格递增的横坐标，`answer` 是等长的有限纵坐标数组。可选 `prediction_y_range` 的 `min`、`max` 覆盖答案 | 完整草稿使用逗号分隔的数值，未填完的草稿用 JSON 字符串数组保留空位。无横坐标时按从零开始的序号绘制 |
+| `open_ended` | `rubric_criteria` 每项有唯一 `id`、`title` 和正的有限分值 `max_points` | 多行文本。交卷后冻结作答，待评分题可在重开后继续处理 |
+
 ## 进度、复习与模拟考契约
 
 - **`progress.json`（学习进度与掌握度）。** 记录三部分：一是 `concept_states`（各课概念的首答独立正确计数 `0..2`、`passed_unchecked` 标记、已用过的题编号）；二是 `topic_mastery`（各主题的 `alpha`、`beta`、`last_decay_utc`，默认起步 `1.0, 1.0`）；三是 `mistake_book`（错题当前重现阶段 `0..4` 对应 `1, 3, 7, 16, 35` 天、累计错次、`next_due_utc`，供一期今日页到期错题调度与二期独立错题本视图共用）及按本地日期聚合的学习时长秒数。
 - **`reviews.json` 与 `reviews.jsonl`（FSRS-6）。** `reviews.json` 存放每张卡的当前调度快照（`state`: `new` / `learning` / `review` / `relearning`、`step`、`stability`、`difficulty`、`due_utc`、`last_review_utc`）；`reviews.jsonl` 以只追加方式记录每次评分前后的状态快照与时间戳，按 `Z` 撤销时回滚最后一条记录并写入撤销标记。
-- **`exams/<examId>.json`（模拟考实例）。** 保存组卷种子、分节与题目编号列表、`status`（`in_progress` / `submitted` / `abandoned`）、`remaining_seconds`、每题实时作答草稿与标记状态；交卷后同文件固化总分、分主题得分率和逐题判分明细。
+- **`exams/<examId>.json`（模拟考实例）。** 保存组卷种子、分节与题目编号列表、`status`（`in_progress` / `grading` / `submitted` / `abandoned`）、`remaining_seconds`、题目快照 `question_snapshot`、当前题 `current_question_id`、每题实时作答草稿与标记状态；交卷后同文件固化总分、分主题得分率和逐题判分明细。
 
 ## 检索数据库结构（`index.sqlite`）
 

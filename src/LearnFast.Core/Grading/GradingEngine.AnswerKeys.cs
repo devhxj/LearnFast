@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Serialization;
@@ -40,8 +39,7 @@ public sealed partial class GradingEngine
                 var samples = SplitSamples(text);
                 var values = new double[samples.Length];
                 for (var i = 0; i < samples.Length; i++)
-                    if (!double.TryParse(samples[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i])
-                        || !double.IsFinite(values[i])) return null;
+                    if (!TrySample(samples[i], out values[i])) return null;
                 return JsonSerializer.SerializeToElement(values, json.DoubleArray);
             default:
                 return null;
@@ -93,9 +91,6 @@ public sealed partial class GradingEngine
 
     private static string[] SplitOrdering(string text) =>
         text.Split([',', '，', ' ', ';', '；', '>', '→'], StringSplitOptions.RemoveEmptyEntries);
-
-    private static string[] SplitSamples(string text) =>
-        text.Trim().TrimStart('[').TrimEnd(']').Split([',', '，', ' ', ';'], StringSplitOptions.RemoveEmptyEntries);
 
     private static bool TryConvertUnit(ExercisePayload exercise, string actualUnit, ref double value)
     {

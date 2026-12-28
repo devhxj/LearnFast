@@ -700,7 +700,7 @@ public static class MathExpressionEngine
             switch (tok.Kind)
             {
                 case TokenKind.Number:
-                    if (!double.TryParse(tok.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var num))
+                    if (!double.TryParse(tok.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var num) || !double.IsFinite(num))
                     {
                         throw new FormatException($"非法数字: {tok.Text}");
                     }
@@ -765,6 +765,20 @@ public static class MathExpressionEngine
             }
         }
     }
+
+    /// <summary>用括号呈现实解析树，保留学习者的左右操作数顺序。等价判定用的规范键会交换加数和因子，不能作为预览。</summary>
+    public static string Describe(ExprNode node) => node switch
+    {
+        NumberNode number => number.Value.ToString("R", CultureInfo.InvariantCulture),
+        VariableNode variable => variable.Name == "pi" ? "π" : variable.Name,
+        UnaryMinusNode negative => $"(−{Describe(negative.Operand)})",
+        FactorialNode factorial => $"({Describe(factorial.Operand)}!)",
+        BinaryNode binary => $"({Describe(binary.Left)} {Symbol(binary.Op)} {Describe(binary.Right)})",
+        FunctionNode function => $"{function.Name}({string.Join(", ", function.Args.Select(Describe))})",
+        _ => node.CanonicalKey()
+    };
+
+    private static string Symbol(string op) => op switch { "*" => "×", "/" => "÷", "-" => "−", _ => op };
 
     public abstract record ExprNode
     {

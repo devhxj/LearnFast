@@ -38,6 +38,7 @@ public sealed partial class CookInterventionTests : IDisposable
     private sealed class Probe(DesktopAppRuntime runtime, Func<string, string?, string?>? intercept = null) : ICookDraftExecutor
     {
         public Action<ICookDraftSession>? AfterSubmit { get; init; }
+        public Func<CookRoleRequest, CookDraftAnswerPayload?>? ReviewAnswer { get; init; }
         public readonly ConcurrentQueue<string> Requests = new();
         public CookOrchestrator Runner => new(runtime.CourseRepository, runtime.RetrievalService, this, runtime.Grading,
             runtime.GitHistory, runtime.EventBus, runtime.Validator, runtime.Ingest);
@@ -46,6 +47,11 @@ public sealed partial class CookInterventionTests : IDisposable
             CookReadOnlyToolCallbacks callbacks, Action<CookAgentEventPayload>? onEvent, CancellationToken ct)
         {
             Requests.Enqueue(request.RunKey);
+            if (submit == "submit_answer" && ReviewAnswer?.Invoke(request) is { } answer)
+            {
+                session.RecordAnswerDraft(answer);
+                return new AgentRunOutcome { RunId = request.RunId, RunKey = request.RunKey, EndReason = End.Completed };
+            }
             if (intercept?.Invoke(submit, session.ExpectedTopicId) is { } reason)
                 return new AgentRunOutcome
                 {

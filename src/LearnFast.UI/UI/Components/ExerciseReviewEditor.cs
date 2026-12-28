@@ -1,11 +1,10 @@
-using System.Text.Json;
 using AwAUI.UI;
+using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts.Course;
 using LearnFast.Core.Cook;
 using LearnFast.Core.Layout;
-using Types = LearnFast.Contracts.LearnFastDomainConstants.ExerciseTypes;
 
 namespace LearnFast.App.UI.Components;
 
@@ -41,7 +40,7 @@ internal sealed partial class ExerciseReviewEditor : Component
         }
         body.Add(new Text(ex.Prompt) { Style = $"font-size:16px; font-weight:600; color:{p.Ink};" });
         if (ExerciseReview.RequiresAnswer(ex))
-            body.Add(Label(AppStrings.Format("edit.original_key", Original(ex))));
+            body.Add(Label(AppStrings.Format("edit.original_key", ExerciseAnswerText.Format(ex))));
         if (!string.IsNullOrWhiteSpace(ex.Solution)) body.Add(Label(AppStrings.Format("edit.original_solution", ex.Solution)));
         foreach (var id in ex.Refs.Distinct(StringComparer.Ordinal))
             if (Manifest.Citations.GetValueOrDefault(id) is { Quote.Length: > 0 } citation)
@@ -93,20 +92,4 @@ internal sealed partial class ExerciseReviewEditor : Component
 
     private static Div Bar() => new() { Style = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;" };
 
-    private static string Original(ExercisePayload ex)
-    {
-        string Option(JsonElement index) => index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out var i)
-            && ex.Options is { } options && i >= 0 && i < options.Count ? options[i] : index.ToString();
-        if (ex.Type == Types.ShortAnswer && ex.AcceptedAnswers is { Count: > 0 } answers)
-            return string.Join(" / ", answers.Append(ex.Answer?.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
-        if (ex.Answer is not { } key) return AppStrings.Get("common.unknown");
-        return key.ValueKind switch
-        {
-            JsonValueKind.True => "✓", JsonValueKind.False => "✗",
-            JsonValueKind.Array => string.Join(ex.Type == Types.Ordering ? " → " : " · ",
-                key.EnumerateArray().Select(i => ex.Type is Types.Ordering or Types.MultiChoice ? Option(i) : i.ToString())),
-            JsonValueKind.Object => string.Join(" · ", key.EnumerateObject().Select(p => $"{p.Name} → {p.Value}")),
-            _ => ex.Type == Types.SingleChoice ? Option(key) : $"{key} {ex.Unit}".Trim()
-        };
-    }
 }

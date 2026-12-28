@@ -313,7 +313,7 @@ public sealed partial class CookOrchestrator
             // 3. 规划阶段（命中 ReuseKey 直接复用已有大纲，零重复调用）。
             var planReuseKey = ReuseKeyCalculator.Compute(
                 ReuseKeyCalculator.CurrentAlgorithmVersion,
-                ReuseKeyCalculator.CurrentPromptVersion,
+                ReuseKeyCalculator.PromptVersionFor("planner"),
                 "planner",
                 request.ModelVersionDigest,
                 request.ReasoningEffort,
@@ -528,7 +528,7 @@ public sealed partial class CookOrchestrator
                     var state = topicStates[item.TopicId];
                     var itemKey = ReuseKeyCalculator.Compute(
                         ReuseKeyCalculator.CurrentAlgorithmVersion,
-                        ReuseKeyCalculator.CurrentPromptVersion,
+                        ReuseKeyCalculator.PromptVersionFor(item.Kind),
                         item.Kind,
                         request.ModelVersionDigest,
                         request.ReasoningEffort,
@@ -782,7 +782,7 @@ public sealed partial class CookOrchestrator
         var scale = CourseScaleProfile.Resolve(request.ScaleTier);
         var session = new DraftSession(request.CourseId, request.RunId, scale, item.TopicId, item.Exercise?.Id);
         var callbacks = reader.Bind(session, state.Summary.SourceRefs, blindReview: item.Kind == "review");
-        IReadOnlyList<int> displayOrder = [];
+        Func<string, string> restoreAnswer = static answer => answer;
 
         (string roleName, string submitTool, string instructions, string prompt) = item.Kind switch
         {
@@ -798,7 +798,7 @@ public sealed partial class CookOrchestrator
                 $"为主题 [topic_id:{item.TopicId}] 编写记忆闪卡并调用 submit_cards。"),
             "review" => ("reviewer", "submit_answer",
                 "[role:reviewer] 你是独立审题专家，仅根据纯文本题干独立作答。",
-                BuildBlindedReviewPrompt(item.Exercise!, out displayOrder)),
+                BuildBlindedReviewPrompt(item.Exercise!, out restoreAnswer)),
             _ => ("referee", "submit_verdict",
                 "[role:referee] 你是审题分歧裁判，请依据资料裁决最终状态（verified/corrected/disputed）。",
                 $"请裁决题目 [exercise_id:{item.Exercise!.Id}] 的分歧并调用 submit_verdict。更正答案须为 JSON 值的字符串表示。\n" +
@@ -861,14 +861,15 @@ public sealed partial class CookOrchestrator
 
         if (item.Kind == "review" && item.Exercise is not null && session.AnswerDraft is { } ans)
         {
-            var graded = _grading.Grade(item.Exercise, GradingEngine.RestoreChoiceOrder(ans.Answer, displayOrder));
+            var restored = restoreAnswer(ans.Answer);
+            var graded = _grading.Grade(item.Exercise, restored);
             if (graded.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct)
             {
                 state.MarkExerciseReview(item.Exercise.Id, ReviewStatus.Verified);
             }
             else
             {
-                enqueue(new CookWorkItem("verdict", item.TopicId, $"verdict:{item.Exercise.Id}", 300, item.InputHash, Exercise: item.Exercise, ReviewerAnswer: GradingEngine.RestoreChoiceOrder(ans.Answer, displayOrder)));
+                enqueue(new CookWorkItem("verdict", item.TopicId, $"verdict:{item.Exercise.Id}", 300, item.InputHash, Exercise: item.Exercise, ReviewerAnswer: restored));
             }
         }
         else if (item.Kind == "verdict" && item.Exercise is not null && session.VerdictDraft is { } verdict)
@@ -940,9 +941,10 @@ public sealed partial class CookOrchestrator
     }
 
 
-    private static string BuildBlindedReviewPrompt(ExercisePayload ex, out IReadOnlyList<int> displayOrder)
+    /// <summary>题面和答案逆映射必须成对产生。补充可见坐标和几何时仍不传出原始部件名、题解、标签或答案值。</summary>
+    private static string BuildBlindedReviewPrompt(ExercisePayload ex, out Func<string, string> restore)
     {
-        displayOrder = [];
+        restore = static answer => answer;
         var sb = new StringBuilder();
         sb.AppendLine($"题型：{ex.Type}");
         sb.AppendLine($"题干：{ex.Prompt}");
@@ -957,7 +959,7 @@ public sealed partial class CookOrchestrator
             if (ex.Type is LearnFastDomainConstants.ExerciseTypes.SingleChoice or LearnFastDomainConstants.ExerciseTypes.MultiChoice)
             {
                 indices = indices.OrderBy(_ => rng.Next()).ToList();
-                displayOrder = indices;
+                restore = answer => GradingEngine.RestoreChoiceOrder(answer, indices);
             }
             for (var i = 0; i < indices.Count; i++)
             {
@@ -965,6 +967,33 @@ public sealed partial class CookOrchestrator
             }
         }
 
+        var json = ContractsJsonContext.Default;
+        switch (ex.Type)
+        {
+            case LearnFastDomainConstants.ExerciseTypes.Ordering:
+                sb.AppendLine($"按顺序提交 {GradingEngine.ItemCount(ex)} 个零基编号，用逗号分隔。");
+                break;
+            case LearnFastDomainConstants.ExerciseTypes.DiagramLabeling when ExerciseDiagram.Create(ex) is { } diagram:
+                sb.AppendLine("为图中的 part_id 填写标注，提交 JSON 对象。几何采用 SVG 坐标。");
+                sb.AppendLine(JsonSerializer.Serialize(diagram.PublicParts, json.IReadOnlyListDiagramPartPayload));
+                restore = diagram.RestoreResponse;
+                break;
+            case LearnFastDomainConstants.ExerciseTypes.Matching or LearnFastDomainConstants.ExerciseTypes.DiagramLabeling:
+                sb.AppendLine("提交 JSON 对象，需填写的键为 " + JsonSerializer.Serialize(GradingEngine.PairKeys(ex).ToArray(), json.StringArray));
+                break;
+            case LearnFastDomainConstants.ExerciseTypes.CurvePrediction:
+                sb.AppendLine("按横坐标顺序提交预测的纵坐标，用逗号分隔。横坐标为 " +
+                    JsonSerializer.Serialize(GradingEngine.SamplePositions(ex).ToArray(), json.DoubleArray));
+                if (ex.PredictionYRange is { } y) sb.AppendLine(FormattableString.Invariant($"纵轴范围 [{y.Min}, {y.Max}]"));
+                break;
+            case LearnFastDomainConstants.ExerciseTypes.Numeric when !string.IsNullOrWhiteSpace(ex.Unit):
+                sb.AppendLine("使用单位 " + ex.Unit);
+                break;
+            case LearnFastDomainConstants.ExerciseTypes.Expression:
+                if (ex.Variables is { Count: > 0 }) sb.AppendLine("变量 " + string.Join("、", ex.Variables));
+                if (!string.IsNullOrWhiteSpace(ex.RequiredForm)) sb.AppendLine("形式要求 " + ex.RequiredForm);
+                break;
+        }
         return $"[exercise_id:{ex.Id}]\n" + ReuseKeyCalculator.WrapUntrustedSourceFence("exercise", sb.ToString());
     }
 

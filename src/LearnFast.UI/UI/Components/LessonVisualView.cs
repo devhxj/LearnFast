@@ -11,6 +11,7 @@ using LearnFast.Core.Abstractions;
 using LearnFast.Core.Diagrams;
 using LearnFast.Core.Layout;
 using LearnFast.Core.Validation;
+using static LearnFast.App.UI.Components.DiagramViewport;
 
 namespace LearnFast.App.UI.Components;
 
@@ -214,22 +215,11 @@ public sealed partial class LessonVisualView : Component
 
     private static Div Row() => new() { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px; width:100%;" };
 
-    private static Rect Fit(Rect box, Rect view)
-    {
-        var scale = Math.Min(box.Width / view.Width, box.Height / view.Height);
-        var width = view.Width * scale;
-        var height = view.Height * scale;
-        return new Rect(box.X + (box.Width - width) / 2, box.Y + (box.Height - height) / 2, width, height);
-    }
-
     // 选区只使用本地 SVG 的 viewBox，保留居中留白。命中测试和预览使用同一变换，限制长按积累的点数。
     private bool AddPoint(PointerEvent ev, Rect view)
     {
-        if (ev.CurrentTarget is not { } target || _stroke.Count >= 256 || view.Width <= 0 || view.Height <= 0) return false;
-        var bounds = Fit(target.GetBoundingClientRect(), view);
-        if (bounds.Width <= 0 || bounds.Height <= 0 || !bounds.Contains(ev.Position)) return false;
-        _stroke.Add((view.X + (ev.Position.X - bounds.X) * view.Width / bounds.Width,
-            view.Y + (ev.Position.Y - bounds.Y) * view.Height / bounds.Height));
+        if (_stroke.Count >= 256 || Project(ev, view) is not { } point) return false;
+        _stroke.Add(point);
         return true;
     }
 

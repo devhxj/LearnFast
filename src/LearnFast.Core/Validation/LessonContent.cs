@@ -4,12 +4,14 @@ using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Core.Diagrams;
 using LearnFast.Core.Grading;
+using Types = LearnFast.Contracts.LearnFastDomainConstants.ExerciseTypes;
 
 namespace LearnFast.Core.Validation;
 
 /// <summary>课程写入校验和外部课包显示共享的内容块解析规则。</summary>
 public static class LessonContent
 {
+    private static readonly GradingEngine Grading = new();
     /// <summary>可视化配额只计入有渲染路径的块，图形参数由对应校验器继续检查。</summary>
     public static bool IsVisual(ContentBlockPayload block) => block.Type switch
     {
@@ -24,19 +26,22 @@ public static class LessonContent
     public static bool IsUnitCircle(ContentBlockPayload block) =>
         block.Kind == LearnFastDomainConstants.AssetSourceKinds.Builtin && block.Variant == "unit_circle";
 
+    /// <summary>只把本机能显示、作答并判分的块设为分步门槛。坏题在外部课程中也不能卡住阅读。</summary>
     public static bool TryCreateQuestion(ContentBlockPayload block, [NotNullWhen(true)] out ExercisePayload? exercise)
     {
         exercise = null;
-        if (block.Type != LearnFastDomainConstants.BlockTypes.Ask || block.Kind != LearnFastDomainConstants.ExerciseTypes.SingleChoice
-            || string.IsNullOrWhiteSpace(block.Prompt) || block.Options is not { Count: >= 2 } options
-            || options.Any(string.IsNullOrWhiteSpace) || options.Distinct(StringComparer.Ordinal).Count() != options.Count
-            || block.Answer is not { ValueKind: JsonValueKind.Number } answer || !answer.TryGetInt32(out var index)
-            || index < 0 || index >= options.Count) return false;
-        exercise = new ExercisePayload
+        if (block.Type != LearnFastDomainConstants.BlockTypes.Ask || string.IsNullOrWhiteSpace(block.Prompt)
+            || block.Kind is not (Types.SingleChoice or Types.MultiChoice or Types.Numeric)
+            || block.Answer is not { } answer) return false;
+        if (block.Kind == Types.Numeric && (block.Options is { Count: > 0 } || answer.ValueKind != JsonValueKind.Number)) return false;
+        var question = new ExercisePayload
         {
-            Id = "ask", TopicId = "", Type = block.Kind, Options = options, Answer = answer, Prompt = block.Prompt,
-            Diagnosis = block.Diagnosis, Refs = block.Refs
+            Id = "ask", TopicId = "", Type = block.Kind, Options = block.Options, Answer = answer, Prompt = block.Prompt,
+            Diagnosis = block.Diagnosis, Refs = block.Refs, Unit = block.Unit, Tolerance = block.Tolerance,
+            UnitTable = block.UnitTable, IsApproximateData = block.IsApproximateData == true
         };
+        if (Grading.SelfCheckAnswerKey(question).Outcome != LearnFastDomainConstants.GradingOutcomes.Correct) return false;
+        exercise = question;
         return true;
     }
 
@@ -59,9 +64,12 @@ public static class LessonContent
         block.ExtraFields?.TryGetValue("svg", out var element) == true && element.ValueKind == JsonValueKind.String
             && SvgProfileValidator.Validate(element.GetString()).IsValid ? element.GetString() : null;
 
-    public static DiagramSpec? ResolveDiagram(ContentBlockPayload block)
+    public static DiagramSpec? ResolveDiagram(ContentBlockPayload block) => ResolveDiagram(block.Primitives, block.Title);
+
+    /// <summary>课文和题面从相同的坐标格式构建图形，并遵守相同的原语和预算限制。</summary>
+    public static DiagramSpec? ResolveDiagram(IReadOnlyList<DiagramPartPayload>? primitivesPayload, string? title)
     {
-        if (block.Primitives is not { Count: > 0 and <= DiagramBudgets.MaxPrimitives } parts) return null;
+        if (primitivesPayload is not { Count: > 0 and <= DiagramBudgets.MaxPrimitives } parts) return null;
         var primitives = new List<DiagramPrimitive>(parts.Count);
         foreach (var part in parts)
         {
@@ -82,7 +90,7 @@ public static class LessonContent
             primitives.Add(item with { PartId = part.PartId, Label = part.Label, StrokeToken = part.StrokeToken, FillToken = part.FillToken });
             (double, double)[] Points() => Enumerable.Range(0, p.Count / 2).Select(i => (p[2 * i], p[2 * i + 1])).ToArray();
         }
-        var spec = new DiagramSpec(block.Title ?? "", primitives);
+        var spec = new DiagramSpec(title ?? "", primitives);
         return DiagramSerializer.Validate(spec).IsValid ? spec : null;
     }
 }

@@ -19,7 +19,10 @@ namespace LearnFast.Core.Cook;
 public static class ReuseKeyCalculator
 {
     public const string CurrentAlgorithmVersion = "m1.4-a1";
-    public const string CurrentPromptVersion = "0.1.0-p5";
+    public const string CurrentPromptVersion = "0.1.0-p6";
+
+    /// <summary>只使实际更换了协议的生成单元失效，保留旧版已编辑的大纲与未变的闪卡。</summary>
+    public static string PromptVersionFor(string role) => role is "planner" or "cards" ? "0.1.0-p5" : CurrentPromptVersion;
 
     public static string Compute(
         string algorithmVersion,

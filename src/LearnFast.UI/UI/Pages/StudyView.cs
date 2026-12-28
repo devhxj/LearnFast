@@ -402,17 +402,27 @@ public sealed partial class StudyView : Component
                     }
                 });
 
-                var options = (b.Options ?? [])
-                    .Select((opt, i) => UiPrimitives.Button(p, layout, opt, UiButtonVariant.Secondary, () =>
-                    {
-                        if (State.AnswerAsk(b, i) is { } attempt) OnAnsweredQuestion?.Invoke(attempt.Question, attempt.Result);
-                        OnStateChanged?.Invoke();
-                    }, fullWidth: true, enabled: State.Mode != StudyWalkMode.Reading))
-                    .ToList();
-                if (options.Count > 0)
+                var question = State.AskCard(b);
+                if (question is null)
+                    askBox.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("study.ask_unavailable"), UiTone.Info));
+                else if (question.Exercise.Type == LearnFastDomainConstants.ExerciseTypes.SingleChoice || State.Mode == StudyWalkMode.Reading)
                 {
-                    var optCols = layout.IsCompactPhone ? 1 : (options.Count == 3 ? 3 : 2);
-                    askBox.Children.Add(UiPrimitives.EqualGrid(optCols, 10, options));
+                    var options = (b.Options ?? []).Select((opt, i) =>
+                        UiPrimitives.Button(p, layout, opt, UiButtonVariant.Secondary,
+                            () => Submit(i.ToString(System.Globalization.CultureInfo.InvariantCulture)), fullWidth: true,
+                            enabled: State.Mode != StudyWalkMode.Reading)).ToList();
+                    if (options.Count > 0)
+                    {
+                        var optCols = layout.IsCompactPhone ? 1 : (options.Count == 3 ? 3 : 2);
+                        askBox.Children.Add(UiPrimitives.EqualGrid(optCols, 10, options));
+                    }
+                }
+                else
+                {
+                    askBox.Children.Add(ExerciseResponse.Editor(p, layout, question.Exercise, question.InputText,
+                        (text, _) => { question.InputText = text; Invalidate(); }));
+                    askBox.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.submit"), UiButtonVariant.Primary,
+                        () => Submit(question.InputText)));
                 }
 
                 if (State.AnswerFor(b) is { } result)
@@ -420,11 +430,18 @@ public sealed partial class StudyView : Component
                         result.Score == 1 ? UiTone.Success : UiTone.Warning));
                 if (State.PreviewedAnswer(b) is { } answer)
                     askBox.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Format("study.ask_answer", answer), UiTone.Info));
-                else if (State.Mode != StudyWalkMode.Guided && LessonContent.TryCreateQuestion(b, out _))
+                else if (State.Mode != StudyWalkMode.Guided && question is not null)
                     askBox.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.solution"), UiButtonVariant.Secondary,
                         () => { State.PreviewAnswer(b); Invalidate(); }));
                 section.Children.Add(askBox);
                 break;
+
+                void Submit(string input)
+                {
+                    if (State.AnswerAsk(b, input) is { } attempt) OnAnsweredQuestion?.Invoke(attempt.Question, attempt.Result);
+                    OnStateChanged?.Invoke();
+                    Invalidate();
+                }
             }
 
             case LearnFastDomainConstants.BlockTypes.Film:

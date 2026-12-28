@@ -131,7 +131,7 @@ artifacts/dist-linux-x64/LearnFast --smoke-test
 
 ## Current Status
 
-On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 772 tests passed (193 unit and 579 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
+On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 861 tests passed (234 unit and 627 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
 
 Desktop tests covered shortcuts, scrolling and window closure on isolated Wayland, XWayland and X11 displays. Local model checks covered retrieval, narration and 50 recorded utterances each in Mandarin and English. OCR checks used two multicolumn scans and eight handwritten whiteboards in English. Classroom handouts, physical microphones and cameras, human listening tests, school accounts, paid APIs and a paid 200-page course run remain unverified. The reports below describe individual milestones.
 

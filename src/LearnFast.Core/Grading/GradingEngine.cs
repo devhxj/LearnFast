@@ -108,6 +108,22 @@ public sealed partial class GradingEngine : IGradingEngine
                 return new GradingResult(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, "missing_answer", "缺少标准答案。");
             }
 
+            if (exercise.Type is LearnFastDomainConstants.ExerciseTypes.SingleChoice or LearnFastDomainConstants.ExerciseTypes.MultiChoice)
+            {
+                if (exercise.Options is not { Count: >= 2 } options || options.Any(string.IsNullOrWhiteSpace)
+                    || options.Distinct(StringComparer.Ordinal).Count() != options.Count || !FitsAnswerShape(exercise, ans))
+                    return FormatError("invalid_answer_key", "选择题须有至少两个不同的选项和不重复的答案索引。");
+            }
+            if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.Numeric
+                && (!TryExtractJsonDouble(ans, out var number) || !double.IsFinite(number) ||
+                    exercise.Tolerance is { } tol && (!double.IsFinite(tol) || tol < 0) ||
+                    exercise.IsApproximateData && exercise.Tolerance is not > 0))
+                return FormatError("invalid_answer_key", "数值和容差必须有限，近似数据须指定正容差。");
+            if (exercise.Type is LearnFastDomainConstants.ExerciseTypes.Ordering or LearnFastDomainConstants.ExerciseTypes.Matching
+                or LearnFastDomainConstants.ExerciseTypes.DiagramLabeling or LearnFastDomainConstants.ExerciseTypes.CurvePrediction
+                && !HasValidFields(exercise, ans))
+                return FormatError("invalid_answer_key", "选项、标注部件或曲线采样范围与答案不匹配。");
+
             string? rawKey;
             switch (exercise.Type)
             {
@@ -173,7 +189,7 @@ public sealed partial class GradingEngine : IGradingEngine
                             return FormatError("invalid_answer_key", "曲线预测答案数组必须全为有限数值。");
                         }
 
-                        items.Add(d.ToString("G15", CultureInfo.InvariantCulture));
+                        items.Add(d.ToString("R", CultureInfo.InvariantCulture));
                     }
 
                     rawKey = string.Join(',', items);
@@ -608,7 +624,7 @@ public sealed partial class GradingEngine : IGradingEngine
         var closeCount = 0;
         for (var i = 0; i < expected.Count; i++)
         {
-            if (!double.TryParse(rawParts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var val) || !double.IsFinite(val))
+            if (!TrySample(rawParts[i], out var val))
             {
                 return FormatError("invalid_sample_number", $"第 {i + 1} 个采样值不是有效数字：{rawParts[i]}", i + 1);
             }

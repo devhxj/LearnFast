@@ -176,24 +176,27 @@ public sealed class ExerciseCardState
     public bool ShowSolution { get; private set; }
     public GradingResult? LastResult { get; private set; }
 
-    public string GetLiveParsePreview()
+    public string GetLiveParsePreview() => DescribeInput(Exercise, InputText);
+
+    /// <summary>课内题、练习与模考共用同一份本地解析预览，既不判分，也不读取答案键。</summary>
+    internal static string DescribeInput(ExercisePayload exercise, string text)
     {
-        if (string.IsNullOrWhiteSpace(InputText))
+        if (string.IsNullOrWhiteSpace(text))
         {
             return string.Empty;
         }
 
-        if (Exercise.Type == LearnFastDomainConstants.ExerciseTypes.Numeric)
+        if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.Numeric)
         {
-            return GradingEngine.TryParseNumericWithUnit(InputText, out var val, out var unit)
+            return GradingEngine.TryParseNumericWithUnit(text, out var val, out var unit)
                 ? AppStrings.Format("exercise.parsed_number", val, unit ?? string.Empty).TrimEnd()
                 : DiagnosticLocalizer.Format("invalid_number");
         }
 
-        if (Exercise.Type == LearnFastDomainConstants.ExerciseTypes.Expression)
+        if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.Expression)
         {
-            return MathExpressionEngine.TryParse(InputText, out _, out _)
-                ? AppStrings.Get("exercise.valid_expression")
+            return MathExpressionEngine.TryParse(text, out var expression, out _) && expression is not null
+                ? $"{AppStrings.Get("exercise.valid_expression")} {MathExpressionEngine.Describe(expression)}"
                 : DiagnosticLocalizer.Format("invalid_expression");
         }
 
@@ -290,9 +293,13 @@ public sealed class StudyPageState
     } = StudyWalkMode.Guided;
     public int ModeRevision { get; private set; }
     public int CurrentStepIndex { get; private set; }
-    private Dictionary<ContentBlockPayload, GradingResult> _answers = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<ContentBlockPayload, ExerciseCardState> _answers = new(ReferenceEqualityComparer.Instance);
     private HashSet<ContentBlockPayload> _previewed = new(ReferenceEqualityComparer.Instance);
-    public bool AskAnsweredInCurrentStep => CurrentBlocks.Where(b => LessonContent.TryCreateQuestion(b, out _)).All(_answers.ContainsKey);
+    public bool AskAnsweredInCurrentStep => CurrentBlocks.All(b => !IsBlocking(b));
+
+    // 浏览、输入、切换选项、格式错误都不算有效提交。通过后修订答案也不能再次收起已经展开的课文。
+    private bool IsBlocking(ContentBlockPayload block) =>
+        _answers.TryGetValue(block, out var card) ? card.AttemptsUsed == 0 : LessonContent.TryCreateQuestion(block, out _);
     public string? ActiveCitationId { get; set; }
     private readonly Dictionary<ContentBlockPayload, FilmPlayback> _films = new(ReferenceEqualityComparer.Instance);
     private FilmPlayback? CurrentFilm => VisibleBlocks.FirstOrDefault(b => b.Type == LearnFastDomainConstants.BlockTypes.Film)
@@ -315,7 +322,7 @@ public sealed class StudyPageState
             var blocks = CurrentBlocks;
             if (Mode != StudyWalkMode.Guided) return blocks;
             for (var i = 0; i < blocks.Count; ++i)
-                if (!_answers.ContainsKey(blocks[i]) && LessonContent.TryCreateQuestion(blocks[i], out _))
+                if (IsBlocking(blocks[i]))
                     return blocks.Take(i + 1).ToArray();
             return blocks;
         }
@@ -329,7 +336,15 @@ public sealed class StudyPageState
     public CitationPayload? ActiveCitation =>
         ActiveCitationId is not null && Manifest.Citations.TryGetValue(ActiveCitationId, out var c) ? c : null;
 
-    public GradingResult? AnswerFor(ContentBlockPayload block) => _answers.GetValueOrDefault(block);
+    public GradingResult? AnswerFor(ContentBlockPayload block) => _answers.GetValueOrDefault(block)?.LastResult;
+
+    /// <summary>课内题与练习共用本地答题状态，但不加入正式题池。未答草稿以内容块实例为边界。</summary>
+    internal ExerciseCardState? AskCard(ContentBlockPayload block)
+    {
+        if (_answers.TryGetValue(block, out var card)) return card;
+        if (!LessonContent.TryCreateQuestion(block, out var question)) return null;
+        return _answers[block] = new ExerciseCardState(question, new GradingEngine());
+    }
 
     /// <summary>非引导模式可以直接查看选项答案，查看记录不会解锁切回引导模式后的检查。</summary>
     public void PreviewAnswer(ContentBlockPayload block)
@@ -339,17 +354,20 @@ public sealed class StudyPageState
     }
 
     public string? PreviewedAnswer(ContentBlockPayload block) =>
-        Mode != StudyWalkMode.Guided && _previewed.Contains(block) && LessonContent.TryCreateQuestion(block, out var question)
-            ? question.Options![question.Answer!.Value.GetInt32()] : null;
+        Mode != StudyWalkMode.Guided && _previewed.Contains(block) && AskCard(block) is { } card
+            ? ExerciseAnswerText.Format(card.Exercise) : null;
 
     /// <summary>自由浏览只在页面显示反馈。分步模式只把第一次有效提交交给工作区记录掌握度与错题。</summary>
-    public (ExercisePayload Question, GradingResult Result)? AnswerAsk(ContentBlockPayload block, int index)
+    public (ExercisePayload Question, GradingResult Result)? AnswerAsk(ContentBlockPayload block, int index) =>
+        AnswerAsk(block, index.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>数值和多选在显式提交时才判分。题号使用原课次和块位置，重做与错题快照沿用同一个编号。</summary>
+    public (ExercisePayload Question, GradingResult Result)? AnswerAsk(ContentBlockPayload block, string response)
     {
         if (Mode == StudyWalkMode.Reading || !VisibleBlocks.Any(b => ReferenceEquals(b, block))
-            || !LessonContent.TryCreateQuestion(block, out var question)) return null;
-        var result = new GradingEngine().Grade(question, index.ToString(CultureInfo.InvariantCulture));
+            || AskCard(block) is not { } card) return null;
+        var result = card.Submit(response);
         if (result.Outcome == LearnFastDomainConstants.GradingOutcomes.FormatError) return null;
-        _answers[block] = result;
         if (Mode == StudyWalkMode.Free) _previewed.Add(block);
         if (Mode != StudyWalkMode.Guided || _previewed.Contains(block)) return null;
         var position = 0;
@@ -357,7 +375,7 @@ public sealed class StudyPageState
         var id = FormattableString.Invariant($"{Lesson.Id}:ask:{CurrentStepIndex}:{position}");
         if (ConceptState.UsedExerciseIds.Contains(id)) return null;
         RecordConceptCheck(id, result.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct);
-        return (question with { TopicId = Topic.TopicId, Id = id }, result);
+        return (card.Exercise with { TopicId = Topic.TopicId, Id = id }, result);
     }
 
     public bool TryNextStep()

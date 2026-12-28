@@ -4,6 +4,7 @@ using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Exercises;
 using LearnFast.Core.Grading;
+using LearnFast.Core.Validation;
 using Status = LearnFast.Contracts.LearnFastDomainConstants.ExerciseReviewStatuses;
 using Types = LearnFast.Contracts.LearnFastDomainConstants.ExerciseTypes;
 
@@ -40,7 +41,8 @@ public static class ExerciseReview
             // 判分会同时接受 Answer 和 AcceptedAnswers，改键时必须作废旧同义词及基于旧答案的诊断。
             AcceptedAnswers = null, Diagnosis = null, Solution = solution?.Trim() ?? string.Empty
         };
-        return grading.SelfCheckAnswerKey(changed).Outcome == Contracts.LearnFastDomainConstants.GradingOutcomes.Correct
+        return CourseValidator.CanReplaceAnswer(changed)
+            && grading.SelfCheckAnswerKey(changed).Outcome == Contracts.LearnFastDomainConstants.GradingOutcomes.Correct
             ? Record(changed, Status.Corrected) : null;
     }
 }

@@ -42,7 +42,8 @@ public sealed class ExamSessionState
         string examId, string courseId, ExamTemplatePayload template, IReadOnlyList<ExercisePayload> pool, int seed = 42) =>
         new(ExamPlanner.Plan(examId, courseId, template, pool, seed).Instance, pool.ToDictionary(e => e.Id, StringComparer.Ordinal));
 
-    public bool HasAnswer(string exerciseId) => !string.IsNullOrWhiteSpace(Instance.DraftAnswers.GetValueOrDefault(exerciseId));
+    public bool HasAnswer(string exerciseId) => Exercises.TryGetValue(exerciseId, out var exercise)
+        && GradingEngine.IsResponseComplete(exercise, Instance.DraftAnswers.GetValueOrDefault(exerciseId));
 
     /// <summary>导航越界或已交卷时不修改草稿。恢复时按题目 ID 回到上次所在位置。</summary>
     public bool SelectQuestion(int index)

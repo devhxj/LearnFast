@@ -27,7 +27,8 @@ public static class DiagramSelection
         return spec.Primitives.Where(p => p.SelectionId is { } id && selected.Contains(id)).Select(p => p.SelectionId!).Distinct(StringComparer.Ordinal).ToList();
     }
 
-    private static (double X, double Y)? Center(DiagramPrimitive part) => part switch
+    /// <summary>圈选与题面锚点共用中心。坐标轴属于背景，没有单独的标注点。</summary>
+    public static (double X, double Y)? Center(DiagramPrimitive part) => part switch
     {
         CirclePrimitive c => (c.Cx, c.Cy),
         EllipsePrimitive e => (e.Cx, e.Cy),

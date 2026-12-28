@@ -214,15 +214,8 @@ public sealed partial class CourseValidator : ICourseValidator
 
             if (ex.Type == LearnFastDomainConstants.ExerciseTypes.ShortAnswer)
             {
-                var answers = CollectShortAnswers(ex);
-                for (var h = 0; h < ex.Hints.Count; h++)
-                {
-                    var hint = ex.Hints[h];
-                    if (answers.Any(a => a.Length >= 2 && hint.Contains(a, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        issues.Add(new CourseValidationIssue($"{ePath}.hints[{h}]", "hint_leaks_answer", "提示内容不得直接泄露填空或短答标准答案。"));
-                    }
-                }
+                foreach (var h in LeakingHints(ex))
+                    issues.Add(new CourseValidationIssue($"{ePath}.hints[{h}]", "hint_leaks_answer", "提示内容不得直接泄露填空或短答标准答案。"));
             }
 
             // 调用本地判分引擎对标准答案自检（核心约束：答案键自身必须判为 Correct）。
@@ -372,7 +365,7 @@ public sealed partial class CourseValidator : ICourseValidator
         }
 
         if (block.Type == LearnFastDomainConstants.BlockTypes.Ask && !LessonContent.TryCreateQuestion(block, out _))
-            issues.Add(new CourseValidationIssue(path, "invalid_ask", "先猜一猜需要单选题、至少两个选项和有效的零基答案。"));
+            issues.Add(new CourseValidationIssue(path, "invalid_ask", "先猜一猜需要有效的单选、多选或数值题。选择题按零基序号作答。"));
         if (block.Type == LearnFastDomainConstants.BlockTypes.FunctionPlot && !LessonContent.ValidPlot(block))
             issues.Add(new CourseValidationIssue(path, "invalid_plot", "函数图需要可采样表达式与递增的有限区间。"));
         if (block.Type == LearnFastDomainConstants.BlockTypes.Diagram && block.Kind == LearnFastDomainConstants.AssetSourceKinds.Primitives
@@ -451,6 +444,17 @@ public sealed partial class CourseValidator : ICourseValidator
                 issues.Add(new CourseValidationIssue(path, "missing_citation_quote", $"引用 {id} 缺少简短原文摘录 (quote)。"));
             }
         }
+    }
+
+    /// <summary>裁判和人工更正仅能改答案及解析。若新答案出现在旧提示中，保留争议，不连带丢弃整组题。</summary>
+    internal static bool CanReplaceAnswer(ExercisePayload ex) => !ContainsEmoji(ex.Solution) &&
+        (ex.Type != LearnFastDomainConstants.ExerciseTypes.ShortAnswer || !LeakingHints(ex).Any());
+
+    private static IEnumerable<int> LeakingHints(ExercisePayload ex)
+    {
+        var answers = CollectShortAnswers(ex);
+        for (var h = 0; h < ex.Hints.Count; ++h)
+            if (answers.Any(a => a.Length >= 2 && ex.Hints[h].Contains(a, StringComparison.OrdinalIgnoreCase))) yield return h;
     }
 
     private static List<string> CollectShortAnswers(ExercisePayload ex)
