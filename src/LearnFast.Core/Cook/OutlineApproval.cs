@@ -12,6 +12,14 @@ namespace LearnFast.Core.Cook;
 public sealed record OutlineApproval(string Revision, string CourseTitle, IReadOnlyList<CookOutlineTopicPayload> Topics,
     bool UseExamTemplate = true)
 {
+    /// <summary>编辑器恢复和宿主审批使用相同的可编辑字段，样卷只从原始规划裁剪。应用后仍须校验。</summary>
+    public CookOutlinePayload ApplyTo(CookOutlinePayload original) => original with
+    {
+        CourseTitle = CourseTitle,
+        Topics = Topics,
+        ExamTemplate = UseExamTemplate ? RestrictTemplate(original.ExamTemplate, Topics) : null
+    };
+
     /// <summary>计划与审批都只能以人工标记且已确认的资料页作为样卷。规划时还要核对本轮实际读取的集合。</summary>
     public static IReadOnlySet<string> ExamPaperIds(IEnumerable<SourceManifestPayload> sources) =>
         sources.Where(source => source.IsExamPaper).SelectMany(SourceEvidence.ConfirmedPages)

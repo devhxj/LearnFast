@@ -48,7 +48,7 @@ public sealed partial class MainPage
         LeaveSpeech();
         CancelMaterialRead();
         IngestState?.DiscardRecognition();
-        _ = SaveSourceReview();
+        _ = SaveCourseDraft();
         OutlineEditor?.Cover.Cancel();
         DiscardAttachment();
         StopCook(true);
@@ -90,6 +90,7 @@ public sealed partial class MainPage
         _previousTick += seconds * 1000L;
         if (seconds < 1) return;
         if (_activeTab.Value == TabIngestReview) _ = SaveSourceReview(periodic: true);
+        if (_activeTab.Value == TabOutline) _ = SaveOutline(periodic: true);
         var utcNow = DateTimeOffset.UtcNow;
         if (_course?.Review.Advance(utcNow) == true || _plan is not null && _plan.LocalDate != CourseWorkspace.LocalDate(utcNow)) RefreshPlan();
         if (_course is not { } course) return;

@@ -58,7 +58,7 @@ public sealed class MaterialDraft : IDisposable
         run = run with { ReviewAttachments = await SourceReviewStore.CaptureAttachmentsAsync(
             _repository.GetCourseDirectory(Id), sources, ct).ConfigureAwait(false) };
         // 接收前只写临时文件，库枚举不会看到取消中的资料。接收时只需一次同目录重命名。
-        _reviewPath = SourceReviewStore.RecordPath(_repository, run);
+        _reviewPath = CookRunSnapshot.RecordPath(_repository, run);
         await AtomicJsonStore.CreateAsync(_reviewPath + ".pending", run,
             ContractsJsonContext.Default.CookRunRecordPayload, ct).ConfigureAwait(false);
         return run;

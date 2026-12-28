@@ -80,6 +80,7 @@ namespace LearnFast.Contracts.Serialization;
 [JsonSerializable(typeof(CookDraftVerdictPayload))]
 [JsonSerializable(typeof(CookRunRecordPayload))]
 [JsonSerializable(typeof(SourceReviewBookmark))]
+[JsonSerializable(typeof(OutlineEditsPayload))]
 [JsonSerializable(typeof(SourceReviewAttachments))]
 [JsonSerializable(typeof(CookDraftCheckpoint))]
 [JsonSerializable(typeof(CookRoleUsagePayload))]

@@ -114,6 +114,11 @@ public sealed record SourceReviewBookmark(string Title, string SourceId, int Pag
 public sealed record SourceReviewAttachments(SourceOriginalPayload? Original, SourceOriginalPayload? CompanionSubtitle,
     IReadOnlyDictionary<string, string> CropHashes);
 
+/// <summary>仅供恢复编辑的大纲输入，允许标题尚未填完。版本绑定原规划，规模可以是尚未请求重新规划的选择。</summary>
+/// <remarks>不含模型的术语、公式、样卷正文或封面。不能把编辑记录当成模型提交或用户批准。</remarks>
+public sealed record OutlineEditsPayload(string Revision, string CourseTitle, IReadOnlyList<CookOutlineTopicPayload> Topics,
+    bool UseExamTemplate, string ScaleTier);
+
 /// <summary>课程生成任务持久化清单（<c>runs/&lt;runId&gt;/run.json</c>）。</summary>
 public sealed record CookRunRecordPayload
 {
@@ -139,6 +144,7 @@ public sealed record CookRunRecordPayload
     /// <summary>按资料编号保存可解除引用的附件。未包含这项的检查点只能按现有资料清单清理。</summary>
     public IReadOnlyDictionary<string, SourceReviewAttachments>? ReviewAttachments { get; init; }
     public CookOutlinePayload? ApprovedOutline { get; init; }
+    public OutlineEditsPayload? OutlineEdits { get; init; }
     /// <summary>已批准并保存的封面。恢复只读本地图片，不保留描述，也不重新请求生图。</summary>
     public string? CoverSha256 { get; init; }
 

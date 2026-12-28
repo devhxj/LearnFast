@@ -55,7 +55,11 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     }
 
     /// <summary>选择课程库中的一条记录时重新验证这一条，无须重读所有课程。旧检查草稿的备份不能重启规划。</summary>
-    public async Task<CookRunRecordPayload?> LoadPendingRunAsync(string courseId, string runId, CancellationToken ct = default)
+    public async Task<CookRunRecordPayload?> LoadPendingRunAsync(string courseId, string runId, CancellationToken ct = default) =>
+        (await LoadPendingSnapshotAsync(courseId, runId, ct).ConfigureAwait(false))?.Record;
+
+    /// <summary>编辑时保留本次读取的主文件摘要，后续保存和批准据此拒绝覆盖其他窗口的进展。</summary>
+    public async Task<CookRunSnapshot?> LoadPendingSnapshotAsync(string courseId, string runId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         try
@@ -69,7 +73,7 @@ public sealed class FileSystemCourseRepository : ICourseRepository
                 run.SchemaVersion > LearnFastDomainConstants.CurrentCourseSchemaVersion ||
                 LearnFastDomainConstants.RunEndReasons.IsTerminal(run.EndReason) || !SourceReviewStore.IsConsistent(run)) return null;
             if (run.SourceReview is not null && (read.RecoveredFromBackup || SourceReviewStore.HasCourse(root))) return null;
-            return run;
+            return new(run, read.ContentHash!);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException
             or ArgumentException or InvalidOperationException or UnauthorizedAccessException)

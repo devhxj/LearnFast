@@ -38,6 +38,8 @@ public sealed record CookPipelineRequest
     public string ScaleTier { get; init; } = LearnFastDomainConstants.CourseScales.Compact;
     /// <summary>从新课读取检查进入规划时传入最后一次保存的书签。旧窗口不能接管已经更新或放弃的检查。</summary>
     public SourceReviewBookmark? ExpectedSourceReview { get; init; }
+    /// <summary>从桌面编辑器批准或重排时，绑定最后一次保存的大纲检查点。写资料前须先确认该运行仍可编辑。</summary>
+    public string? ExpectedRunHash { get; init; }
     /// <summary>新课首次发布的考试日期。它只影响本地调度，不进入提示、复用键或费用估计。</summary>
     public DateOnly? ExamDate { get; init; }
     public int MaxOutputTokens { get; init; } = 4_096;
@@ -47,6 +49,7 @@ public sealed record CookPipelineRequest
     /// <summary>仅接收用户预览后选用的本地图片。课程生成、重试或恢复都不调用图像模型。</summary>
     public CourseArtwork? Cover { get; init; }
     internal string? SavedCoverSha256 { get; init; }
+    internal CookRunRecordPayload? PreviousRecord { get; init; }
     public Func<int>? ConcurrencyProvider { get; init; }
     /// <summary>区分保留恢复入口的暂停和明确取消。在观察到取消后读取，避免操作中途更换令牌。</summary>
     public Func<bool>? PauseOnCancellation { get; init; }
@@ -69,6 +72,8 @@ public sealed record CookPipelineResult(
     string? PauseReason = null)
 {
     public string? OutlineRevision { get; init; }
+    /// <summary>暂停结果返回刚提交的磁盘版本，不另读一份可能属于后续编辑的记录。</summary>
+    public CookRunSnapshot? Checkpoint { get; init; }
 }
 
 /// <summary>
@@ -187,7 +192,19 @@ public sealed class CookOrchestrator
         // 先提交可恢复状态，再通知前端。终止事件只含稳定的状态码，不把供应商错误正文复制进事件流。
         async Task<CookPipelineResult> StopAsync(string reason, string? detail = null)
         {
-            await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, outlineApproved, reuseKeys,
+            // 重新规划未产出可供审核的新大纲时，原输入仍可恢复。不得把新规模或新模型的版本写到旧大纲上。
+            if (request.ExpectedRunHash is not null && !EndReasons.IsTerminal(reason) &&
+                request.PreviousRecord is { ApprovedOutline: { } previous } prior &&
+                (outline is null || !outlineApproved && ReferenceEquals(outline, previous)))
+            {
+                outline = previous;
+                outlineApproved = prior.OutlineApproved;
+                request = request with
+                {
+                    ScaleTier = prior.ScaleTier, SavedCoverSha256 = prior.CoverSha256, ModelVersionDigest = prior.ModelVersionDigest
+                };
+            }
+            var saved = await PersistRunArtifactsAsync(runJsonPath, usageJsonPath, request, outline, outlineApproved, reuseKeys,
                 unitStatuses, budget, roleUsage, reason, detail).ConfigureAwait(false);
             var total = outline?.Topics.Count ?? 0;
             var channel = reason switch
@@ -205,7 +222,8 @@ public sealed class CookOrchestrator
                 payload, ContractsJsonContext.Default.CookStageEventPayload).ConfigureAwait(false);
             return new(request.RunId, reason, readyTopics.Count, total, reusedUnits, executedUnits, null, outline, detail)
             {
-                OutlineRevision = OutlineApproval.RevisionOf(reuseKeys.GetValueOrDefault("plan"), outline)
+                OutlineRevision = OutlineApproval.RevisionOf(reuseKeys.GetValueOrDefault("plan"), outline),
+                Checkpoint = saved
             };
         }
 
@@ -215,6 +233,16 @@ public sealed class CookOrchestrator
             // 先核对用户刚刚确认的检查版本，再创建目录或写事件。旧请求不能让已放弃的草稿复活。
             var read = await AtomicJsonStore.ReadAsync(runJsonPath, ContractsJsonContext.Default.CookRunRecordPayload).ConfigureAwait(false);
             var priorRun = read.Value;
+            if (request.ExpectedRunHash is { } baseline)
+            {
+                CookRunSnapshot.AssertCurrent(read, request.CourseId, request.RunId, baseline);
+                if (priorRun!.SourceReview is not null ||
+                    !priorRun.SourceIds.SequenceEqual(request.Sources.Select(s => s.SourceId), StringComparer.Ordinal))
+                    throw new CookRunChangedException();
+                // 重新打开大纲后，可以回到检查页重新确认资料。只允许当前窗口在独占写入期间重新提交。
+                foreach (var source in request.Sources)
+                    await _repository.SaveSourceAsync(request.CourseId, source, CancellationToken.None).ConfigureAwait(false);
+            }
             if (request.ExpectedSourceReview is not null || priorRun?.EndReason == EndReasons.AwaitingSourceReview)
             {
                 if (!SourceReviewStore.Matches(read, courseDir, request.CourseId, request.RunId,
@@ -249,6 +277,7 @@ public sealed class CookOrchestrator
             // 读取历史运行状态（支持中断续跑与 ReuseKey 跳过）。
             if (priorRun is not null)
             {
+                request = request with { PreviousRecord = priorRun };
                 if (request.ExamDate is null) request = request with { ExamDate = priorRun.ExamDate };
                 reuseKeys = priorRun.UnitReuseKeys;
                 unitStatuses = priorRun.UnitStatuses;
@@ -336,18 +365,13 @@ public sealed class CookOrchestrator
             var revision = OutlineApproval.RevisionOf(planReuseKey, outline);
             if ((!planReused && (priorRun?.ApprovedOutline is not null || request.Approval is not null))
                 || (request.Approval is { } approval && approval.Revision != revision)
-                || (request.Approval is null && !request.OutlineApproved && !(planReused && priorRun!.OutlineApproved)))
+                || (request.Approval is null && !request.OutlineApproved &&
+                    !(planReused && priorRun!.OutlineApproved && request.ExpectedRunHash is null)))
             {
                 return await StopAsync(EndReasons.AwaitingOutlineApproval, "等待用户确认课程大纲后继续。").ConfigureAwait(false);
             }
 
-            var candidate = request.Approval is { } edit
-                ? outline with
-                {
-                    CourseTitle = edit.CourseTitle, Topics = edit.Topics,
-                    ExamTemplate = edit.UseExamTemplate ? OutlineApproval.RestrictTemplate(outline.ExamTemplate, edit.Topics) : null
-                }
-                : outline;
+            var candidate = request.Approval?.ApplyTo(outline) ?? outline;
             var checkedPlan = _validator.ValidateOutline(candidate, evidence.Keys.ToHashSet(StringComparer.Ordinal), scale,
                 editedByUser: request.Approval is not null || (planReused && priorRun!.OutlineApproved),
                 examPaperIds: examPaperIds);
@@ -901,7 +925,7 @@ public sealed class CookOrchestrator
         return (decision.Allowed, decision.PauseReason);
     }
 
-    private static async Task PersistRunArtifactsAsync(
+    private static async Task<CookRunSnapshot> PersistRunArtifactsAsync(
         string runJsonPath,
         string usageJsonPath,
         CookPipelineRequest request,
@@ -931,10 +955,15 @@ public sealed class CookOrchestrator
             SourceIds = request.Sources.Select(source => source.SourceId).ToArray(),
             UnitReuseKeys = reuseKeys,
             UnitStatuses = unitStatuses,
-            ApprovedOutline = outline
+            ApprovedOutline = outline,
+            // 成功批准会创建新的大纲对象。只有回到同一份待编辑规划时才保留未提交的输入。
+            OutlineEdits = !EndReasons.IsTerminal(endReason) && ReferenceEquals(request.PreviousRecord?.ApprovedOutline, outline)
+                ? request.PreviousRecord?.OutlineEdits : null,
+            StartedAtUtc = request.PreviousRecord?.StartedAtUtc,
+            ExtraFields = request.PreviousRecord?.ExtraFields
         };
 
-        await AtomicJsonStore.WriteAsync(runJsonPath, runRecord, ContractsJsonContext.Default.CookRunRecordPayload, 1, 1).ConfigureAwait(false);
+        var hash = await AtomicJsonStore.WriteAsync(runJsonPath, runRecord, ContractsJsonContext.Default.CookRunRecordPayload, 1, 1).ConfigureAwait(false);
 
         var usageSummary = new CookUsageSummaryPayload
         {
@@ -950,6 +979,7 @@ public sealed class CookOrchestrator
         };
 
         await AtomicJsonStore.WriteAsync(usageJsonPath, usageSummary, ContractsJsonContext.Default.CookUsageSummaryPayload, 1, 1).ConfigureAwait(false);
+        return new(runRecord, hash);
     }
 
     private sealed record CookWorkItem(

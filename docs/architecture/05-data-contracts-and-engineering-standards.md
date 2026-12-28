@@ -217,6 +217,8 @@
 - 可选的 `review_attachments` 按资料编号记录初始 `original`、`companion_subtitle` 和 `crop_hashes`。原件和字幕沿用资料清单的内容寻址，裁剪图使用资料内相对路径和 SHA-256。多次保存使旧引用退出备份后，放弃草稿仍可核对这些文件。遇到额外文件、链接、附件摘要变化或无法确认身份的清单时保留目录。
 - 两个字段仅用于本机首次检查。恢复时要求主记录有效，备份不能授权覆盖或删除。首次规划复核后将记录改为 `running` 并移除这两个字段。旧运行可以没有这些字段。课包导出排除整个 `runs/`。
 
+有大纲的运行还可带 `outline_edits`，只保存原规划版本、课程名、主题列表、是否采用样卷和当前选择的规模。恢复时按 `approved_outline` 的版本验证，术语、公式、证据和样卷仍来自原规划。草稿可以有未填完的标题，不能直接交给写作。保存与批准都先核对打开时的 `run.json` 摘要。批准后由宿主重新校验并清除编辑记录。
+
 每个单元可处于待处理、进行中、已完成、失败、待人工处理五种状态。大纲等待批准时使用 `awaiting_outline_approval`。运行记录还区分 `paused`、`completed`、`max_iterations`、`timeout`、`cancelled`、`rate_limited`、`failed`，仅 `completed` 和 `cancelled` 关闭恢复入口。
 
 ## 事件与审批

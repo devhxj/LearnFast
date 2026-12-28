@@ -75,7 +75,7 @@ public sealed partial class MainPage
         CookRunRecordPayload? checkpoint = null;
         try
         {
-            await SaveSourceReview();
+            await SaveCourseDraft();
             var prepared = await prepare(draft.Id, read.Token);
             if (prepared is { Target: null, Sources.Count: > 0 })
                 checkpoint = await Task.Run(() => draft.PrepareReviewAsync(prepared.Sources, scale, prepared.ExamDate, read.Token), read.Token);
@@ -129,6 +129,7 @@ public sealed partial class MainPage
                     _draftCourseId = draft.Id;
                     _draftExamDate = result.ExamDate;
                     OutlineEditor = null;
+                    _outlineSession = null;
                     _outlineApproved = false;
                     _concurrency = runtime.Settings.MaxTopicConcurrency;
                     _panel = new CookPanelState { RunId = checkpoint!.RunId, MaxWriteConcurrency = _concurrency };

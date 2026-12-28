@@ -139,7 +139,11 @@ public sealed partial class MainPage : Component
             IngestState?.DiscardRecognition();
             _ = SaveSourceReview();
         }
-        if (_activeTab.Value == TabOutline) OutlineEditor?.Cover.Cancel();
+        if (_activeTab.Value == TabOutline)
+        {
+            OutlineEditor?.Cover.Cancel();
+            _ = SaveOutline();
+        }
         if (_activeTab.Value == TabStudy && _studySeconds > 0) SaveStudy();
         if (_activeTab.Value is TabStudy or TabTutor) CloseTutorInput();
     }
@@ -533,7 +537,7 @@ public sealed partial class MainPage : Component
 
         // 同一页按属性更新，切页才重建内容。可变会话按 Revision 通知视图刷新，
         // 替换会话对象时则由 init 属性使旧页卸载，避免跨课程继承选区和输入状态。
-        body.Key = tab;
+        body.Key ??= tab;
         var stagedBody = new ArcSpringStage
         {
             TransitionKey = tab,
@@ -903,10 +907,14 @@ public sealed partial class MainPage : Component
             iconTone: UiTone.Info));
 
         foreach (var run in _pending)
+        {
+            var title = string.IsNullOrWhiteSpace(run.OutlineEdits?.CourseTitle)
+                ? run.ApprovedOutline?.CourseTitle ?? run.RunId : run.OutlineEdits.CourseTitle;
             wrap.Children.Add(run.SourceReview is not null
                 ? BuildSourceReviewRow(p, layout, run)
-                : UiPrimitives.Button(p, layout, $"{AppStrings.Get("cook.resume")} · {run.ApprovedOutline?.CourseTitle ?? run.RunId}",
-                    UiButtonVariant.TintInfo, () => RunUiAction(() => RestoreCookAsync(run))));
+                : UiPrimitives.Button(p, layout, $"{AppStrings.Get("cook.resume")} · {title}",
+                    UiButtonVariant.TintInfo, () => RunUiAction(() => RestoreCookAsync(run)), enabled: _cooking is null && !MaterialsBusy));
+        }
         foreach (var input in _library)
         {
             var id = input.Manifest.Id;
@@ -1071,7 +1079,7 @@ public sealed partial class MainPage : Component
         {
             Palette = p,
             Layout = layout,
-            ScaleTier = _scaleTier.Value,
+            ScaleTier = includeOutline && OutlineEditor is { } editor ? editor.SelectedScale : _scaleTier.Value,
             TopicSeedMode = _topicSeedMode.Value,
             ExamDate = _examDateInput,
             OnExamDateChanged = text => _examDateInput = text,
@@ -1100,8 +1108,12 @@ public sealed partial class MainPage : Component
             OutputPricePerMillion = _runtime?.LlmConfig.OutputPricePerMillion,
             OnSelectScale = tier =>
             {
-                if (_scaleTier.Value != tier) OutlineEditor?.Cover.Cancel();
-                _scaleTier.Value = tier;
+                if (includeOutline && OutlineEditor is { } current)
+                {
+                    current.SelectScale(tier);
+                    _workflowVersion.Value++;
+                }
+                else _scaleTier.Value = tier;
             },
             OnToggleSeedMode = seed => { if (_topicSeedMode.Value != seed) LeaveInput(); _topicSeedMode.Value = seed; },
             OnCapturePhoto = _runtime?.MediaCapture.IsCameraCaptureAvailable == true ? () => RunUiAction(CapturePhotoForCourseAsync) : null,

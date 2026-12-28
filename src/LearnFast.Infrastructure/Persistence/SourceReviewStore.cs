@@ -22,7 +22,7 @@ public static class SourceReviewStore
     internal static bool IsConsistent(CookRunRecordPayload run)
     {
         if (run.EndReason != EndReasons.AwaitingSourceReview) return run.SourceReview is null && run.ReviewAttachments is null;
-        if (run is not { SchemaVersion: LearnFastDomainConstants.CurrentCourseSchemaVersion, ApprovedOutline: null,
+        if (run is not { SchemaVersion: LearnFastDomainConstants.CurrentCourseSchemaVersion, ApprovedOutline: null, OutlineEdits: null,
                 OutlineApproved: false, CoverSha256: null, UnitReuseKeys.Count: 0, UnitStatuses.Count: 0, SourceIds.Count: > 0,
                 SourceReview: { Title: not null, SourceId.Length: > 0, PageNumber: > 0, Revision: >= 0 } cursor } ||
             !MaterialDraft.OwnsIdentifiers(run) || cursor.SavedAtUtc == default ||
@@ -66,12 +66,6 @@ public static class SourceReviewStore
 
     internal static bool HasCourse(string directory) =>
         File.Exists(Path.Combine(directory, "course.json")) || File.Exists(Path.Combine(directory, "course.json.bak"));
-
-    internal static string RecordPath(FileSystemCourseRepository repository, CookRunRecordPayload run)
-    {
-        PathSandbox.ValidateSafeIdentifier(run.RunId, nameof(run.RunId));
-        return PathSandbox.ResolveSafePath(repository.GetCourseDirectory(run.CourseId), $"runs/{run.RunId}/run.json");
-    }
 
     /// <summary>规划与草稿保存共用版本检查。主文件必须仍属于调用者刚才确认的检查会话。</summary>
     internal static bool Matches(AtomicReadResult<CookRunRecordPayload> read, string directory,
@@ -244,7 +238,7 @@ public static class SourceReviewStore
     private static async Task<(string Path, CookRunRecordPayload Run, string Hash)> CheckDraftAsync(
         FileSystemCourseRepository repository, CookRunRecordPayload run, CancellationToken ct)
     {
-        var path = RecordPath(repository, run);
+        var path = CookRunSnapshot.RecordPath(repository, run);
         PathSandbox.ResolveSafePath(repository.GetCourseDirectory(run.CourseId), $"runs/{run.RunId}/run.json.bak");
         var read = await AtomicJsonStore.ReadAsync(path, Json.CookRunRecordPayload, ct).ConfigureAwait(false);
         if (!IsConsistent(run) || !Matches(read, repository.GetCourseDirectory(run.CourseId),

@@ -77,6 +77,10 @@ public sealed partial class MainPage
         {
             SetStatusAndRefresh(DiagnosticLocalizer.Format(ex.Code, ex.Message));
         }
+        catch (CookRunChangedException)
+        {
+            SetStatusAndRefresh(AppStrings.Get("outline.conflict"));
+        }
         catch (Exception ex)
         {
             SetStatusAndRefresh(ex.Message);

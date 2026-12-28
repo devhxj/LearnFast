@@ -8,7 +8,7 @@ using LearnFast.Infrastructure.Enhancers;
 
 namespace LearnFast.App.State;
 
-/// <summary>一份待批准大纲的编辑会话。草稿只在内存中变化，审批版本与证据集合固定到用户看到的原规划。</summary>
+/// <summary>一份待批准大纲的编辑会话。可以恢复未提交的输入，审批版本与证据集合固定到用户看到的原规划。</summary>
 public sealed class OutlineEditorState
 {
     private readonly CookOutlinePayload _original;
@@ -26,6 +26,7 @@ public sealed class OutlineEditorState
         _revision = revision ?? string.Empty;
         _validator = validator;
         Scale = scale;
+        SelectedScale = scale.Tier;
         Evidence = OutlineApproval.Evidence(outline, sources);
         _allowed = Evidence.Keys.ToHashSet(StringComparer.Ordinal);
         _examPaperIds = OutlineApproval.ExamPaperIds(sources);
@@ -35,6 +36,31 @@ public sealed class OutlineEditorState
     public CookOutlinePayload Draft { get; private set; }
     public CourseCoverDraft Cover { get; }
     public CourseScaleProfile Scale { get; }
+    public string SelectedScale { get; private set; }
+    public void SelectScale(string tier)
+    {
+        if (SelectedScale == tier) return;
+        Cover.Cancel();
+        SelectedScale = CourseScaleProfile.Resolve(tier).Tier;
+    }
+
+    internal OutlineEditsPayload? Capture() => !HasChanges && Scale.Tier == SelectedScale ? null :
+        new(_revision, Draft.CourseTitle, Draft.Topics, Draft.ExamTemplate is not null, SelectedScale);
+
+    /// <summary>允许用户接着填未完成的标题。其他结构与证据问题均不能绕过宿主校验，异常草稿只退回原规划。</summary>
+    internal bool Restore(OutlineEditsPayload edits)
+    {
+        if (edits.Revision != _revision || _validator is null || edits.CourseTitle is null ||
+            edits.Topics is not { Count: > 0 } topics || topics.Count > Scale.Topics.Max ||
+            topics.Any(t => t is not { Id.Length: > 0, Title: not null, PrereqTopicIds: not null, SourceRefs: not null }) ||
+            !CourseScaleProfile.All.Any(s => s.Tier == edits.ScaleTier)) return false;
+        var candidate = new OutlineApproval(_revision, edits.CourseTitle, topics, edits.UseExamTemplate).ApplyTo(_original);
+        var check = _validator.ValidateOutline(candidate, _allowed, Scale, editedByUser: true, examPaperIds: _examPaperIds);
+        if (check.Issues.Any(i => i.Code is not ("invalid_course_title" or "invalid_topic_title"))) return false;
+        Draft = candidate;
+        SelectedScale = edits.ScaleTier;
+        return true;
+    }
     public IReadOnlyDictionary<string, CitationPayload> Evidence { get; }
     public bool HasChanges => !ReferenceEquals(Draft, _original);
     public bool CanAdd => Draft.Topics.Count < Scale.Topics.Max && Evidence.Count > 0;
