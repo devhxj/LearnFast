@@ -135,6 +135,8 @@ public sealed partial class MainPage : Component
             _retrievalFeedback = null;
         }
         if (_activeTab.Value == TabCourses) _confirmDiscard = null;
+        if (_activeTab.Value == TabExam && ExamState is { } session) session.ConfirmingAbandonment = false;
+        _revealAnswer = null;
         if (_activeTab.Value == TabIngestReview)
         {
             IngestState?.DiscardRecognition();
@@ -252,10 +254,8 @@ public sealed partial class MainPage : Component
 
         if (alt)
         {
-            if (primaryModifier || _activeTab.Value != TabExam || ExamState is not { InProgress: true } exam
-                || key is not ("ArrowLeft" or "ArrowRight")) return false;
-            if (exam.SelectQuestion(exam.CurrentIndex + (key == "ArrowLeft" ? -1 : 1))) SaveExam();
-            return true;
+            return !primaryModifier && _activeTab.Value == TabExam && key is "ArrowLeft" or "ArrowRight"
+                && HandleExamKey(key);
         }
         if (!primaryModifier && _runtime?.AsrConfig is { ProviderType: not "disabled" } input &&
             key.Equals(input.Hotkey, StringComparison.OrdinalIgnoreCase) && CaptureDictationTarget() is not null)
@@ -291,7 +291,10 @@ public sealed partial class MainPage : Component
             return false;
         }
 
-        if (focusInTextInput || _activeTab.Value != TabReview || ReviewState is null)
+        if (focusInTextInput) return false;
+        if (_activeTab.Value == TabStudy) return HandleStudyKey(key);
+        if (_activeTab.Value == TabExam) return HandleExamKey(key);
+        if (_activeTab.Value != TabReview || ReviewState is null)
         {
             return false;
         }
@@ -354,7 +357,17 @@ public sealed partial class MainPage : Component
         // 聚焦的按钮自行处理 Enter 和空格，不能让同一次按键再翻动复习卡。
         if (ev.DefaultPrevented || ev.Target is ButtonElement && ev.PhysicalKey is
             AwAUI.Platform.PhysicalKey.Enter or AwAUI.Platform.PhysicalKey.NumpadEnter or AwAUI.Platform.PhysicalKey.Space) return;
-        if (HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement,
+        if (ev.IsRepeat || ev.IsComposing || ev.Target is InputElement { IsComposing: true }) return;
+        var key = ev.PhysicalKey == AwAUI.Platform.PhysicalKey.NumpadEnter ? "Enter" : ev.Key;
+        if (!ev.HasPrimaryModifier && (ev.Modifiers & (AwAUI.Platform.KeyModifiers.Shift | AwAUI.Platform.KeyModifiers.AltGraph)) != 0)
+            return;
+        if (key == "Enter" && ev.Modifiers == AwAUI.Platform.KeyModifiers.None &&
+            ev.Target is InputElement { IsMultiline: false } input && HandleAnswerEnter(input))
+        {
+            ev.PreventDefault();
+            return;
+        }
+        if (HandleShortcut(key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement,
                 ev.Modifiers.HasFlag(AwAUI.Platform.KeyModifiers.Alt)))
             ev.PreventDefault();
     }
@@ -408,6 +421,7 @@ public sealed partial class MainPage : Component
         if (size.Width > 0 && size.Height > 0 && (size.Width != current.WidthDp || size.Height != current.HeightDp))
             UpdateViewport(current with { WidthDp = size.Width, HeightDp = size.Height });
         // 无输入框焦点时，键盘事件仍需有目标才能沿着页面冒泡。
+        RevealAnswer(root);
         if (root.FocusManager.FocusedElement is null)
             root.RootElement.FirstChild?.Focus();
     }
@@ -1189,6 +1203,7 @@ public sealed partial class MainPage : Component
                 Key = (course, course.Activity), Revision = _workflowVersion.Value, Course = course, Palette = p,
                 CanGradeWithModel = _runtime?.HasTextModel == true,
                 SourceReader = _runtime?.Ingest, Layout = layout, OnSubmit = SubmitPractice, OnAnswerFocus = FocusStudyInput,
+                BindAnswer = BindAnswer,
                 OnNextVariant = course.HasVariants ? NextVariant : null,
                 OnReturn = () => ChangeStudyTask(course.ReturnToLesson), OnReference = () => ChangeStudyTask(course.OpenReference),
                 OnReview = () => NavigateTo(TabReview)
@@ -1238,11 +1253,8 @@ public sealed partial class MainPage : Component
             Recommended = _course?.RecommendedPractice(DateTimeOffset.UtcNow),
             OnNextVariant = _course?.HasVariants == true ? NextVariant : null,
             OnReference = _course is { } active ? () => ChangeStudyTask(active.OpenReference) : null,
-            OnAnsweredQuestion = (question, grade) =>
-            {
-                _course?.RecordGrade(question, grade, false, "ask", DateTimeOffset.UtcNow);
-                RefreshPlan();
-            },
+            OnAnsweredQuestion = RecordClassroomAnswer,
+            BindAnswer = BindAnswer,
             OnAssisted = card => { _course?.MarkAssisted(card); SaveStudy(); },
             OnAnswerFocus = FocusStudyInput,
             CanGradeWithModel = _runtime?.HasTextModel == true,

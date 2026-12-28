@@ -40,7 +40,6 @@ public sealed partial class ExamView : Component
     public Action? OnSubmitExam { get; init; }
     public Action? OnAbandon { get; set; }
     public Action? OnReload { get; set; }
-    private ExamSessionState? _confirmAbandon;
     public Action? OnPracticeWeakTopics { get; init; }
     public Action? OnPracticeWrong { get; init; }
     public Action<string>? OnOpenMistakes { get; init; }
@@ -98,15 +97,15 @@ public sealed partial class ExamView : Component
             root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("exam.saving"), UiTone.Info));
             return root;
         }
-        if (_confirmAbandon == Session && Session.CanFinish && OnAbandon is not null)
+        if (Session.ConfirmingAbandonment && Session.CanFinish && OnAbandon is not null)
         {
             // 二次确认属于当前卷和当前视图。取消、换页或重开不能直接落到确认按钮。
             root.Children.Add(UiPrimitives.SectionCard(p, layout, AppStrings.Get("exam.abandon"),
                 AppStrings.Get("exam.abandon_note"), children: [
                     UiPrimitives.Button(p, layout, AppStrings.Get("cook.cancel"), UiButtonVariant.Secondary,
-                        () => { _confirmAbandon = null; Invalidate(); }),
+                        () => { Session.ConfirmingAbandonment = false; Invalidate(); }),
                     UiPrimitives.Button(p, layout, AppStrings.Get("exam.abandon_confirm"), UiButtonVariant.TintDanger,
-                        () => { _confirmAbandon = null; OnAbandon?.Invoke(); })
+                        () => { Session.ConfirmingAbandonment = false; OnAbandon?.Invoke(); })
                 ]));
             return root;
         }
@@ -270,7 +269,7 @@ public sealed partial class ExamView : Component
             container.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.abandon"), UiButtonVariant.Secondary, () =>
             {
                 Session.ContinueAnswering();
-                _confirmAbandon = Session;
+                Session.ConfirmingAbandonment = true;
                 Invalidate();
             }));
         }
@@ -301,6 +300,8 @@ public sealed partial class ExamView : Component
             () => select(index - 1), enabled: index > 0));
         controls.Children.Add(UiPrimitives.Button(Palette, Layout, AppStrings.Get("exam.next") + " →", UiButtonVariant.Secondary,
             () => select(index + 1), enabled: index + 1 < exam.QuestionIds.Count));
+        if (ExerciseResponse.KeyboardHint(Palette, Layout, exercise, exam: true, hasNext: index + 1 < exam.QuestionIds.Count) is { } hint)
+            controls.Children.Add(hint);
         var question = UiPrimitives.SectionCard(Palette, Layout, exercise.Prompt,
             AppStrings.Format("exam.question", index + 1, ExamScoring.Points(exam, id)),
             headerRight: UiPrimitives.Button(Palette, Layout, marked ? "★" : "☆", marked ? UiButtonVariant.Primary : UiButtonVariant.Secondary,

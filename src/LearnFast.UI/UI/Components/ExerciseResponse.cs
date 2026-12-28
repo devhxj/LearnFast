@@ -1,4 +1,3 @@
-using System.Globalization;
 using AwAUI.UI;
 using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
@@ -15,6 +14,23 @@ namespace LearnFast.App.UI.Components;
 /// <summary>练习与模考共用的答题控件。选项传递零基序号，文本答案保持原样送入判分器。</summary>
 internal static partial class ExerciseResponse
 {
+    internal static bool IsSingleLine(ExercisePayload question) =>
+        question.Type is Types.ShortAnswer or Types.Numeric or Types.Expression;
+
+    /// <summary>只在启用键盘提示的布局显示当前题真正可用的操作。多行输入保留换行键。</summary>
+    internal static Text? KeyboardHint(ThemePalette p, AdaptiveLayoutProfile layout, ExercisePayload exercise,
+        bool exam = false, bool hasNext = true)
+    {
+        if (!layout.ShowKeyboardShortcutHints) return null;
+        var choice = ExerciseChoices.Count(exercise) > 0;
+        var hints = new List<string>();
+        if (choice) hints.Add(AppStrings.Get("exercise.keys_select"));
+        if ((!exam || hasNext) && (choice || IsSingleLine(exercise)))
+            hints.Add(AppStrings.Get(exam ? "exercise.keys_next" : "exercise.keys_check"));
+        if (exam) hints.Add(AppStrings.Get("exercise.keys_exam"));
+        return hints.Count == 0 ? null : new Text(string.Join(" · ", hints)) { Style = $"font-size:12px; color:{p.MutedInk};" };
+    }
+
     /// <summary>回调的第二个参数指示选项样式需要立即重绘，调用方合并预览与保存，一次操作只提交一次。</summary>
     public static Node Editor(ThemePalette p, AdaptiveLayoutProfile layout, ExercisePayload exercise,
         string draft, Action<string, bool> save, Action? focus = null, string? label = null)
@@ -33,28 +49,14 @@ internal static partial class ExerciseResponse
                 Save = save, OnAnswerFocus = focus, Label = label ?? exercise.Prompt
             };
         var controls = new Div { Style = "display:flex; flex-direction:column; gap:8px; width:100%;" };
-        var choice = exercise.Type is LearnFastDomainConstants.ExerciseTypes.SingleChoice or LearnFastDomainConstants.ExerciseTypes.MultiChoice;
-        var binary = exercise.Type == LearnFastDomainConstants.ExerciseTypes.TrueFalse;
-        IReadOnlyList<string> options = binary ? ["✓", "✗"] : exercise.Options ?? [];
-        var selected = draft.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        var options = ExerciseChoices.Options(exercise);
+        var selected = GradingEngine.ReadChoices(exercise, draft);
         for (var i = 0; i < options.Count; i++)
         {
-            var token = binary ? (i == 0 ? "true" : "false") : i.ToString(CultureInfo.InvariantCulture);
-            if (!choice && !binary)
-            {
-                controls.Children.Add(new Text($"{token} · {options[i]}") { Style = $"color:{p.Ink};" });
-                continue;
-            }
-            controls.Children.Add(UiPrimitives.Button(p, layout, options[i],
-                selected.Contains(token) ? UiButtonVariant.Primary : UiButtonVariant.Secondary, () =>
-                {
-                    if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.MultiChoice)
-                    {
-                        if (!selected.Add(token)) selected.Remove(token);
-                        save(string.Join(",", selected.Order(StringComparer.Ordinal)), true);
-                    }
-                    else save(token, true);
-                }));
+            var index = i;
+            controls.Children.Add(UiPrimitives.Button(p, layout, options[index],
+                selected.Contains(index) ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
+                () => save(ExerciseChoices.Select(exercise, draft, index)!, true)));
         }
         if (exercise.Type == Types.OpenEnded)
         {
@@ -65,7 +67,7 @@ internal static partial class ExerciseResponse
                 OnInput = ev => save(ev.Value ?? string.Empty, false)
             });
         }
-        else if (options.Count == 0 || (!choice && !binary))
+        else if (options.Count == 0)
         {
             controls.Children.Add(new Input
             {
@@ -95,22 +97,17 @@ internal static partial class ExerciseResponse
             var index = i;
             var position = order.IndexOf(index);
             items.Children.Add(UiPrimitives.Button(p, layout, position < 0 ? Title(index) : $"{position + 1} · {Title(index)}",
-                position < 0 ? UiButtonVariant.Secondary : UiButtonVariant.TintSuccess, () =>
-                {
-                    if (!order.Remove(index)) order.Add(index);
-                    Save();
-                }));
+                position < 0 ? UiButtonVariant.Secondary : UiButtonVariant.TintSuccess,
+                () => save(ExerciseChoices.Select(ex, draft, index)!, true)));
         }
         controls.Children.Add(items);
         var actions = AnswerRow();
         actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.order_undo"), UiButtonVariant.Secondary,
-            () => { if (order.Count > 0) order.RemoveAt(order.Count - 1); Save(); }, compact: true, enabled: order.Count > 0));
+            () => save(ExerciseChoices.Order(order.SkipLast(1)), true), compact: true, enabled: order.Count > 0));
         actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.clear"), UiButtonVariant.Ghost,
             () => save("", true), compact: true, enabled: draft.Length > 0));
         controls.Children.Add(actions);
         return controls;
-
-        void Save() => save(string.Join(",", order.Select(i => i.ToString(CultureInfo.InvariantCulture))), true);
     }
 
     internal static Div AnswerRow() => new() { Style = "display:flex; flex-direction:row; gap:8px; flex-wrap:wrap; align-items:center; width:100%;" };
@@ -120,7 +117,7 @@ internal static partial class ExerciseResponse
 
     public static Node Practice(ThemePalette p, AdaptiveLayoutProfile layout, ExerciseCardState card,
         Action<ExerciseCardState> submit, Action refresh, Action? focus = null, Action? askTutor = null, Action? onAssisted = null,
-        bool canGradeWithModel = false)
+        bool canGradeWithModel = false, bool keyboard = false)
     {
         var ex = card.Exercise;
         var children = new List<Node> { Editor(p, layout, ex, card.InputText, (text, redraw) =>
@@ -146,6 +143,7 @@ internal static partial class ExerciseResponse
         if (askTutor is not null)
             actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("tutor.ask_hint"), UiButtonVariant.TintInfo, askTutor));
         children.Add(actions);
+        if (keyboard && KeyboardHint(p, layout, ex) is { } hintText) children.Add(hintText);
         foreach (var hint in ex.Hints.Take(card.RevealedHintCount))
             children.Add(new Text(hint) { Style = $"color:{p.MutedInk};" });
         if (card.LastResult is { } result)

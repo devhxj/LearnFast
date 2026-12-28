@@ -247,17 +247,8 @@ public sealed partial class GradingEngine : IGradingEngine
             return FormatError("empty_input", "请至少选择一个选项。");
         }
 
-        var picked = new HashSet<int>();
-        var parts = SplitChoices(input);
-        foreach (var part in parts)
-        {
-            if (!TryParseChoiceIndex(part, ex.Options?.Count ?? 0, out var idx))
-            {
-                return FormatError("invalid_choice_index", $"无法识别选项：{part}");
-            }
-
-            picked.Add(idx);
-        }
+        if (!TryReadMultiple(ex, input, out var picked, out var invalid))
+            return FormatError("invalid_choice_index", $"无法识别选项：{invalid}");
 
         if (picked.SetEquals(expected))
         {
@@ -283,13 +274,7 @@ public sealed partial class GradingEngine : IGradingEngine
         }
 
         var expected = ans.GetBoolean();
-        var norm = NormalizeBasic(input);
-        bool? picked = norm switch
-        {
-            "true" or "t" or "1" or "对" or "正确" or "是" or "yes" or "y" => true,
-            "false" or "f" or "0" or "错" or "错误" or "否" or "no" or "n" => false,
-            _ => null
-        };
+        var picked = ReadBoolean(input);
 
         if (picked is null)
         {

@@ -44,6 +44,7 @@ public sealed partial class StudyView : Component
     public Action? OnNextVariant { get; init; }
     public Action<ExerciseCardState>? OnAssisted { get; init; }
     public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
+    public Action<ElementNode, ExerciseCardState>? BindAnswer { get; set; }
     public bool CanGradeWithModel { get; set; }
     public Action<ExerciseCardState>? OnSubmitPractice { get; init; }
     public Action<ExerciseCardState>? OnAskHint { get; init; }
@@ -279,8 +280,9 @@ public sealed partial class StudyView : Component
                 // 解析预览仅影响本页，逐字编辑不应触发保存学习进度。换题时按题卡身份隔离编辑状态。
                 var practice = ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), Invalidate,
                     () => OnAnswerFocus?.Invoke(card), OnAskHint is null ? null : () => OnAskHint(card),
-                    () => OnAssisted?.Invoke(card), CanGradeWithModel);
+                    () => OnAssisted?.Invoke(card), CanGradeWithModel, keyboard: BindAnswer is not null);
                 practice.Key = card;
+                if (practice is ElementNode owner) BindAnswer?.Invoke(owner, card);
                 root.Children.Add(practice);
                 if (card.AttemptsUsed > 0 && card.Exercise.Refs.Count > 0)
                     root.Children.Add(new CitationLinks
@@ -410,13 +412,16 @@ public sealed partial class StudyView : Component
                 });
 
                 var question = State.AskCard(b);
+                if (question is not null && State.Mode != StudyWalkMode.Reading) BindAnswer?.Invoke(askBox, question);
                 if (question is null)
                     askBox.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("study.ask_unavailable"), UiTone.Info));
                 else if (question.Exercise.Type == LearnFastDomainConstants.ExerciseTypes.SingleChoice || State.Mode == StudyWalkMode.Reading)
                 {
                     var options = (b.Options ?? []).Select((opt, i) =>
-                        UiPrimitives.Button(p, layout, opt, UiButtonVariant.Secondary,
-                            () => Submit(i.ToString(System.Globalization.CultureInfo.InvariantCulture)), fullWidth: true,
+                        UiPrimitives.Button(p, layout, opt,
+                            question.InputText == LearnFast.Core.Exercises.ExerciseChoices.Token(question.Exercise, i)
+                                ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
+                            () => Submit(LearnFast.Core.Exercises.ExerciseChoices.Token(question.Exercise, i)), fullWidth: true,
                             enabled: State.Mode != StudyWalkMode.Reading)).ToList();
                     if (options.Count > 0)
                     {
@@ -432,6 +437,8 @@ public sealed partial class StudyView : Component
                         () => Submit(question.InputText)));
                 }
 
+                if (question is not null && State.Mode != StudyWalkMode.Reading && BindAnswer is not null &&
+                    ExerciseResponse.KeyboardHint(p, layout, question.Exercise) is { } keys) askBox.Children.Add(keys);
                 if (State.AnswerFor(b) is { } result)
                     askBox.Children.Add(UiPrimitives.AlertBanner(p, DiagnosticLocalizer.FormatGrade(result),
                         result.Score == 1 ? UiTone.Success : UiTone.Warning));

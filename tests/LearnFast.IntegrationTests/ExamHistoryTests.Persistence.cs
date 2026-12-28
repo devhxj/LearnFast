@@ -12,6 +12,38 @@ namespace LearnFast.IntegrationTests;
 
 public sealed partial class ExamHistoryTests
 {
+    [Fact]
+    public async Task ExpiringDuringAbandonConfirmationLocksTheAnswerAndReturnsToGrading()
+    {
+        using var culture = AppStrings.PushScopedCulture("zh-Hans");
+        var course = await CreateAsync(Written);
+        course.StartExam(Now);
+        var exam = course.Exam!;
+        exam.SetDraftAnswer(Question, "已完成的作答");
+        await course.SaveExamAsync();
+        using (var ui = new InteractionWindow(1200, 1300))
+        {
+            var page = new MainPage { Runtime = _runtime, InitialTab = MainPage.TabExam };
+            ui.Mount(page);
+            var abandon = AppStrings.Get("exam.abandon");
+            var confirm = AppStrings.Get("exam.abandon_confirm");
+            ui.WaitFor(abandon);
+            ui.Click(abandon);
+            Assert.True(ui.Has(confirm));
+            var pending = page.ExamState!;
+            pending.TickSeconds(pending.Instance.RemainingSeconds);
+            ui.WaitFor(AppStrings.Format("exam.grading", 0, 1));
+            Assert.False(ui.Has(confirm));
+            Assert.Equal(Status.Grading, pending.Instance.Status);
+            pending.SetDraftAnswer(Question, "修改");
+            Assert.Equal("已完成的作答", pending.AssessmentCard(Question).InputText);
+        }
+        var saved = await ReopenAsync();
+        Assert.Equal(Status.Grading, saved.Exam!.Instance.Status);
+        Assert.Empty(saved.ExamHistory);
+        Assert.Equal(0, saved.Progress.TotalAttempts);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

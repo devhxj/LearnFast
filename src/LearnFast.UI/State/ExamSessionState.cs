@@ -49,6 +49,7 @@ public sealed class ExamSessionState
     public long EditorRevision { get; private set; }
     public int UnansweredCount => Instance.QuestionIds.Count(id => !HasAnswer(id));
     public bool ConfirmingSubmission { get; private set; }
+    internal bool ConfirmingAbandonment { get; set; }
     public bool InProgress => CanFinish && Instance.Status == Status.InProgress;
     /// <summary>前台时钟在 UI 线程推进时间。只有倒计时组件订阅，答题区与题号无需每秒重建。</summary>
     public event Action? CountdownChanged;
@@ -168,6 +169,8 @@ public sealed class ExamSessionState
 
     public bool BeginAssessment()
     {
+        // 倒计时届满或异步评分返回时，原确认框所描述的答卷已经变化。不可沿用上一次放弃确认。
+        ConfirmingAbandonment = false;
         ConfirmingSubmission = false;
         if (!CanFinish || PendingRubrics.Count == 0) return false;
         if (InProgress) EditorRevision++;

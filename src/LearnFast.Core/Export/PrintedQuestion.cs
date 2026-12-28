@@ -35,13 +35,7 @@ internal sealed record PrintedQuestion(string Prompt, string Kind, IReadOnlyList
 {
     public static PrintedQuestion Create(ExercisePayload ex, ExportLabels labels)
     {
-        IReadOnlyList<string> options = ex.Type switch
-        {
-            Types.SingleChoice or Types.MultiChoice => ex.Options ?? [],
-            Types.Ordering => Enumerable.Range(0, GradingEngine.ItemCount(ex)).Select(i => ExerciseAnswer.OptionLabel(ex, i)).ToArray(),
-            Types.TrueFalse => ["✓", "✗"],
-            _ => []
-        };
+        var options = ExerciseChoices.Options(ex);
         string? svg = null;
         IReadOnlyList<string> fields = [];
         IReadOnlyList<string> criteria = [];

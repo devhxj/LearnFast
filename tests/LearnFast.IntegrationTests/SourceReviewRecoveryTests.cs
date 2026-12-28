@@ -563,11 +563,18 @@ public sealed class SourceReviewRecoveryTests : IDisposable
             Assert.True(Directory.Exists(root));
             ui.Click(AppStrings.Get("ingest.discard_draft"));
             ui.Click(AppStrings.Get("ingest.discard_confirm"));
-            var limit = Environment.TickCount64 + 5000;
-            while (page.IngestState is not null && Environment.TickCount64 < limit) ui.Frame();
+            var resume = AppStrings.Get("ingest.resume");
+            // Frame 在呈现之后还会派发后台回调。状态可能在这一帧末尾清空，下一帧才移除旧按钮。
+            var limit = Environment.TickCount64 + 10000;
+            while ((page.IngestState is not null || ui.Has(resume)) && Environment.TickCount64 < limit)
+            {
+                TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+                Thread.Yield();
+                ui.Frame();
+            }
             Assert.Null(page.IngestState);
             Assert.Null(page.CookState);
-            Assert.False(ui.Has(AppStrings.Get("ingest.resume")));
+            Assert.False(ui.Has(resume));
         }
     }
 

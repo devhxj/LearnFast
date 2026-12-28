@@ -22,6 +22,7 @@ public sealed partial class StudyActivityView : Component
     public Action? OnReference { get; init; }
     public Action? OnNextVariant { get; init; }
     public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
+    public Action<ElementNode, ExerciseCardState>? BindAnswer { get; set; }
     public bool CanGradeWithModel { get; set; }
     public Action<ExerciseCardState>? OnSubmit { get; init; }
 
@@ -74,8 +75,9 @@ public sealed partial class StudyActivityView : Component
         {
             var body = Column();
             body.Key = card;
+            BindAnswer?.Invoke(body, card);
             body.Children.Add(ExerciseResponse.Practice(p, Layout, card, c => OnSubmit?.Invoke(c), Invalidate,
-                () => OnAnswerFocus?.Invoke(card), canGradeWithModel: CanGradeWithModel));
+                () => OnAnswerFocus?.Invoke(card), canGradeWithModel: CanGradeWithModel, keyboard: BindAnswer is not null));
             if (card.AttemptsUsed > 0) AddReferences(body, card, card.Exercise.Refs);
             root.Children.Add(body);
         }

@@ -110,6 +110,13 @@ internal ref struct InteractionWindow
         Frame();
     }
 
+    /// <summary>长按产生的重复按下事件没有新的抬起，不应二次选择或提交。</summary>
+    public void RepeatKey(PhysicalKey key, string logical)
+    {
+        _window.SendKey(new RawKeyEvent(RawKeyEventType.Down, key, KeyModifiers.None, true, 0, TimeSpan.Zero, logical));
+        Frame();
+    }
+
     public void Press(Point point, int milliseconds)
     {
         _window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1,

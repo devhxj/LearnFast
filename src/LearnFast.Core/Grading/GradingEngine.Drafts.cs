@@ -29,6 +29,42 @@ public sealed partial class GradingEngine
         }
     }
 
+    /// <summary>按判分器的输入语法恢复选项。数字草稿为零基编号，判断题的“1”始终表示对。</summary>
+    public static HashSet<int> ReadChoices(ExercisePayload exercise, string draft)
+    {
+        if (string.IsNullOrWhiteSpace(draft)) return [];
+        return exercise.Type switch
+        {
+            Types.TrueFalse when ReadBoolean(draft) is { } flag => [flag ? 0 : 1],
+            Types.SingleChoice when TryParseChoiceIndex(draft, exercise.Options?.Count ?? 0, out var index) => [index],
+            Types.MultiChoice when TryReadMultiple(exercise, draft, out var indices, out _) => indices,
+            _ => []
+        };
+    }
+
+    private static bool? ReadBoolean(string? input) => NormalizeBasic(input) switch
+    {
+        "true" or "t" or "1" or "对" or "正确" or "是" or "yes" or "y" => true,
+        "false" or "f" or "0" or "错" or "错误" or "否" or "no" or "n" => false,
+        _ => null
+    };
+
+    private static bool TryReadMultiple(ExercisePayload exercise, string input, out HashSet<int> indices, out string? invalid)
+    {
+        indices = [];
+        invalid = null;
+        foreach (var part in SplitChoices(input))
+        {
+            if (!TryParseChoiceIndex(part, exercise.Options?.Count ?? 0, out var index))
+            {
+                invalid = part;
+                return false;
+            }
+            indices.Add(index);
+        }
+        return true;
+    }
+
     /// <summary>恢复部分排序，兼容字母与零基编号。损坏、重复和越界的序列无法作为按钮状态。</summary>
     public static IReadOnlyList<int> ReadOrder(ExercisePayload exercise, string input)
     {
