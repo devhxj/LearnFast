@@ -137,12 +137,12 @@ public sealed partial class MainPage : Component
         if (_activeTab.Value == TabIngestReview)
         {
             IngestState?.DiscardRecognition();
-            _ = SaveSourceReview();
+            _ = SaveCourseDraft();
         }
         if (_activeTab.Value == TabOutline)
         {
             OutlineEditor?.Cover.Cancel();
-            _ = SaveOutline();
+            _ = SaveCourseDraft();
         }
         if (_activeTab.Value == TabStudy && _studySeconds > 0) SaveStudy();
         if (_activeTab.Value is TabStudy or TabTutor) CloseTutorInput();
@@ -1055,6 +1055,9 @@ public sealed partial class MainPage : Component
     private Node BuildIngestReview(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
+        if (_attachment is null && _panel is { } panel && (_cooking is not null || panel.IsTerminal))
+            return BuildEmptyCard(p, AppStrings.Get("ingest.title"), AppStrings.Get("ingest.review_closed"),
+                AppStrings.Get("cook.title"), () => NavigateTo(TabCookPanel));
         var state = IngestState ?? new IngestReviewState([]);
         return new IngestReviewView
         {
@@ -1067,7 +1070,14 @@ public sealed partial class MainPage : Component
             Palette = p,
             Layout = layout,
             OnStateChanged = () => _workflowVersion.Value++,
-            OnProceedToOutline = () => RunUiAction(() => _attachment is null ? RunCookAsync(false) : SaveCourseAudioAsync()),
+            HasOutline = _attachment is null && OutlineEditor is not null,
+            NeedsReplanning = _draftSession?.NeedsReplanning == true,
+            OnProceedToOutline = () =>
+            {
+                if (_attachment is not null) RunUiAction(SaveCourseAudioAsync);
+                else if (OutlineEditor is not null && _draftSession is { NeedsReplanning: false }) NavigateTo(TabOutline);
+                else RunUiAction(() => RunCookAsync(false));
+            },
             OnVisionPage = _runtime?.BuildVisualCapabilities().VisionAvailable == true
                 ? (source, number, target) => RunUiAction(() => RecognizePageAsync(source, number, RecognitionMethod.Vision, target)) : null,
             OnProofreadPage = _runtime is { } runtime && runtime.HasTextModel
@@ -1107,6 +1117,7 @@ public sealed partial class MainPage : Component
                 ? draft => RunUiAction(() => GenerateCoverAsync(draft)) : null,
             CourseId = _draftCourseId, SourceReader = _runtime?.Ingest, Revision = _workflowVersion.Value,
             OnEdit = () => _workflowVersion.Value++,
+            OnReviewSources = includeOutline && _draftSession is not null && _cooking is null ? () => NavigateTo(TabIngestReview) : null,
             OnReplan = () => RunUiAction(() => RunCookAsync(false)),
             InputPricePerMillion = _runtime?.LlmConfig.InputPricePerMillion,
             OutputPricePerMillion = _runtime?.LlmConfig.OutputPricePerMillion,

@@ -50,6 +50,130 @@ public sealed class SourceReviewRecoveryTests : IDisposable
         Path.Combine(repository.GetCourseDirectory(run.CourseId), "runs", run.RunId);
 
     [Fact]
+    public async Task SourceRoundTripKeepsTheOutlineAndTheLastPageAndOnlyReplansAfterAnEdit()
+    {
+        CookRunRecordPayload run;
+        byte[] events;
+        string eventPath;
+        using (var runtime = Open())
+        {
+            var page = new MainPage { Runtime = runtime };
+            await page.PrepareMaterialsAsync(null, [await WriteSubtitlesAsync()]);
+            page.IngestState!.ConfirmAllEligiblePages();
+            await page.RunCookAsync(false);
+            run = Assert.Single(await runtime.CourseRepository.ListPendingRunsAsync(Ct));
+            eventPath = Path.Join(RunDirectory(runtime.CourseRepository, run), "events.jsonl");
+            events = await File.ReadAllBytesAsync(eventPath, Ct);
+            CheckAndEdit(runtime, run);
+        }
+        using (var runtime = Open())
+        {
+            var saved = Assert.Single(await runtime.CourseRepository.ListPendingRunsAsync(Ct));
+            Assert.Null(saved.SourceReview);
+            Assert.Null(saved.ReviewFileHashes);
+            Assert.Equal(2, saved.SourceEdits!.PageNumber);
+            var page = new MainPage { Runtime = runtime };
+            await page.RestoreCookAsync(run);
+            Assert.Equal(MainPage.TabIngestReview, page.ActiveTabId);
+            Assert.Equal("待核对的角", page.OutlineEditor!.Draft.CourseTitle);
+            Assert.Equal(2, page.IngestState!.SelectedPageNumber);
+            Assert.Contains("补充的例子", page.IngestState.EditorText, StringComparison.Ordinal);
+            Assert.Equal(Status.PendingCheck, page.IngestState.SelectedPage!.Status);
+            Assert.Equal(events, await File.ReadAllBytesAsync(eventPath, Ct));
+            page.IngestState.ConfirmAllEligiblePages();
+            await page.RunCookAsync(false);
+            var next = Assert.Single(await runtime.CourseRepository.ListPendingRunsAsync(Ct));
+            Assert.Null(next.SourceEdits);
+            Assert.Equal(EndReasons.AwaitingOutlineApproval, next.EndReason);
+            Assert.False(next.OutlineApproved);
+        }
+
+        static void CheckAndEdit(DesktopAppRuntime runtime, CookRunRecordPayload run)
+        {
+            using var language = AppStrings.PushScopedCulture("zh-Hans");
+            using var ui = new InteractionWindow(1360, 960);
+            var page = new MainPage { Runtime = runtime, InitialTab = MainPage.TabCourses };
+            ui.Mount(page);
+            var resume = $"{AppStrings.Get("cook.resume")} · {run.ApprovedOutline!.CourseTitle}";
+            ui.WaitFor(resume);
+            ui.Click(resume);
+            ui.WaitFor(AppStrings.Get("outline.review_sources"));
+            var editor = page.OutlineEditor!;
+            editor.RenameCourse("待核对的角");
+            ui.Click(AppStrings.Get("outline.review_sources"));
+            ui.WaitFor(AppStrings.Get("ingest.return_outline"));
+            var state = page.IngestState!;
+            var source = Assert.Single(state.Sources);
+            state.ConfirmAllEligiblePages();
+            ui.Click(SourceLabel.Location(SourceEvidence.Locate(source, source.Pages[1])));
+            ui.Click(AppStrings.Get("ingest.return_outline"));
+            Assert.Equal(MainPage.TabOutline, page.ActiveTabId);
+            Assert.Same(editor, page.OutlineEditor);
+            ui.Click(AppStrings.Get("outline.review_sources"));
+            ui.Type(AppStrings.Get("ingest.full_text"), "补充的例子");
+            ui.WaitFor(AppStrings.Get("ingest.replan_notice"));
+            Assert.True(ui.Has(AppStrings.Get("outline.replan")));
+            Assert.False(ui.Has(AppStrings.Get("ingest.return_outline")));
+            ui.Capture("return-to-sources-zh-Hans");
+        }
+    }
+
+    [Fact]
+    public async Task ReopeningAfterAnotherWindowSavedReplacesOnlyTheStaleSession()
+    {
+        using var runtime = Open();
+        var repo = runtime.CourseRepository;
+        var first = new MainPage { Runtime = runtime };
+        await first.PrepareMaterialsAsync(null, [], pasted: "原稿");
+        var run = Assert.Single(await repo.ListPendingRunsAsync(Ct));
+        var second = new MainPage { Runtime = runtime };
+        await second.RestoreCookAsync(run);
+        var id = Assert.Single(run.SourceIds);
+        first.IngestState!.ReplaceText(id, 1, "先保存的内容");
+        await first.RestoreCookAsync(run);
+        second.IngestState!.ReplaceText(id, 1, "旧版本的内容");
+        await second.RestoreCookAsync(run);
+        Assert.Equal("先保存的内容", second.IngestState!.SelectedPage!.Text);
+        var current = Assert.Single(await repo.ListPendingRunsAsync(Ct));
+        await repo.SaveSourceAsync(current.CourseId, second.IngestState.SelectedSource! with { Title = "另一个程序的修改" }, Ct);
+        await Assert.ThrowsAsync<CookRunChangedException>(() => SourceReviewStore.DiscardAsync(repo, current, Ct));
+        Assert.Equal("另一个程序的修改", (await repo.LoadSourceAsync(current.CourseId, id, Ct))!.Title);
+    }
+
+    [Fact]
+    public async Task OriginalRemovedBeforeApprovalRevokesOnlyItsOwnPagesAndKeepsTheOutlineInput()
+    {
+        using var runtime = Open();
+        var repo = runtime.CourseRepository;
+        var page = new MainPage { Runtime = runtime };
+        await page.PrepareMaterialsAsync(null, [await WriteSubtitlesAsync()], pasted: "独立的讲义");
+        page.IngestState!.ConfirmAllEligiblePages();
+        await page.RunCookAsync(false);
+        var run = Assert.Single(await repo.ListPendingRunsAsync(Ct));
+        var id = run.SourceIds[1];
+        var raw = Assert.Single(Directory.GetFiles(Path.Join(repo.GetCourseDirectory(run.CourseId), "sources", id, "raw")));
+        var events = Path.Join(RunDirectory(repo, run), "events.jsonl");
+        var prior = await File.ReadAllBytesAsync(events, Ct);
+        page.OutlineEditor!.RenameCourse("待核实的原文");
+        File.Move(raw, raw + ".moved");
+        await page.RunCookAsync(true);
+        Assert.Equal(MainPage.TabIngestReview, page.ActiveTabId);
+        Assert.True(page.IngestState.SelectedSource!.OriginalUnavailable);
+        Assert.Equal(1, page.IngestState.ConfirmedPageCount);
+        Assert.Equal(prior, await File.ReadAllBytesAsync(events, Ct));
+        var fresh = new MainPage { Runtime = runtime };
+        await fresh.RestoreCookAsync(run);
+        Assert.Equal(MainPage.TabIngestReview, fresh.ActiveTabId);
+        Assert.Equal("待核实的原文", fresh.OutlineEditor!.Draft.CourseTitle);
+        await fresh.RestoreCookAsync(run);
+        File.Move(raw + ".moved", raw);
+        var loaded = (await repo.LoadSourceAsync(run.CourseId, id, Ct))!;
+        Assert.All(loaded.Pages, p => Assert.Equal(Status.PendingCheck, p.Status));
+        Assert.Empty(repo.ListCourseIds());
+        Assert.NotNull(Assert.Single(await repo.ListPendingRunsAsync(Ct)).SourceEdits);
+    }
+
+    [Fact]
     public async Task MissingSecondManifestBlocksTheWholeBatchAndCanBeRetriedWithoutReenteringText()
     {
         using var runtime = Open();
@@ -115,7 +239,7 @@ public sealed class SourceReviewRecoveryTests : IDisposable
             CapabilitiesProvider = runtime.BuildCapabilitySnapshot, ExpectedSourceReview = draft.SourceReview
         };
         var next = await SourceReviewStore.SaveAsync(repository, draft, sources, sources[0].SourceId, 1, Ct);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(request, Ct));
+        await Assert.ThrowsAsync<CookRunChangedException>(() => runner.RunAsync(request, Ct));
         var dir = RunDirectory(repository, draft);
         Assert.False(File.Exists(Path.Combine(dir, "events.jsonl")));
         CookRunRecordPayload? whenStarted = null;
@@ -128,7 +252,7 @@ public sealed class SourceReviewRecoveryTests : IDisposable
         Assert.Null(whenStarted.SourceReview);
         Assert.Equal(draft.RunId, whenStarted.RunId);
         Assert.False(whenStarted.OutlineApproved);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(request, Ct));
+        await Assert.ThrowsAsync<CookRunChangedException>(() => runner.RunAsync(request, Ct));
     }
 
     [Fact]
@@ -266,7 +390,7 @@ public sealed class SourceReviewRecoveryTests : IDisposable
                 break;
         }
         var before = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllBytes);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SourceReviewStore.DiscardAsync(repository, draft, Ct));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => SourceReviewStore.DiscardAsync(repository, draft, Ct));
         if (condition is not ("unknown" or "unrelated-run"))
         {
             if (condition is not ("higher-source" or "backup-source")) Assert.Empty(await repository.ListPendingRunsAsync(Ct));
@@ -388,12 +512,12 @@ public sealed class SourceReviewRecoveryTests : IDisposable
         edit.ReplaceText(id, 1, "新校对");
         var save = await SourceReviewStore.SaveAsync(repository, draft, edit.Sources, id, 1, Ct);
         Assert.Empty(save.ChangedOriginals);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SourceReviewStore.SaveAsync(repository, draft, [old], id, 1, Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SourceReviewStore.DiscardAsync(repository, draft, Ct));
+        await Assert.ThrowsAsync<CookRunChangedException>(() => SourceReviewStore.SaveAsync(repository, draft, [old], id, 1, Ct));
+        await Assert.ThrowsAsync<CookRunChangedException>(() => SourceReviewStore.DiscardAsync(repository, draft, Ct));
         Assert.Equal("新校对", (await repository.LoadSourceAsync(draft.CourseId, id, Ct))!.Pages[0].Text);
         await SourceReviewStore.DiscardAsync(repository, save.Record, Ct);
         Assert.Empty(await repository.ListPendingRunsAsync(Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => SourceReviewStore.SaveAsync(repository, save.Record, [old], id, 1, Ct));
+        await Assert.ThrowsAsync<CookRunChangedException>(() => SourceReviewStore.SaveAsync(repository, save.Record, [old], id, 1, Ct));
         Assert.Empty(Directory.EnumerateDirectories(repository.CoursesDirectory));
     }
 
@@ -513,8 +637,8 @@ public sealed class SourceReviewRecoveryTests : IDisposable
             var first = JsonSerializer.Deserialize(File.ReadLines(Path.Combine(dir, "events.jsonl")).First(), Json.CookEventLogEntryPayload);
             Assert.Equal("started", first!.Kind);
             Assert.Equal(1, first.Sequence);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => SourceReviewStore.DiscardAsync(repository, saved, Ct));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => SourceReviewStore.SaveAsync(repository, saved, [], second, 1, Ct));
+            await Assert.ThrowsAsync<CookRunChangedException>(() => SourceReviewStore.DiscardAsync(repository, saved, Ct));
+            await Assert.ThrowsAsync<CookRunChangedException>(() => SourceReviewStore.SaveAsync(repository, saved, [], second, 1, Ct));
             Assert.Equal(plan.EndReason, Assert.Single(await repository.ListPendingRunsAsync(Ct)).EndReason);
         }
 

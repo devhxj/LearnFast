@@ -29,6 +29,9 @@ public sealed partial class IngestReviewView : Component
     public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action? OnStateChanged { get; init; }
     public Action? OnProceedToOutline { get; init; }
+    /// <summary>已有大纲且只查看资料时直接返回。实际修改后须明确重新规划并再审大纲。</summary>
+    public bool HasOutline { get; set; }
+    public bool NeedsReplanning { get; set; }
     public Action<string, int, ReviewRegionKey?>? OnProofreadPage { get; set; }
     public Action<string, int, ReviewRegionKey?>? OnVisionPage { get; set; }
     public Action<string, int>? OnReOcrPage { get; init; }
@@ -49,6 +52,8 @@ public sealed partial class IngestReviewView : Component
         };
         layoutBox.Children.Add(BuildSourceListColumn(p, layout));
         layoutBox.Children.Add(BuildPageOverlayColumn(p, layout));
+        if (HasOutline && NeedsReplanning)
+            root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("ingest.replan_notice"), UiTone.Warning));
         root.Children.Add(BuildFooterBar(p, layout));
         root.Children.Add(layoutBox);
         return root;
@@ -274,7 +279,9 @@ public sealed partial class IngestReviewView : Component
         var right = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
         if (ReviewState.HasEligiblePages)
             right.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.confirm_all"), UiButtonVariant.Secondary, () => { ReviewState.ConfirmAllEligiblePages(); OnStateChanged?.Invoke(); }));
-        var next = AttachmentTitle is null ? AppStrings.Get("ingest.to_outline") + " →" : AppStrings.Format("ingest.attach", AttachmentTitle);
+        var next = AttachmentTitle is not null ? AppStrings.Format("ingest.attach", AttachmentTitle)
+            : HasOutline ? AppStrings.Get(NeedsReplanning ? "outline.replan" : "ingest.return_outline")
+            : AppStrings.Get("ingest.to_outline") + " →";
         right.Children.Add(UiPrimitives.Button(p, layout, next, UiButtonVariant.Success, () => OnProceedToOutline?.Invoke(), enabled: canProceed));
         bar.Children.Add(right);
         return bar;

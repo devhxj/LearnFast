@@ -172,42 +172,41 @@ public sealed class FileSystemCourseRepository : ICourseRepository
             cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<SourceManifestPayload?> LoadSourceAsync(string courseId, string sourceId, CancellationToken cancellationToken = default)
+    public async Task<SourceManifestPayload?> LoadSourceAsync(string courseId, string sourceId, CancellationToken cancellationToken = default) =>
+        (await ReadSourceVersionAsync(courseId, sourceId, cancellationToken).ConfigureAwait(false)).Read.Value;
+
+    /// <summary>在同一次读取中保留原始磁盘版本。原件失效可能撤销内存中的确认，不能反序列化再计算旧文件摘要。</summary>
+    internal async Task<(AtomicReadResult<SourceManifestPayload> Read, bool Revoked)> ReadSourceVersionAsync(
+        string courseId, string sourceId, CancellationToken cancellationToken)
     {
         PathSandbox.ValidateSafeIdentifier(sourceId, nameof(sourceId));
         var path = ResolveCourseFile(courseId, $"sources/{sourceId}/source.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.SourceManifestPayload, cancellationToken).ConfigureAwait(false);
-        var source = res.Value;
-        if (source is null)
-        {
-            return null;
-        }
+        if (res.Value is not { } stored) return (res, false);
+        var source = stored;
 
         if (source.SourceId != sourceId) throw new InvalidDataException("资料标识与目录不一致。");
         if (!await _originals.MatchesAsync(GetCourseDirectory(courseId), source, false, cancellationToken).ConfigureAwait(false))
             source = source with { OriginalUnavailable = true };
         source = Core.Chunking.SourceEvidence.InvalidateChangedSource(source);
         // 上一版可能包含后来撤销确认或删除的页面。允许用户恢复校对内容，绝不自动授权给检索和代理。
-        return res.RecoveredFromBackup ? Core.Chunking.SourceEvidence.RequireReview(source) : source;
+        if (res.RecoveredFromBackup) return (res with { Value = Core.Chunking.SourceEvidence.RequireReview(source) }, false);
+        var revoked = !ReferenceEquals(stored, source) && (stored.ConfirmedRawSha256 is not null ||
+            stored.Pages.Any(Core.Chunking.SourceEvidence.IsConfirmed));
+        return (res with { Value = source }, revoked);
     }
 
     public Task SaveSourceAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken = default) =>
         SaveSourceAsync(courseId, source, expectedBaselineHash: null, cancellationToken);
 
     /// <summary>读取检查须在最终替换时再次核对预检的文件，原件重新计算摘要期间清单可能被其他程序改写。</summary>
-    internal async Task SaveSourceAsync(string courseId, SourceManifestPayload source, string? expectedBaselineHash, CancellationToken cancellationToken)
+    internal async Task<string> SaveSourceAsync(string courseId, SourceManifestPayload source, string? expectedBaselineHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         PathSandbox.ValidateSafeIdentifier(source.SourceId, nameof(source.SourceId));
         var path = ResolveCourseFile(courseId, $"sources/{source.SourceId}/source.json");
-        // 读取面板可能已打开很久。确认提交时绕开大文件缓存，避免刚换掉的原件得到旧页面的批准。
-        if (source.OriginalUnavailable && source.Pages.Any(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed))
-            throw new SourceOriginalChangedException(source.SourceId);
-        if ((source.Original is not null || source.CompanionSubtitle is not null) &&
-            Core.Chunking.SourceEvidence.ConfirmedPages(source).Any() &&
-            !await _originals.MatchesAsync(GetCourseDirectory(courseId), source, true, cancellationToken).ConfigureAwait(false))
-            throw new SourceOriginalChangedException(source.SourceId);
-        await AtomicJsonStore.WriteAsync(
+        await VerifyOriginalAsync(courseId, source, cancellationToken).ConfigureAwait(false);
+        return await AtomicJsonStore.WriteAsync(
             path,
             source,
             ContractsJsonContext.Default.SourceManifestPayload,
@@ -215,6 +214,17 @@ public sealed class FileSystemCourseRepository : ICourseRepository
             source.SchemaVersion,
             expectedBaselineHash,
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>读取面板可能已打开很久，提交时绕开大文件缓存，避免刚换掉的原件得到旧页面的批准。</summary>
+    public async Task VerifyOriginalAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken)
+    {
+        if (source.OriginalUnavailable && source.Pages.Any(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed))
+            throw new SourceOriginalChangedException(source.SourceId);
+        if ((source.Original is not null || source.CompanionSubtitle is not null) &&
+            Core.Chunking.SourceEvidence.ConfirmedPages(source).Any() &&
+            !await _originals.MatchesAsync(GetCourseDirectory(courseId), source, true, cancellationToken).ConfigureAwait(false))
+            throw new SourceOriginalChangedException(source.SourceId);
     }
 
     public async Task<ProgressPayload> LoadProgressAsync(string courseId, CancellationToken cancellationToken = default)

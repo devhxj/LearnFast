@@ -278,9 +278,11 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 新课在首次规划前使用同一运行号保存[读取检查记录](05-data-contracts-and-engineering-standards.md#课程生成任务)。`MaterialDraft` 等所有资料写入后才准备入口，界面接收时原子发布。提前取消仍由读取会话清理。给已有课程追加录音继续使用独立的临时目录。
 
-`SourceReviewSession` 在界面线程捕获资料引用和原页号。每次校对以新的资料记录替换旧记录，后台队列按序只保存变化的资料。关闭窗口时等待本地写入完成，写入任务不等待界面回调。恢复在后台单独加载选中的运行，切页会使迟到的恢复结果失效。
+`CourseDraftSession` 在界面线程捕获资料引用、原页号、规模和大纲手稿。每次校对以新的资料记录替换旧记录，后台队列按序保存变化的资料和大纲。两处编辑使用同一份运行记录，按实际写入顺序推进版本。关闭窗口时等待本地写入完成，写入任务不等待界面回调。恢复在后台单独加载选中的运行，切页会使迟到的恢复结果失效。
 
 `SourceReviewStore` 与 `CookOrchestrator` 共用 `CourseMutation`。保存前检查整批资料主清单，替换各文件时再次核对基线摘要，最后提交新修订号。首次规划等待保存并复核全部资料，原件变动会撤销对应确认。编排器核对修订号后先写入 `running`，再发出首条事件。中断后从生成进度继续，旧的检查会话不再拥有写入权。
+
+`SourceFileVersions` 记录各份资料交给界面时的实际文件摘要。重开时从同一次读取中取得摘要和内容，原件失效会撤销内存中的确认，摘要仍取自撤销前的文件。批准和重新规划都在课程写锁内复核原件、资料主文件和界面快照。资料发生改变时须先重新规划，旧窗口不能通过再次保存覆盖较新的内容。
 
 - **工作流与检查点实测约束（MAF 1.29.0）。** `StreamingRun.WatchStreamAsync` 默认 `blockOnPendingRequest: true`，在 `RequestPort` 暂停点若不由当前循环直接响应，须传 `blockOnPendingRequest: false` 以便先释放流等待 UI 确认；`FileSystemJsonCheckpointStore` 在 Windows 上持有 `index.jsonl` 打开句柄，须以 `using` 显式释放（见 `CookSmokeWorkflow.CheckpointScope`）；`HarnessAgentOptions.DisableCompaction` 当前标记为实验诊断 `MAAI001`，已在工厂处局部抑制并注明移除条件。
 - 阶段之间用 MAF Workflows 串接。大纲确认用工作流的「请求人工输入」事件暂停，等用户在界面上确认后继续。

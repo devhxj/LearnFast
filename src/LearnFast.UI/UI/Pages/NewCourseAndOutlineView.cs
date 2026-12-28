@@ -26,6 +26,7 @@ public sealed partial class NewCourseAndOutlineView : Component
     public string? CourseId { get; init; }
     public Action? OnEdit { get; init; }
     public Action? OnReplan { get; init; }
+    public Action? OnReviewSources { get; set; }
     public decimal? InputPricePerMillion { get; init; }
     public decimal? OutputPricePerMillion { get; init; }
     public Action<string>? OnSelectScale { get; init; }
@@ -68,7 +69,9 @@ public sealed partial class NewCourseAndOutlineView : Component
             p,
             layout,
             Editor is null ? AppStrings.Get("new_course.title") : AppStrings.Get("outline.title"),
-            AppStrings.Format("outline.scale_estimate", est.EstimatedExercises, est.EstimatedCards, est.EstimatedMinutes, costText)));
+            AppStrings.Format("outline.scale_estimate", est.EstimatedExercises, est.EstimatedCards, est.EstimatedMinutes, costText),
+            trailing: Editor is not null && OnReviewSources is { } review
+                ? UiPrimitives.Button(p, layout, AppStrings.Get("outline.review_sources"), UiButtonVariant.Secondary, review) : null));
 
         var choices = new List<Node>();
         if (Editor is null)

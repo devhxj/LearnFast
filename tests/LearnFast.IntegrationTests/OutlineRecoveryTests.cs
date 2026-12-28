@@ -31,6 +31,76 @@ public sealed class OutlineRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task ReturningToSourcesAndClosingRestoresBothEditsWithNoImplicitReplanning()
+    {
+        using var runtime = Open();
+        var repo = runtime.CourseRepository;
+        var run = await PlanAsync(runtime);
+        var id = Assert.Single(run.SourceIds);
+        var events = Path.Combine(repo.GetCourseDirectory(run.CourseId), "runs", run.RunId, "events.jsonl");
+        var before = await File.ReadAllBytesAsync(events, Ct);
+        var page = new MainPage { Runtime = runtime };
+        await page.RestoreCookAsync(run);
+        page.OutlineEditor!.RenameCourse("编辑中的课程名");
+        page.NavigateTo(MainPage.TabIngestReview);
+        page.IngestState!.ReplaceText(id, 1, "校对后保留的资料");
+        await page.RestoreCookAsync(run);
+        Assert.Equal(MainPage.TabIngestReview, page.ActiveTabId);
+        Assert.Equal("校对后保留的资料", page.IngestState.SelectedSource!.Pages[0].Text);
+        Assert.Equal("编辑中的课程名", page.OutlineEditor!.Draft.CourseTitle);
+        Assert.False(page.IngestState.CanEnterPlanning());
+        Assert.Equal(before, await File.ReadAllBytesAsync(events, Ct));
+        page.IngestState.ConfirmAllEligiblePages();
+        await page.RestoreCookAsync(run);
+        Assert.Equal(MainPage.TabIngestReview, page.ActiveTabId);
+        Assert.True(page.IngestState!.CanEnterPlanning());
+        await page.RunCookAsync(true);
+        Assert.Empty(repo.ListCourseIds());
+        Assert.Equal(before, await File.ReadAllBytesAsync(events, Ct));
+        await page.RunCookAsync(false);
+        Assert.Equal(MainPage.TabOutline, page.ActiveTabId);
+        Assert.False(Assert.Single(await repo.ListPendingRunsAsync(Ct)).OutlineApproved);
+        await page.RunCookAsync(true);
+        Assert.Equal(EndReasons.Completed, page.CookState!.EndReason);
+        Assert.Equal("校对后保留的资料", (await repo.LoadSourceAsync(run.CourseId, id, Ct))!.Pages[0].Text);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StaleReviewCannotOverwriteAnIndependentSourceChange(bool planned, bool reopened)
+    {
+        using var runtime = Open();
+        var repo = runtime.CourseRepository;
+        var page = new MainPage { Runtime = runtime };
+        await page.PrepareMaterialsAsync("公开课", []);
+        if (planned) await page.RunCookAsync(false);
+        var run = Assert.Single(await repo.ListPendingRunsAsync(Ct));
+        if (reopened)
+        {
+            page = new MainPage { Runtime = runtime };
+            await page.RestoreCookAsync(run);
+        }
+        var id = Assert.Single(run.SourceIds);
+        var source = (await repo.LoadSourceAsync(run.CourseId, id, Ct))!;
+        await repo.SaveSourceAsync(run.CourseId, source with { Title = "外部保留的资料标题" }, Ct);
+        var path = Path.Join(repo.GetCourseDirectory(run.CourseId), "sources", id, "source.json");
+        var actual = await File.ReadAllBytesAsync(path, Ct);
+        if (!planned)
+        {
+            page.IngestState!.ReplaceText(id, 1, "较早打开的窗口");
+            page.IngestState.ConfirmAllEligiblePages();
+        }
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => page.RunCookAsync(planned));
+        Assert.Equal(actual, await File.ReadAllBytesAsync(path, Ct));
+        Assert.Empty(repo.ListCourseIds());
+        await page.RestoreCookAsync(run);
+        Assert.Equal("外部保留的资料标题", page.IngestState!.SelectedSource!.Title);
+    }
+
+    [Fact]
     public async Task ClosingImmediatelyKeepsUnfinishedTitleAndEditsButRequiresFreshApproval()
     {
         CookRunRecordPayload run;
@@ -199,6 +269,38 @@ public sealed class OutlineRecoveryTests : IDisposable
         Assert.Equal(run.ApprovedOutline!.CourseTitle, page.OutlineEditor.Draft.CourseTitle);
         Assert.Equal(edits.Topics.Count, page.OutlineEditor.Draft.Topics.Count);
         Assert.Empty(repo.ListCourseIds());
+    }
+
+    [Fact]
+    public async Task ReplanningBlockedByBudgetKeepsSourceBookmarkAndTheOriginalOutlineDraft()
+    {
+        using var runtime = Open();
+        var run = await PlanAsync(runtime);
+        var page = new MainPage { Runtime = runtime };
+        await page.RestoreCookAsync(run);
+        page.OutlineEditor!.RenameCourse("尚未重排");
+        var review = page.IngestState!;
+        review.ReplaceText(Assert.Single(run.SourceIds), 1, "三角形外角和");
+        review.ConfirmAllEligiblePages();
+        await page.RestoreCookAsync(run);
+        var snapshot = (await runtime.CourseRepository.LoadPendingSnapshotAsync(run.CourseId, run.RunId, Ct))!;
+        Assert.NotNull(snapshot.Record.SourceEdits);
+        var sources = page.IngestState!.Sources;
+        var result = await runtime.CreateCookOrchestrator(sources).RunAsync(new()
+        {
+            CourseId = run.CourseId, RunId = run.RunId, Sources = sources, ExpectedRunHash = snapshot.ContentHash,
+            Budget = new BudgetLedger(ModelPricing.Unknown, maxRunTokens: 0), CapabilitiesProvider = runtime.BuildCapabilitySnapshot
+        }, Ct);
+        Assert.Equal(EndReasons.Paused, result.EndReason);
+        Assert.Equal(0, result.ExecutedUnits);
+        Assert.Equal(snapshot.Record.SourceEdits, result.Checkpoint!.Record.SourceEdits);
+        var fresh = new MainPage { Runtime = runtime };
+        await fresh.RestoreCookAsync(run);
+        Assert.Equal(MainPage.TabIngestReview, fresh.ActiveTabId);
+        Assert.Equal("尚未重排", fresh.OutlineEditor!.Draft.CourseTitle);
+        Assert.Equal("三角形外角和", fresh.IngestState!.SelectedPage!.Text);
+        await fresh.RunCookAsync(true);
+        Assert.Empty(runtime.CourseRepository.ListCourseIds());
     }
 
     [Fact]

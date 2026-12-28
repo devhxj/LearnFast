@@ -36,38 +36,9 @@ public sealed partial class MainPage
     private bool _cookPresentationPending;
     private volatile bool _pauseRequested;
     private bool _outlineApproved;
-    private OutlineEditSession? _outlineSession;
     private int _concurrency = 3;
 
     private IReadOnlyList<CookRunRecordPayload> _pending = [];
-
-    private void TrackOutline(CookRunSnapshot? checkpoint)
-    {
-        _outlineSession = null;
-        if (_runtime is null || OutlineEditor is not { } editor || checkpoint is null ||
-            EndReasons.IsTerminal(checkpoint.Record.EndReason)) return;
-        if (checkpoint.Record.OutlineEdits is { } edits && !editor.Restore(edits))
-            _statusBanner.Value = AppStrings.Get("outline.invalid_draft");
-        _outlineSession = new(_runtime.CourseRepository, checkpoint, editor, (session, saved) => DispatchUi(() =>
-        {
-            if (session != _outlineSession || _dataRetired) return;
-            _pending = _pending.Select(item => item.CourseId == saved.CourseId && item.RunId == saved.RunId ? saved : item).ToArray();
-            if (ActiveTabId == TabCourses) _workflowVersion.Value++;
-        }));
-    }
-
-    private Task SaveOutline(bool periodic = false)
-    {
-        if (_outlineSession is not { } session || _cooking is not null || _dataRetired || _dataRequest is not null)
-            return Task.CompletedTask;
-        var previous = session.Pending;
-        var save = session.Save(periodic);
-        if (previous != save) RunBackgroundSave(() => save);
-        return save;
-    }
-
-    // 同一时刻只有检查或大纲其中一份会话拥有写入权。切换草稿前等最后一次提交完成。
-    private Task SaveCourseDraft() => _outlineSession is null ? SaveSourceReview() : SaveOutline();
 
     /// <summary>恢复检查、待批准的大纲或已批准的生成进度。重启应用本身不会发送模型请求。</summary>
     public async Task RestoreCookAsync(CookRunRecordPayload run)
@@ -78,25 +49,23 @@ public sealed partial class MainPage
         var version = ++_restoreVersion;
         _confirmDiscard = null;
         try { await SaveCourseDraft().ConfigureAwait(false); }
-        catch (CookRunChangedException) when (previous?.RunId == run.RunId)
+        catch (CookRunChangedException) when (_draftSession?.IsFor(run) == true)
         {
             // 用户已明确选择重开同一条磁盘记录。旧版本保存冲突不能封死重新读取的入口。
         }
         // 库中按钮可能早于最后一次保存或定稿。重新读取当前版本，目录枚举、图片解码和原件校验都留在后台。
         var repository = runtime.CourseRepository;
         var config = runtime.LlmConfig;
-        var (saved, review, cover, panel) = await Task.Run<(CookRunSnapshot?, IngestReviewState?, CourseArtwork?, CookPanelState?)>(async () =>
+        var (saved, review, cover, panel, versions) = await Task.Run<(CookRunSnapshot?, IngestReviewState?, CourseArtwork?, CookPanelState?, SourceFileVersions?)>(async () =>
         {
             var snapshot = await repository.LoadPendingSnapshotAsync(run.CourseId, run.RunId);
-            if (snapshot?.Record is not { } current) return (null, null, null, null);
+            if (snapshot?.Record is not { } current) return (null, null, null, null, null);
             var art = current.CoverSha256 is null ? null :
                 await CourseArtwork.TryLoadAsync(repository.GetCourseDirectory(current.CourseId), current.CoverSha256);
-            var sources = new List<SourceManifestPayload>();
-            foreach (var sourceId in current.SourceIds)
-                sources.Add(await repository.LoadSourceAsync(current.CourseId, sourceId) ?? throw new InvalidDataException(sourceId));
+            var (baselines, sources) = await SourceFileVersions.OpenAsync(repository, current);
             var state = new IngestReviewState(sources);
             // 调序不改变原页号。页已不存在时保留状态机选择的首项。
-            if (current.SourceReview is { } bookmark &&
+            if ((current.SourceReview ?? current.SourceEdits) is { } bookmark &&
                 sources.Any(s => s.SourceId == bookmark.SourceId && s.Pages.Any(p => p.PageNumber == bookmark.PageNumber)))
             {
                 state.SelectedSourceId = bookmark.SourceId;
@@ -115,9 +84,9 @@ public sealed partial class MainPage
                     if (progress.CanOpenTopicForEarlyStudy(id) && await repository.LoadTopicAsync(current.CourseId, id) is { } topic)
                         progress.SyncDisputes([topic]);
             }
-            return (snapshot, state, art, progress);
+            return (snapshot, state, art, progress, baselines);
         }).ConfigureAwait(false);
-        if (saved is null || review is null || panel is null) return;
+        if (saved is null || review is null || panel is null || versions is null) return;
         run = saved.Record;
         DispatchUi(() =>
         {
@@ -126,14 +95,12 @@ public sealed partial class MainPage
             _scaleTier.Value = run.ScaleTier;
             DiscardAttachment();
             _review = review;
-            _sourceReview = null;
-            if (run.SourceReview is not null) TrackReview(run, _review);
             _draftCourseId = run.CourseId;
             _draftExamDate = run.ExamDate;
             var revision = OutlineApproval.RevisionOf(run.UnitReuseKeys.GetValueOrDefault("plan"), run.ApprovedOutline);
             OutlineEditor = run.ApprovedOutline is null ? null :
                 new(run.ApprovedOutline, revision, CourseScaleProfile.Resolve(run.ScaleTier), _review.Sources, _runtime.Validator, cover);
-            TrackOutline(saved);
+            TrackDraft(run, review, versions, saved);
             _outlineApproved = run.OutlineApproved && OutlineEditor is not null && run.OutlineEdits is null;
             _concurrency = _runtime.Settings.MaxTopicConcurrency;
             _panel = panel;
@@ -144,7 +111,7 @@ public sealed partial class MainPage
                 _panel.Finish(EndReasons.AwaitingOutlineApproval);
             }
             _runtime.Lifecycle.ActiveCookPanel = _panel;
-            NavigateTo(OutlineEditor is null || !_review.CanEnterPlanning() ? TabIngestReview :
+            NavigateTo(OutlineEditor is null || _draftSession!.NeedsReplanning || !_review.CanEnterPlanning() ? TabIngestReview :
                 _outlineApproved ? TabCookPanel : TabOutline);
         });
     }
@@ -321,6 +288,13 @@ public sealed partial class MainPage
     {
         if (_attachment is not null || MaterialsBusy || _runtime is not { } runtime || _panel is not { } panel || _draftCourseId is not { } id
             || _review is not { } review || _cooking is not null || panel.IsTerminal || !review.CanEnterPlanning()) return;
+        if (_draftSession is not { } draft) return;
+        if (approve && draft.NeedsReplanning)
+        {
+            NavigateTo(TabIngestReview);
+            SetStatusAndRefresh(AppStrings.Get("ingest.replan_required"));
+            return;
+        }
         if (approve && (OutlineEditor is null || OutlineEditor.Cover.Generating || OutlineEditor.Scale.Tier != OutlineEditor.SelectedScale || OutlineEditor.FirstIssue is not null)) return;
         if (!runtime.HasTextModel)
         {
@@ -328,9 +302,7 @@ public sealed partial class MainPage
             SetStatusAndRefresh(AppStrings.Get("main.probe_tools_offline"));
             return;
         }
-        var reviewing = _sourceReview;
-        var editing = _outlineSession;
-        var savedReview = editing is null ? SaveSourceReview(planning: true) : SaveOutline();
+        var savedReview = SaveCourseDraft(planning: true);
         var sources = review.Sources.ToArray();
         _outlineApproved = approve;
         var config = runtime.LlmConfig;
@@ -397,30 +369,28 @@ public sealed partial class MainPage
             var result = await Task.Run(async () =>
             {
                 await savedReview.ConfigureAwait(false);
-                // 有检查或大纲会话时，保存队列或编排器在写锁内核对原件。旧的无大纲检查点仍需提交资料。
-                if (reviewing is null && editing is null)
-                    foreach (var source in sources) await runtime.CourseRepository.SaveSourceAsync(id, source, CancellationToken.None);
                 var date = CourseWorkspace.LocalDate(DateTimeOffset.UtcNow);
                 budget = await BudgetLedger.OpenAsync(runtime.CourseRepository, config, id, request.RunId, date);
                 var runner = runtime.CreateCookOrchestrator(sources, config);
                 return await runner.RunAsync(request with
                 {
-                    Budget = budget, ExpectedSourceReview = reviewing?.SavedBookmark, ExpectedRunHash = editing?.SavedHash
+                    Budget = budget, ExpectedSourceReview = draft.SavedBookmark, ExpectedRunHash = draft.SavedHash,
+                    ExpectedSources = draft.Versions
                 }, cancellation.Token);
             }).ConfigureAwait(false);
             DispatchUi(() =>
             {
-                _sourceReview = null;
-                _outlineSession = null;
+                _draftSession = null;
                 ShowUsage();
                 if (result.Outline is { } outline)
                 {
                     OutlineEditor = new(outline, result.OutlineRevision, CourseScaleProfile.Resolve(result.Checkpoint?.Record.ScaleTier ?? request.ScaleTier), sources, runtime.Validator,
                         result.EndReason == EndReasons.Completed ? null : request.Cover);
-                    TrackOutline(result.Checkpoint);
                     panel.RegisterOutlineTopics(outline);
                 }
                 else OutlineEditor = null;
+                if (result.Checkpoint is { } checkpoint && !EndReasons.IsTerminal(result.EndReason))
+                    TrackDraft(checkpoint.Record, review, draft.Versions, checkpoint);
                 panel.Finish(result.EndReason, result.PauseReason);
                 if (result.EndReason == EndReasons.AwaitingOutlineApproval)
                 {
@@ -444,8 +414,6 @@ public sealed partial class MainPage
             DispatchUi(() =>
             {
                 review.MarkOriginalUnavailable(changed.SourceId);
-                OutlineEditor = null;
-                _outlineSession = null;
                 _outlineApproved = false;
                 panel.Finish(EndReasons.Paused);
                 NavigateTo(TabIngestReview);
@@ -455,15 +423,15 @@ public sealed partial class MainPage
         {
             DispatchUi(() => panel.Finish(_pauseRequested ? EndReasons.Paused : EndReasons.Cancelled));
         }
-        catch (Exception) when (reviewing is not null)
+        catch (Exception ex) when (draft.InitialReview && ex is not CookRunChangedException)
         {
             // 规划可能在接管 run.json 之后、发出首条事件之前失败。只有仍处于检查阶段时才能重试原保存队列。
-            var current = await runtime.CourseRepository.LoadPendingRunAsync(id, panel.RunId).ConfigureAwait(false);
+            var current = await runtime.CourseRepository.LoadPendingSnapshotAsync(id, panel.RunId).ConfigureAwait(false);
             DispatchUi(() =>
             {
-                if (current is { SourceReview: null })
+                if (savedReview.IsCompletedSuccessfully && current is { Record: { SourceReview: null, ApprovedOutline: null, EndReason: EndReasons.Running } })
                 {
-                    _sourceReview = null;
+                    TrackDraft(current.Record, review, draft.Versions, current);
                     RunUiAction(LoadLibraryAsync);
                 }
                 else if (ActiveTabId == TabCookPanel) NavigateTo(TabIngestReview);

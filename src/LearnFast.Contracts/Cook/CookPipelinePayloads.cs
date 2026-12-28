@@ -146,6 +146,10 @@ public sealed record CookRunRecordPayload
     public IReadOnlyList<string> SourceIds { get; init; } = [];
     /// <summary>仅在等待首次读取检查时存在。开始规划后由编排器用实际进度替换，不能作为模型或大纲授权。</summary>
     public SourceReviewBookmark? SourceReview { get; init; }
+    /// <summary>首次检查最后写入的各份清单摘要。清理本机草稿时要比对，不能把后来替换的资料一起删除。</summary>
+    public IReadOnlyDictionary<string, string>? ReviewFileHashes { get; init; }
+    /// <summary>规划后重新校对资料的书签。只恢复编辑位置，不具备首次检查草稿的可删除权限。重新规划后清除。</summary>
+    public SourceReviewBookmark? SourceEdits { get; init; }
     /// <summary>按资料编号保存可解除引用的附件。未包含这项的检查点只能按现有资料清单清理。</summary>
     public IReadOnlyDictionary<string, SourceReviewAttachments>? ReviewAttachments { get; init; }
     public CookOutlinePayload? ApprovedOutline { get; init; }

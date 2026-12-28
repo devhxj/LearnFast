@@ -134,6 +134,8 @@ public interface ICourseRepository
     /// <summary>枚举课程内实际存在的资料编号，包含未被成课内容引用的已导入资料。</summary>
     IEnumerable<string> ListSourceIds(string courseId);
     Task SaveSourceAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken = default);
+    /// <summary>检查已确认资料绑定的原件和伴随文件。生成接管前须重新核对，不能沿用浏览时的缓存。</summary>
+    Task VerifyOriginalAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken);
     Task<ProgressPayload> LoadProgressAsync(string courseId, CancellationToken cancellationToken = default);
     Task SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default);
     Task<ReviewsSnapshotPayload> LoadReviewsAsync(string courseId, CancellationToken cancellationToken = default);

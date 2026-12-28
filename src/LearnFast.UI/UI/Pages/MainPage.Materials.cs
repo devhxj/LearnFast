@@ -122,14 +122,13 @@ public sealed partial class MainPage
                         return;
                     }
                     DiscardAttachment();
-                    TrackReview(checkpoint!, review);
+                    OutlineEditor = null;
+                    TrackDraft(checkpoint!, review, draft.ReviewVersions!);
                     // 首次课程库枚举可能早于检查点发布。重新取带版本的快照，保留期间创建的其他草稿。
                     if (Root is not null) RunUiAction(LoadLibraryAsync);
                     _review = review;
                     _draftCourseId = draft.Id;
                     _draftExamDate = result.ExamDate;
-                    OutlineEditor = null;
-                    _outlineSession = null;
                     _outlineApproved = false;
                     _concurrency = runtime.Settings.MaxTopicConcurrency;
                     _panel = new CookPanelState { RunId = checkpoint!.RunId, MaxWriteConcurrency = _concurrency };

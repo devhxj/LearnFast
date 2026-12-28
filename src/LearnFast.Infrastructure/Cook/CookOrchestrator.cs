@@ -41,6 +41,8 @@ public sealed record CookPipelineRequest
     public SourceReviewBookmark? ExpectedSourceReview { get; init; }
     /// <summary>从桌面编辑器批准或重排时，绑定最后一次保存的大纲检查点。写资料前须先确认该运行仍可编辑。</summary>
     public string? ExpectedRunHash { get; init; }
+    /// <summary>桌面保存队列移交的原始文件版本，不进入模型、事件或运行清单。</summary>
+    public SourceFileVersions? ExpectedSources { get; init; }
     /// <summary>新课首次发布的考试日期。它只影响本地调度，不进入提示、复用键或费用估计。</summary>
     public DateOnly? ExamDate { get; init; }
     public int MaxOutputTokens { get; init; } = 4_096;
@@ -254,17 +256,20 @@ public sealed partial class CookOrchestrator
                 if (priorRun!.SourceReview is not null ||
                     !priorRun.SourceIds.SequenceEqual(request.Sources.Select(s => s.SourceId), StringComparer.Ordinal))
                     throw new CookRunChangedException();
-                // 重新打开大纲后，可以回到检查页重新确认资料。只允许当前窗口在独占写入期间重新提交。
-                foreach (var source in request.Sources)
-                    await _repository.SaveSourceAsync(request.CourseId, source, CancellationToken.None).ConfigureAwait(false);
             }
-            if (request.ExpectedSourceReview is not null || priorRun?.EndReason == EndReasons.AwaitingSourceReview)
+            if (priorRun?.SourceEdits is not null && (request.Approval is not null || request.OutlineApproved))
+                throw new CookRunChangedException();
+            var fromReview = request.ExpectedSourceReview is not null || priorRun?.EndReason == EndReasons.AwaitingSourceReview;
+            if (fromReview && !SourceReviewStore.Matches(read, courseDir, request.CourseId, request.RunId,
+                    request.ExpectedSourceReview, request.Sources.Select(s => s.SourceId)))
+                throw new CookRunChangedException();
+            if (fromReview || request.ExpectedRunHash is not null)
+                await SourceFileVersions.VerifyForPlanningAsync(_repository, request.CourseId, request.Sources, request.ExpectedSources)
+                    .ConfigureAwait(false);
+            if (fromReview)
             {
-                if (!SourceReviewStore.Matches(read, courseDir, request.CourseId, request.RunId,
-                        request.ExpectedSourceReview, request.Sources.Select(s => s.SourceId)))
-                    throw new InvalidOperationException("读取检查已结束或记录已更改。");
                 // 写入 started 之前移交所有权。即使建索引或调用规划模型时退出，课程库也只能恢复生成流程。
-                var starting = priorRun! with { EndReason = EndReasons.Running, SourceReview = null, ReviewAttachments = null };
+                var starting = priorRun! with { EndReason = EndReasons.Running, SourceReview = null, ReviewAttachments = null, ReviewFileHashes = null };
                 await AtomicJsonStore.WriteAsync(runJsonPath, starting, ContractsJsonContext.Default.CookRunRecordPayload,
                     LearnFastDomainConstants.CurrentCourseSchemaVersion, starting.SchemaVersion, read.ContentHash).ConfigureAwait(false);
                 priorRun = null;
@@ -1049,6 +1054,9 @@ public sealed partial class CookOrchestrator
             // 成功批准会创建新的大纲对象。只有回到同一份待编辑规划时才保留未提交的输入。
             OutlineEdits = !EndReasons.IsTerminal(endReason) && ReferenceEquals(request.PreviousRecord?.ApprovedOutline, outline)
                 ? request.PreviousRecord?.OutlineEdits : null,
+            // 取到可复核的规划（含相同输入的复用命中）才完成再次校对。预算不足、暂停或失败仍需回到资料页。
+            SourceEdits = endReason != EndReasons.AwaitingOutlineApproval && !EndReasons.IsTerminal(endReason) && !outlineApproved
+                ? request.PreviousRecord?.SourceEdits : null,
             StartedAtUtc = request.PreviousRecord?.StartedAtUtc,
             ExtraFields = request.PreviousRecord?.ExtraFields
         };

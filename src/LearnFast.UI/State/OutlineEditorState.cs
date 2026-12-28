@@ -48,14 +48,18 @@ public sealed class OutlineEditorState
         new(_revision, Draft.CourseTitle, Draft.Topics, Draft.ExamTemplate is not null, SelectedScale);
 
     /// <summary>允许用户接着填未完成的标题。其他结构与证据问题均不能绕过宿主校验，异常草稿只退回原规划。</summary>
-    internal bool Restore(OutlineEditsPayload edits)
+    internal bool Restore(OutlineEditsPayload edits, bool reviewingSources = false)
     {
         if (edits.Revision != _revision || _validator is null || edits.CourseTitle is null ||
             edits.Topics is not { Count: > 0 } topics || topics.Count > Scale.Topics.Max ||
             topics.Any(t => t is not { Id.Length: > 0, Title: not null, PrereqTopicIds: not null, SourceRefs: not null }) ||
             !CourseScaleProfile.All.Any(s => s.Tier == edits.ScaleTier)) return false;
         var candidate = new OutlineApproval(_revision, edits.CourseTitle, topics, edits.UseExamTemplate).ApplyTo(_original);
-        var check = _validator.ValidateOutline(candidate, _allowed, Scale, editedByUser: true, examPaperIds: _examPaperIds);
+        // 重新校对期间一部分原文尚未确认。手稿只能使用原规划内的编号，不能引入新的引用。
+        // 这里的临时集合仅用于恢复输入，FirstIssue 和宿主批准仍只接受当前已确认的资料。
+        var known = reviewingSources ? CitationReferences.FromOutline(_original).ToHashSet(StringComparer.Ordinal) : _allowed;
+        var papers = reviewingSources ? (_original.ExamTemplate?.SourceRefs ?? []).ToHashSet(StringComparer.Ordinal) : _examPaperIds;
+        var check = _validator.ValidateOutline(candidate, known, Scale, editedByUser: true, examPaperIds: papers);
         if (check.Issues.Any(i => i.Code is not ("invalid_course_title" or "invalid_topic_title"))) return false;
         Draft = candidate;
         SelectedScale = edits.ScaleTier;

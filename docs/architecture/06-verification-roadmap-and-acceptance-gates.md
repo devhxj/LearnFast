@@ -191,7 +191,7 @@ flowchart LR
 | 文本模型 | 五种协议的请求编码、流式读取、工具调用回传、配置变更后停止发送 |
 | 课程生成 | 轮次上限、预算、取消、续跑、复用键、事件顺序、并行主题之间的隔离 |
 | [读取检查草稿](../../tests/LearnFast.IntegrationTests/SourceReviewRecoveryTests.cs) | 关窗前最后的校对、深页定位、原件失效、并发修订、放弃时的附件归属、检查与首次规划交接前后中断 |
-| [大纲编辑恢复](../../tests/LearnFast.IntegrationTests/OutlineRecoveryTests.cs) | 未完成标题、增删主题与权重、规模切换、重新规划失败、重置、过期版本、未授权引用、关闭窗口与切课 |
+| [大纲编辑恢复](../../tests/LearnFast.IntegrationTests/OutlineRecoveryTests.cs) | 未完成标题、增删主题与权重、规模切换、返回校对和原页恢复、原件丢失、预算不足与重新规划、重置、过期版本、未授权引用、关闭窗口与切课 |
 | 课程校验 | 结构、引用与 `quote`、答案自检、内容规则（表情/容差/防泄答案/去重）、公式、Mermaid、绘图原语与兜底 SVG 各类不合法输入的退回与修复 |
 | 判分与 FSRS | 五态结论、各题型用例、语言「差一点」规则、表达式等价反例集、FSRS-6 官方向量对拍（勿混用 FSRS-4.5 向量） |
 | 课内题与结构化作答 | `LessonQuestionTests`、`StructuredAnswerTests`、`AnswerFieldTests`、`AnswerCorrectionTests`、`CookInterventionTests` 覆盖分步门槛、选区与公式、点击标注、拖动插值、部分草稿恢复、盲审和审批撤销 |

@@ -13,16 +13,20 @@ namespace LearnFast.App.UI.Pages;
 /// <summary>课程库中的读取草稿。恢复只打开检查页，放弃需要在同一条目上再次确认。</summary>
 public sealed partial class MainPage
 {
-    private SourceReviewSession? _sourceReview;
+    private CourseDraftSession? _draftSession;
     private CookRunRecordPayload? _confirmDiscard;
     private bool _discardingReview;
     private int _restoreVersion;
 
-    private void TrackReview(CookRunRecordPayload run, IngestReviewState review)
+    private void TrackDraft(CookRunRecordPayload run, IngestReviewState review, SourceFileVersions versions, CookRunSnapshot? checkpoint = null)
     {
-        _sourceReview = new(_runtime!.CourseRepository, run, review, (session, saved) => DispatchUi(() =>
+        if (run.OutlineEdits is { } edits && OutlineEditor is { } editor &&
+            !editor.Restore(edits, run.SourceEdits is not null || versions.Revoked.Count > 0))
+            _statusBanner.Value = AppStrings.Get("outline.invalid_draft");
+        _draftSession = new(_runtime!.CourseRepository, run, versions, review, checkpoint, OutlineEditor, (session, saved) => DispatchUi(() =>
         {
-            if (session != _sourceReview || _dataRetired || _discardingReview) return;
+            if (session != _draftSession || _dataRetired || _discardingReview) return;
+            if (saved.Record.SourceEdits is not null) _outlineApproved = false;
             // 保留正在确认的同一条目。编辑期间只更新库数据，不让定时保存重建正文和列表。
             _pending = _pending.Select(item => session.IsFor(item) ? saved.Record : item).ToArray();
             if (_confirmDiscard is { } confirming && session.IsFor(confirming)) _confirmDiscard = saved.Record;
@@ -37,13 +41,13 @@ public sealed partial class MainPage
             _statusBanner.Value = AppStrings.Get("source.original_changed");
             _workflowVersion.Value++;
         }));
-        _pending = _pending.Where(item => !_sourceReview.IsFor(item)).Prepend(run).ToArray();
+        _pending = _pending.Where(item => !_draftSession.IsFor(item)).Prepend(run).ToArray();
     }
 
     // 定时保存、离页和退出共用同一队列。规划先等待队列排空，再独占资料及运行记录。
-    private Task SaveSourceReview(bool periodic = false, bool planning = false)
+    private Task SaveCourseDraft(bool periodic = false, bool planning = false)
     {
-        if (_sourceReview is not { } session || _cooking is not null || _dataRetired || _dataRequest is not null || _discardingReview)
+        if (_draftSession is not { } session || _cooking is not null || _dataRetired || _dataRequest is not null || _discardingReview)
             return Task.CompletedTask;
         var previous = session.Pending;
         var save = session.Save(periodic, planning);
@@ -97,7 +101,7 @@ public sealed partial class MainPage
     {
         if (_runtime is not { } runtime || ActiveTabId != TabCourses || !ReferenceEquals(_confirmDiscard, run)
             || _cooking is not null || MaterialsBusy) return;
-        var active = _sourceReview?.IsFor(run) == true ? _sourceReview : null;
+        var active = _draftSession?.IsFor(run) == true ? _draftSession : null;
         _restoreVersion++;
         _confirmDiscard = null;
         _discardingReview = true;
@@ -114,10 +118,10 @@ public sealed partial class MainPage
             DispatchUi(() =>
             {
                 _discardingReview = false;
-                if (removed && active is not null && _sourceReview == active)
+                if (removed && active is not null && _draftSession == active)
                 {
                     _review?.DiscardRecognition();
-                    _sourceReview = null;
+                    _draftSession = null;
                     _review = null;
                     _draftCourseId = null;
                     _draftExamDate = null;

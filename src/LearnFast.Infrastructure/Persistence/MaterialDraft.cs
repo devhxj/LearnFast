@@ -27,6 +27,8 @@ public sealed class MaterialDraft : IDisposable
     }
 
     public string Id { get; } = $"{CoursePrefix}{Guid.NewGuid():N}";
+    /// <summary>随新课检查入口交给界面。旧课追加不建立独立的检查版本。</summary>
+    public SourceFileVersions? ReviewVersions { get; private set; }
 
     internal static bool OwnsIdentifiers(CookRunRecordPayload run)
     {
@@ -52,11 +54,16 @@ public sealed class MaterialDraft : IDisposable
             SourceReview = new(first.Title, first.SourceId, first.Pages.FirstOrDefault()?.PageNumber ?? 1, DateTimeOffset.UtcNow)
         };
         if (!SourceReviewStore.IsConsistent(run)) throw new InvalidDataException("读取检查记录无效。");
+        ReviewVersions = SourceFileVersions.Created(sources);
         foreach (var id in run.SourceIds)
             if (!File.Exists(PathSandbox.ResolveSafePath(_repository.GetCourseDirectory(Id), $"sources/{id}/source.json")))
                 throw new InvalidDataException("资料尚未保存。");
-        run = run with { ReviewAttachments = await SourceReviewStore.CaptureAttachmentsAsync(
-            _repository.GetCourseDirectory(Id), sources, ct).ConfigureAwait(false) };
+        run = run with
+        {
+            ReviewFileHashes = ReviewVersions.Snapshot(),
+            ReviewAttachments = await SourceReviewStore.CaptureAttachmentsAsync(
+                _repository.GetCourseDirectory(Id), sources, ct).ConfigureAwait(false)
+        };
         // 接收前只写临时文件，库枚举不会看到取消中的资料。接收时只需一次同目录重命名。
         _reviewPath = CookRunSnapshot.RecordPath(_repository, run);
         await AtomicJsonStore.CreateAsync(_reviewPath + ".pending", run,

@@ -218,7 +218,8 @@ public sealed partial class IngestReviewState
     public void ConfirmAllEligiblePages()
     {
         for (var i = 0; i < _sources.Count; i++)
-            if (!_sources[i].OriginalUnavailable) SetPages(i, _sources[i].Pages.Select(ConfirmEligible).ToArray());
+            if (!_sources[i].OriginalUnavailable && _sources[i].Pages.Any(SourceEvidence.CanConfirm))
+                SetPages(i, _sources[i].Pages.Select(ConfirmEligible).ToArray());
     }
 
     private static SourcePagePayload ConfirmEligible(SourcePagePayload page) =>

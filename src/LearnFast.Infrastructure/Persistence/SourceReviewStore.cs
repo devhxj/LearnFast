@@ -21,7 +21,10 @@ public static class SourceReviewStore
 
     internal static bool IsConsistent(CookRunRecordPayload run)
     {
-        if (run.EndReason != EndReasons.AwaitingSourceReview) return run.SourceReview is null && run.ReviewAttachments is null;
+        if (run.EndReason != EndReasons.AwaitingSourceReview) return run.SourceReview is null && run.ReviewAttachments is null && run.ReviewFileHashes is null &&
+            (run.SourceEdits is null || run.SourceEdits is { PageNumber: > 0, SourceId.Length: > 0, Revision: >= 0 } edit &&
+                run.SourceIds.Contains(edit.SourceId, StringComparer.Ordinal) && !run.OutlineApproved);
+        if (run.SourceEdits is not null) return false;
         if (run is not { SchemaVersion: LearnFastDomainConstants.CurrentCourseSchemaVersion, ApprovedOutline: null, OutlineEdits: null,
                 OutlineApproved: false, CoverSha256: null, UnitReuseKeys.Count: 0, UnitStatuses.Count: 0, SourceIds.Count: > 0,
                 SourceReview: { Title: not null, SourceId.Length: > 0, PageNumber: > 0, Revision: >= 0 } cursor } ||
@@ -34,7 +37,8 @@ public static class SourceReviewStore
             catch (ArgumentException) { return false; }
             if (!ids.Add(id)) return false;
         }
-        return ids.Contains(cursor.SourceId) && (run.ReviewAttachments is null ||
+        return ids.Contains(cursor.SourceId) && (run.ReviewFileHashes is null || ids.SetEquals(run.ReviewFileHashes.Keys)) &&
+            (run.ReviewAttachments is null ||
             run.ReviewAttachments.All(entry => ids.Contains(entry.Key) && entry.Value?.CropHashes is not null));
     }
 
@@ -75,9 +79,10 @@ public static class SourceReviewStore
         stored.EndReason == EndReasons.AwaitingSourceReview && IsConsistent(stored) &&
         stored.SourceIds.SequenceEqual(ids, StringComparer.Ordinal) && !HasCourse(directory);
 
-    /// <summary>只写本次改动的资料，最后提交位置和修订号。首次规划传入全部资料，重新核对所有已确认的原件。</summary>
+    /// <summary>只写本次改动的资料，最后提交位置和修订号。规划在移交时独立复核所有已确认的原件。</summary>
     public static async Task<SourceReviewSave> SaveAsync(FileSystemCourseRepository repository, CookRunRecordPayload expected,
-        IReadOnlyList<SourceManifestPayload> changes, string sourceId, int pageNumber, CancellationToken ct = default)
+        IReadOnlyList<SourceManifestPayload> changes, string sourceId, int pageNumber, CancellationToken ct = default,
+        SourceFileVersions? versions = null)
     {
         using var mutation = CourseMutation.Enter(repository.GetCourseDirectory(expected.CourseId));
         var (path, stored, hash) = await CheckDraftAsync(repository, expected, ct).ConfigureAwait(false);
@@ -89,8 +94,46 @@ public static class SourceReviewStore
                 SourceId = sourceId, PageNumber = pageNumber, SavedAtUtc = DateTimeOffset.UtcNow, Revision = checked(cursor.Revision + 1)
             }
         };
+        if (!IsConsistent(next)) throw new InvalidDataException("资料不属于本次检查。");
+        var hashes = stored.ReviewFileHashes is null ? null : new Dictionary<string, string>(stored.ReviewFileHashes, StringComparer.Ordinal);
+        var unavailable = await SaveSourcesAsync(repository, next, changes, versions, ct, hashes).ConfigureAwait(false);
+        next = next with { ReviewFileHashes = hashes };
+        await AtomicJsonStore.WriteAsync(path, next, Json.CookRunRecordPayload, LearnFastDomainConstants.CurrentCourseSchemaVersion,
+            stored.SchemaVersion, hash, ct).ConfigureAwait(false);
+        return new(next, unavailable);
+    }
+
+    /// <summary>已经开始过规划后，校对仍须保存。保留原规划和大纲输入，但已有批准不能跨越资料变更。</summary>
+    public static async Task<(CookRunSnapshot Snapshot, IReadOnlyList<string> Unavailable)> SaveCorrectionsAsync(
+        FileSystemCourseRepository repository, CookRunSnapshot expected, SourceFileVersions versions,
+        IReadOnlyList<SourceManifestPayload> changes, string sourceId, int pageNumber, CancellationToken ct = default)
+    {
+        var run = expected.Record;
+        using var mutation = CourseMutation.Enter(repository.GetCourseDirectory(run.CourseId));
+        var path = CookRunSnapshot.RecordPath(repository, run);
+        var read = await AtomicJsonStore.ReadAsync(path, Json.CookRunRecordPayload, ct).ConfigureAwait(false);
+        CookRunSnapshot.AssertCurrent(read, run.CourseId, run.RunId, expected.ContentHash);
+        var stored = read.Value!;
+        if (stored.SourceReview is not null || !stored.SourceIds.Contains(sourceId, StringComparer.Ordinal) || pageNumber < 1)
+            throw new CookRunChangedException();
+        var next = stored with
+        {
+            OutlineApproved = false,
+            SourceEdits = new(stored.ApprovedOutline?.CourseTitle ?? "", sourceId, pageNumber, DateTimeOffset.UtcNow,
+                checked((stored.SourceEdits?.Revision ?? 0) + 1))
+        };
+        var unavailable = await SaveSourcesAsync(repository, next, changes, versions, ct).ConfigureAwait(false);
+        var hash = await AtomicJsonStore.WriteAsync(path, next, Json.CookRunRecordPayload,
+            LearnFastDomainConstants.CurrentCourseSchemaVersion, stored.SchemaVersion, expected.ContentHash, ct).ConfigureAwait(false);
+        return (new(next, hash), unavailable);
+    }
+
+    private static async Task<IReadOnlyList<string>> SaveSourcesAsync(FileSystemCourseRepository repository, CookRunRecordPayload stored,
+        IReadOnlyList<SourceManifestPayload> changes, SourceFileVersions? versions, CancellationToken ct,
+        Dictionary<string, string>? reviewHashes = null)
+    {
         var changed = new HashSet<string>(StringComparer.Ordinal);
-        if (!IsConsistent(next) || changes.Any(s => !SourceEvidence.IsReadable(s) || !changed.Add(s.SourceId)
+        if (changes.Any(s => !SourceEvidence.IsReadable(s) || !changed.Add(s.SourceId)
             || !stored.SourceIds.Contains(s.SourceId, StringComparer.Ordinal)))
             throw new InvalidDataException("资料不属于本次检查。");
 
@@ -100,23 +143,27 @@ public static class SourceReviewStore
         foreach (var source in changes)
         {
             var (_, baseline) = await CheckSourceAsync(directory, source.SourceId, backup: false, ct).ConfigureAwait(false);
+            versions?.AssertCurrent(source.SourceId, baseline);
+            if (versions is null && reviewHashes is not null && reviewHashes[source.SourceId] != baseline)
+                throw new CookRunChangedException();
             baselines.Add(source.SourceId, baseline);
         }
         List<string> unavailable = [];
         foreach (var source in changes)
         {
             var baseline = baselines[source.SourceId];
-            try { await repository.SaveSourceAsync(stored.CourseId, source, baseline, ct).ConfigureAwait(false); }
+            string hash;
+            try { hash = await repository.SaveSourceAsync(stored.CourseId, source, baseline, ct).ConfigureAwait(false); }
             catch (SourceOriginalChangedException)
             {
                 // 同一批其余资料也可能包含尚未保存的输入。放回原件后仍须重新确认，不能恢复此前的批准。
-                await repository.SaveSourceAsync(stored.CourseId, SourceEvidence.RequireReview(source), baseline, ct).ConfigureAwait(false);
+                hash = await repository.SaveSourceAsync(stored.CourseId, SourceEvidence.RequireReview(source), baseline, ct).ConfigureAwait(false);
                 unavailable.Add(source.SourceId);
             }
+            versions?.Record(source.SourceId, hash);
+            if (reviewHashes is not null) reviewHashes[source.SourceId] = hash;
         }
-        await AtomicJsonStore.WriteAsync(path, next, Json.CookRunRecordPayload, LearnFastDomainConstants.CurrentCourseSchemaVersion,
-            stored.SchemaVersion, hash, ct).ConfigureAwait(false);
-        return new(next, unavailable);
+        return unavailable;
     }
 
     /// <summary>只在明确确认后丢弃本次新建的资料副本。已开始规划、有额外文件或归属不明的目录不得删除。</summary>
@@ -139,7 +186,8 @@ public static class SourceReviewStore
         foreach (var id in stored.SourceIds)
         {
             var primary = $"sources/{id}/source.json";
-            var (source, _) = await CheckSourceAsync(directory, id, backup: false, ct).ConfigureAwait(false);
+            var (source, hash) = await CheckSourceAsync(directory, id, backup: false, ct).ConfigureAwait(false);
+            if (stored.ReviewFileHashes is { } known && known[id] != hash) throw new CookRunChangedException();
             Include(primary, source);
             if (File.Exists(PathSandbox.ResolveSafePath(directory, primary + ".bak")))
                 Include(primary + ".bak", (await CheckSourceAsync(directory, id, backup: true, ct).ConfigureAwait(false)).Source);
@@ -221,7 +269,7 @@ public static class SourceReviewStore
         static InvalidOperationException Unexpected() => new("草稿目录已有其他内容，已保留。");
     }
 
-    private static async Task<(SourceManifestPayload Source, string Hash)> CheckSourceAsync(string directory, string id, bool backup, CancellationToken ct)
+    internal static async Task<(SourceManifestPayload Source, string Hash)> CheckSourceAsync(string directory, string id, bool backup, CancellationToken ct)
     {
         var name = $"sources/{id}/source.json";
         var file = PathSandbox.ResolveSafePath(directory, backup ? name + ".bak" : name);
@@ -243,7 +291,7 @@ public static class SourceReviewStore
         var read = await AtomicJsonStore.ReadAsync(path, Json.CookRunRecordPayload, ct).ConfigureAwait(false);
         if (!IsConsistent(run) || !Matches(read, repository.GetCourseDirectory(run.CourseId),
                 run.CourseId, run.RunId, run.SourceReview, run.SourceIds))
-            throw new InvalidOperationException("读取检查已结束或记录已更改。");
+            throw new CookRunChangedException();
         return (path, read.Value!, read.ContentHash!);
     }
 }

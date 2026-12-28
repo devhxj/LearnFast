@@ -89,8 +89,7 @@ public sealed partial class MainPage
         var seconds = (int)((now - _previousTick) / 1000);
         _previousTick += seconds * 1000L;
         if (seconds < 1) return;
-        if (_activeTab.Value == TabIngestReview) _ = SaveSourceReview(periodic: true);
-        if (_activeTab.Value == TabOutline) _ = SaveOutline(periodic: true);
+        if (_activeTab.Value is TabIngestReview or TabOutline) _ = SaveCourseDraft(periodic: true);
         var utcNow = DateTimeOffset.UtcNow;
         if (_course?.Review.Advance(utcNow) == true || _plan is not null && _plan.LocalDate != CourseWorkspace.LocalDate(utcNow)) RefreshPlan();
         if (_course is not { } course) return;
