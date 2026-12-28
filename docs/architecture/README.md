@@ -35,9 +35,9 @@ LearnFast（中文名「学得快」）是本地优先的桌面学习应用。�
 | 组件 | 版本 | 许可 | 核对结论 |
 |---|---|---|---|
 | .NET SDK | 11.0.101，本机已安装 | — | AwAUI、AwA.Arc、MAF 都以 net11.0 为目标 |
-| AwAUI | 0.3.28 | MIT | 自绘 UI 引擎，`.awaui` 加 CSS 动画，支持 NativeAOT。自带无窗口离屏后端 `AwAUI.Headless`，以及安全存储、文件选择、托盘、全局快捷键和媒体播放等平台服务 |
+| AwAUI | 0.3.29 | MIT | 自绘 UI 引擎，`.awaui` 加 CSS 动画，支持 NativeAOT。自带无窗口离屏后端 `AwAUI.Headless`，以及安全存储、文件选择、托盘、全局快捷键和媒体播放等平台服务 |
 | AwAUI.Svg | 随 AwAUI 发布 | MIT | 支持图形、路径、线性与径向渐变、裁剪、透明度、变换、`use`/`symbol` 和位图。不支持文本、滤镜、蒙版、图案、标记 |
-| AwA.Arc | 0.3.11 | MIT | 与 AwAUI 0.3.28 一同通过 Linux x64 NativeAOT 构建 |
+| AwA.Arc | 0.3.11 | MIT | 与 AwAUI 独立发版，包括主题和通用组件 |
 | Arc StreamMark 与 Mermaid | 0.3.11 | MIT | 流式 Markdown 引擎。纯托管 Mermaid 引擎，24 种图表输出 SVG，不依赖浏览器和 Skia |
 | Arc StreamMark.RaTeX | 0.3.11 | MIT | LaTeX 公式排版的托管层，内嵌 KaTeX 字体（SIL OFL），需要原生库 `libratex_ffi`。Arc 官方只发布了 macOS arm64 的原生包 |
 | 上游 RaTeX | 1.0.0，Sylinko/RaTeX.Net | MIT | Linux 使用 `libratex_ffi.so`，主程序自检包括原生公式排版 |

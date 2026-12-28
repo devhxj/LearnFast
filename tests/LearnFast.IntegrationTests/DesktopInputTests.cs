@@ -71,6 +71,15 @@ public sealed class DesktopInputTests
         opened.Clear();
         ui.Click(AppStrings.Format("today.review", task.Title, 2));
         Assert.Equal((task, MainPage.TabReview), Assert.Single(opened));
+        var start = Assert.Single(ui.Host.Root.Accessibility.FindByName(AppStrings.Get("today.start_item")));
+        Assert.Equal("button", start.Role);
+        start.Element.Focus();
+        foreach (var key in new[] { PhysicalKey.Enter, PhysicalKey.Space })
+        {
+            opened.Clear();
+            ui.TypeKey(key);
+            Assert.Equal((task, MainPage.TabReview), Assert.Single(opened));
+        }
     }
 
     [Theory]
@@ -515,7 +524,10 @@ public sealed class DesktopInputTests
         ui.Type(AppStrings.Format("ingest.line", 1, .6.ToString("P0", System.Globalization.CultureInfo.InvariantCulture)), "注");
         Assert.Contains("注", review.EditorText);
         ui.Click(AppStrings.Get("ingest.confirm_page"));
-        Assert.True(ui.Has(AppStrings.Get("ingest.status_confirmed")));
+        var confirmed = Assert.Single(tree.FindByName(last));
+        Assert.Equal("page", confirmed.Current);
+        Assert.Contains(AppStrings.Get("ingest.status_confirmed"), confirmed.Description);
+        Assert.Null(Assert.Single(tree.FindByName(previous)).Current);
         Assert.False(ui.Has(first));
         Assert.Single(review.Sources[0].Pages, p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed && p.PageNumber == 1000);
         Assert.Equal("段落 999", review.Sources[0].Pages[^1].Text);

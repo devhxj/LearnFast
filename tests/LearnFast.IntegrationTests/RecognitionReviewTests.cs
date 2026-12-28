@@ -126,6 +126,25 @@ public sealed class RecognitionReviewTests
         Assert.True(next.Token.IsCancellationRequested);
     }
 
+    [Theory]
+    [InlineData(PhysicalKey.Space)]
+    [InlineData(PhysicalKey.Enter)]
+    public void SourcePagePickerOpensTheFocusedPageOnce(PhysicalKey key)
+    {
+        var state = CreateState();
+        using var ui = new InteractionWindow(1280, 880);
+        var changes = 0;
+        ui.Mount(new IngestReviewView
+        {
+            ReviewState = state, Palette = ThemePalette.WarmPaper, OnStateChanged = () => changes++
+        });
+        var page = Assert.Single(ui.Host.Root.Accessibility.FindByName(AppStrings.Format("ingest.page_item", 2)));
+        page.Element.Focus();
+        ui.TypeKey(key);
+        Assert.Equal(2, state.SelectedPageNumber);
+        Assert.Equal(1, changes);
+    }
+
     [Fact]
     public void ReviewShowsOrientationUncertainLinesAndBothApprovalChoices()
     {
@@ -142,7 +161,11 @@ public sealed class RecognitionReviewTests
         host.Mount(new IngestReviewView { ReviewState = state, Palette = ThemePalette.WarmPaper });
         host.RunFrame();
         var accessibility = host.Root.Accessibility;
-        Assert.NotNull(accessibility.FindFirstByName(AppStrings.Get("ingest.direction") + " · " + AppStrings.Format("ingest.low_count", 1)));
+        var row = Assert.Single(accessibility.FindByName(AppStrings.Format("ingest.page_item", 1)));
+        Assert.Equal("button", row.Role);
+        Assert.Equal("page", row.Current);
+        Assert.Contains(AppStrings.Get("ingest.direction") + " · " + AppStrings.Format("ingest.low_count", 1), row.Description);
+        Assert.Contains(AppStrings.Get("ingest.status_confirmed"), row.Description);
         Assert.NotNull(accessibility.FindFirstByName(AppStrings.Format("ingest.rotated", 90)));
         Assert.NotNull(accessibility.FindFirstByName(AppStrings.Get("ingest.accept")));
         Assert.NotNull(accessibility.FindFirstByName(AppStrings.Get("ingest.discard")));

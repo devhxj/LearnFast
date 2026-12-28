@@ -201,7 +201,7 @@ Project dependencies stay strictly one-way, moving along `Contracts ← Core ←
 | Component | Version | Role | License |
 |---|---|---|---|
 | .NET SDK | 11.0.101 | Runtime and NativeAOT | Toolchain |
-| AwAUI | 0.3.28 | Self-drawn UI, offscreen backend, SVG | MIT |
+| AwAUI | 0.3.29 | Self-drawn UI, offscreen backend, SVG | MIT |
 | AwA.Arc | 0.3.11 | Markdown, Mermaid, formulas | MIT |
 | RaTeX | 1.0.0 | Native formula typesetting | MIT |
 | Microsoft Agent Framework | 1.29.0 | Harness, Workflows, checkpoints | MIT |

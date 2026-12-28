@@ -527,7 +527,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 ## Linux 桌面边界
 
-- `LinuxRendering` 在 AwAUI 初始化前设置 X11 软件帧的提交方式。AwAUI.X11 0.3.27–0.3.28 下默认禁用单缓冲的 MIT-SHM，避免服务端读帧时缓冲已被复用。无 DRI3 的纯 X11 主动选择软件模式。Wayland 保留原生渲染，`WaylandTextInputRegistration` 在窗口获得焦点前完成输入对象注册，使首次点入文本框就可组字。上游修复后分别复测连续画面和首次组字，再移除临时处理。
+- `LinuxRendering` 在 AwAUI 初始化前设置 X11 软件帧的提交方式。AwAUI.X11 0.3.27–0.3.29 下默认禁用单缓冲的 MIT-SHM，避免服务端读帧时缓冲已被复用。无 DRI3 的纯 X11 主动选择软件模式。Wayland 保留原生渲染，`WaylandTextInputRegistration` 在窗口获得焦点前完成输入对象注册，使首次点入文本框就可组字。上游修复后分别复测连续画面和首次组字，再移除临时处理。
 - Linux 主窗口选择软件后端后，[SoftwareRasterPolicy](../../src/LearnFast.App/Platform/SoftwareRasterPolicy.cs) 按实际帧缓冲面积计算绘制线程上限。每 4 MiB RGBA 像素分配一个线程，向上取整，最多使用 8 个线程和三分之二的逻辑核。计算结果不超过 4 时保持或恢复 AwAUI 自动调度。显式线程设置与 GPU 路径不受影响。
 - `MainPage` 在实际布局后的帧末调用 [ScrollFrameSync](../../src/LearnFast.UI/UI/Styles/ScrollFrameSync.cs)，仅在滚动容器集合变化时更新订阅。水平和垂直偏移直接触发一次合并的布局回调，使纯合成帧也能应用位移。页面卸载时释放订阅。
 - 三种导航布局共用主工作区。[WorkspaceScroll](../../src/LearnFast.UI/UI/Styles/WorkspaceScroll.cs) 在同页刷新时保留滚动控制器，切页时换用显式归零的控制器，隔离上一页未结束的惯性。开启动效时，普通纵向滚轮的下一个刻度按界面时钟补算前一段的位移，再累加到目标值。AwAUI 负责缓动曲线和后续绘制。其他操作打断后旧目标失效。精确像素输入、带手势相位或修饰键的事件、横向滚动和嵌套列表保留框架的路由。减弱或关闭动效时，`MainPage` 临时禁用宿主平滑滚动，恢复全部动效或卸载时还原宿主原有的设置。

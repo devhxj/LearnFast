@@ -350,6 +350,9 @@ public sealed partial class MainPage : Component
 
     private void OnShortcut(KeyEvent ev)
     {
+        // 聚焦的按钮自行处理 Enter 和空格，不能让同一次按键再翻动复习卡。
+        if (ev.DefaultPrevented || ev.Target is ButtonElement && ev.PhysicalKey is
+            AwAUI.Platform.PhysicalKey.Enter or AwAUI.Platform.PhysicalKey.NumpadEnter or AwAUI.Platform.PhysicalKey.Space) return;
         if (HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement,
                 ev.Modifiers.HasFlag(AwAUI.Platform.KeyModifiers.Alt)))
             ev.PreventDefault();

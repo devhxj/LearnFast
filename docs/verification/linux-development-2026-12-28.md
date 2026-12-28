@@ -6,6 +6,8 @@
 
 2026-12-28 在 Ubuntu 26.04.1 x86-64、Core i5-12400、Intel UHD Graphics 730 上复测。主程序和语音进程使用 .NET SDK 11.0.101 的 Release NativeAOT。开发包按构建来源区分，均未签名。
 
+本轮升级到 [AwAUI 0.3.29](https://github.com/AwAUI/AwAUI/releases/tag/v0.3.29)，35 个相关 NuGet 包逐一核对版本、仓库提交 `c7acf785e5fdf8a688ca35a906a8191789cc1d0e` 与 NuGet 仓库签名。无障碍树和键盘回归覆盖资料页的页码、选中状态和警告、今日任务的单次触发，以及按钮聚焦时的 `Enter`、空格操作。
+
 | 归档 | 来源 | 字节数 | SHA-256 |
 |---|---|---:|---|
 | `LearnFast-linux-x64.tar.gz` | [2026-12-27 正式版](https://github.com/devhxj/LearnFast/releases/tag/v0.1.0)，Ubuntu 24.04，标签指向 `1c271331493cece0cc11d658c61f50f3c7d3e774` | 80,001,013 | `38c366820d1b2a07f678d3c92716a9de62f5784146953e998f79670a13548a11` |

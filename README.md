@@ -201,7 +201,7 @@ docs/                         架构文档、验证报告、研讨记录、参�
 | 组件 | 版本 | 用途 | 许可 |
 |---|---|---|---|
 | .NET SDK | 11.0.101 | 运行时与 NativeAOT | 工具链 |
-| AwAUI | 0.3.28 | 自绘界面、离屏后端、SVG | MIT |
+| AwAUI | 0.3.29 | 自绘界面、离屏后端、SVG | MIT |
 | AwA.Arc | 0.3.11 | Markdown、Mermaid、公式 | MIT |
 | RaTeX | 1.0.0 | 公式排版原生库 | MIT |
 | Microsoft Agent Framework | 1.29.0 | Harness、Workflows、检查点 | MIT |

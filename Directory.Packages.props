@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <AwAUIVersion>0.3.28</AwAUIVersion>
+    <AwAUIVersion>0.3.29</AwAUIVersion>
     <AwAArcVersion>0.3.11</AwAArcVersion>
     <WebViewVersion>1.0.4443.33</WebViewVersion>
     <SherpaVersion>2.0.4</SherpaVersion>

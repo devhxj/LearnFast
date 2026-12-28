@@ -156,6 +156,8 @@ public sealed partial class TodayPlanView : Component
                 }
                 var row = new Div
                 {
+                    // 开始按钮和任务说明各自可访问。整行点击只是同一动作的扩展命中区域。
+                    Role = Role.Group,
                     Class = "lf-interactive-row",
                     Style = $"padding: {(layout.IsCompactPhone ? "13px 15px" : "16px 20px")}; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; width: 100%; box-sizing: border-box; cursor: pointer;",
                     OnClick = _ => OpenItem()

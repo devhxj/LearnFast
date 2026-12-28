@@ -94,9 +94,10 @@ public static partial class UiPrimitives
         var cursor = enabled ? "pointer" : "default";
         var shadowRule = shadow == "none" ? string.Empty : $"box-shadow: {shadow};";
 
-        var btn = new Div
+        // 框架的 Button 同时处理键盘激活和无障碍调用。仅为 Div 指定 button 角色仍无法用键盘操作。
+        var btn = new Button
         {
-            AriaLabel = label,
+            AriaLabel = label, Disabled = !enabled,
             Class = enabled ? "lf-btn" : "lf-btn lf-btn-disabled",
             Style = $"{ResponsiveLayoutStyle.ButtonMetrics(layout, compact)} {widthRule} border-radius: {radius}px; background-color: {bg}; border: 1px solid {border}; {shadowRule} cursor: {cursor};",
             // 可点击整行也可能包含按钮。先截断冒泡，避免一次点击同时执行按钮和外层行的动作。
@@ -141,10 +142,10 @@ public static partial class UiPrimitives
             var fg = item.Active ? p.TextOnAccent : p.Ink;
             var fw = item.Active ? "600" : "500";
             var activeShadow = item.Active ? $"box-shadow: {p.ShadowButtonPrimary};" : string.Empty;
-            track.Children.Add(new Div
+            var choice = new Button
             {
-                Class = "lf-seg-item",
-                Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} {(stretch ? "flex: 1;" : string.Empty)} border-radius: 999px; background-color: {bg}; {activeShadow} cursor: pointer;",
+                Class = "lf-seg-item", AriaLabel = item.Label,
+                Style = $"{ResponsiveLayoutStyle.PillMetrics(layout)} {(stretch ? "flex: 1;" : string.Empty)} border: none; border-radius: 999px; background-color: {bg}; {activeShadow} cursor: pointer;",
                 OnClick = _ => item.OnClick(),
                 Children =
                 {
@@ -153,7 +154,9 @@ public static partial class UiPrimitives
                         Style = $"font-size: {UiDesignTokens.FontSizeCaption}px; font-weight: {fw}; color: {fg}; white-space: nowrap;"
                     }
                 }
-            });
+            };
+            choice.Attributes.Add("aria-pressed", item.Active ? "true" : "false");
+            track.Children.Add(choice);
         }
 
         return track;

@@ -123,15 +123,18 @@ public sealed partial class IngestReviewView : Component
             var count = page.Lines.Count(IngestReviewState.IsLowConfidenceLine);
             if (count > 0) flags.Add(AppStrings.Format("ingest.low_count", count));
         }
+        var location = SourceLabel.Location(SourceEvidence.Locate(src, page));
         var details = new Div { Style = "display:flex; flex-direction:column; min-width:0; gap:3px;" };
-        details.Children.Add(new Text(SourceLabel.Location(SourceEvidence.Locate(src, page)))
+        details.Children.Add(new Text(location)
         {
             Style = $"font-size:13px; font-weight:{(isSelected ? "600" : "400")}; color:{(isSelected ? p.Indigo : p.Ink)};"
         });
         if (flags.Count > 0)
             details.Children.Add(new Text(string.Join(" · ", flags)) { Style = $"font-size:12px; color:{p.Cinnabar};" });
-        return new Div
+        // 资料行只有一个动作。页名固定，识别警告和确认状态作为说明，避免读屏器重复朗读子节点。
+        var item = new Button
         {
+            AriaLabel = location,
             Style = $"border-bottom: 1px solid {p.DividerSoft}; min-height: {rowHeight}px; padding: 6px 12px; cursor: pointer; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; background-color: {(isSelected ? p.IndigoTint : "transparent")}; border-left: 3px solid {(isSelected ? p.Indigo : "transparent")}; box-sizing: border-box;",
             OnClick = _ =>
             {
@@ -145,6 +148,9 @@ public sealed partial class IngestReviewView : Component
                 UiPrimitives.Badge(p, badgeText, tone)
             }
         };
+        item.Attributes.Add("aria-description", string.Join(" · ", new[] { src.Title, badgeText }.Concat(flags)));
+        if (isSelected) item.Attributes.Add("aria-current", "page");
+        return item;
     }
 
     private Node BuildPageOverlayColumn(ThemePalette p, AdaptiveLayoutProfile layout)

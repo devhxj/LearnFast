@@ -103,6 +103,13 @@ internal ref struct InteractionWindow
         Frame();
     }
 
+    /// <summary>按键投递到当前焦点，覆盖实际的冒泡、默认动作和导航拦截。</summary>
+    public void TypeKey(PhysicalKey key, KeyModifiers modifiers = KeyModifiers.None)
+    {
+        _window.TypeKey(key, modifiers);
+        Frame();
+    }
+
     public void Press(Point point, int milliseconds)
     {
         _window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1,

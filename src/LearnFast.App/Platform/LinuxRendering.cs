@@ -11,7 +11,7 @@ internal static partial class LinuxRendering
 
     public static bool Configure(bool softwareRequested)
     {
-        // AwAUI.X11 0.3.27–0.3.28 连续重绘时，MIT-SHM 单缓冲可能在服务端取帧时已被下一帧清空，
+        // AwAUI.X11 0.3.27–0.3.29 连续重绘时，MIT-SHM 单缓冲可能在服务端取帧时已被下一帧清空，
         // 导致只显示部分扫描行。让 XPutImage 复制已完成的帧，包括 GNOME 下的 XWayland 和 GPU 降级。
         // 仅影响本进程的 X11 软件呈现，不改 Wayland 或 EGL。上游修复后用连续取帧测试复核再移除。
         if (Environment.GetEnvironmentVariable("AWAUI_X11_SHM") is null)
