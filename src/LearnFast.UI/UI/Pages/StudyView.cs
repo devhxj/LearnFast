@@ -281,6 +281,12 @@ public sealed partial class StudyView : Component
                     () => OnAssisted?.Invoke(card));
                 practice.Key = card;
                 root.Children.Add(practice);
+                if (card.AttemptsUsed > 0 && card.Exercise.Refs.Count > 0)
+                    root.Children.Add(new CitationLinks
+                    {
+                        Key = (card, "refs"), Manifest = State.Manifest, References = card.Exercise.Refs,
+                        Reader = SourceReader, Palette = p, Layout = layout
+                    });
             }
         }
         return root;

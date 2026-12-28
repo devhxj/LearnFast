@@ -140,6 +140,8 @@ public interface ICourseRepository
     Task SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default);
     Task<ReviewsSnapshotPayload> LoadReviewsAsync(string courseId, CancellationToken cancellationToken = default);
     Task SaveReviewsAsync(string courseId, ReviewsSnapshotPayload reviews, ReviewLogEntryPayload? appendLog = null, CancellationToken cancellationToken = default);
+    /// <summary>枚举课程内的独立试卷编号。历史单卷 current 与新版使用同一读取协议。</summary>
+    IEnumerable<string> ListExamIds(string courseId);
     Task<ExamInstancePayload?> LoadExamAsync(string courseId, string examId, CancellationToken cancellationToken = default);
     Task SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default);
     /// <summary>课程库根目录。任何用户导出都不能覆盖其内部文件。</summary>

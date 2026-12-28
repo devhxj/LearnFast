@@ -35,6 +35,13 @@ internal static class DistributionChecks
             var resumed = await CourseWorkspace.OpenAsync(runtime, manifest.Id, now);
             if (resumed.Exam?.Instance.RemainingSeconds != exam.Instance.RemainingSeconds ||
                 resumed.Exam.Submit(runtime.Grading).MaxScore <= 0) throw new InvalidDataException("resume");
+            await resumed.SaveExamAsync();
+            resumed.StartExam();
+            await resumed.SaveExamAsync();
+            var another = await CourseWorkspace.OpenAsync(runtime, manifest.Id, now);
+            if (!another.HasActiveExam || another.ExamHistory.Count != 1 ||
+                another.ExamHistory[0].ExamId != exam.Instance.ExamId || another.Exam!.Instance.ExamId == exam.Instance.ExamId)
+                throw new InvalidDataException("exam history");
         }
         finally { dir.Delete(true); }
     }

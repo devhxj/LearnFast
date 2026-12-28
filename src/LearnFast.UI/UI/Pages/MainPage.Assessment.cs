@@ -99,7 +99,7 @@ public sealed partial class MainPage
             // 定时记账只更新进度快照。滚动、输入和播放不应每隔 15 秒重建一次学习页。
             if (_studySeconds >= 15) PersistStudy();
         }
-        if (_activeTab.Value != TabExam || course.Exam is not { Instance.Status: "in_progress" } exam) return;
+        if (_activeTab.Value != TabExam || course.Exam is not { InProgress: true } exam) return;
         exam.TickSeconds(seconds);
         if (exam.Instance.RemainingSeconds == 0) SubmitExam();
         else SaveExam(render: false);
@@ -193,9 +193,42 @@ public sealed partial class MainPage
         _workflowVersion.Value++;
     }
 
+    private int _examRequest;
+
+    private void PreviewExam()
+    {
+        if (_course is not { HasActiveExam: false } course) return;
+        _examRequest++;
+        course.PreviewNextExam();
+        _runtime!.Lifecycle.ActiveExam = null;
+        _workspaceScroll.ChangePage();
+        _workflowVersion.Value++;
+    }
+
+    private async Task OpenExamReportAsync(ExamHistoryItem entry)
+    {
+        if (_course is not { HasActiveExam: false } course || ActiveTabId != TabExam) return;
+        var version = ++_examRequest;
+        var record = await Task.Run(() => course.ReadReportAsync(entry)).ConfigureAwait(false);
+        DispatchUi(() =>
+        {
+            if (ActiveTabId != TabExam || _course != course || version != _examRequest || course.HasActiveExam) return;
+            if (record is null || !course.ShowReport(record))
+            {
+                SetStatusAndRefresh(AppStrings.Get("exam.history_changed"));
+                return;
+            }
+            _runtime!.Lifecycle.ActiveExam = course.Exam;
+            _workspaceScroll.ChangePage();
+            _workflowVersion.Value++;
+        });
+    }
+
     private void StartExam()
     {
         if (_course is null) { NavigateTo(TabCourses); return; }
+        if (_course.HasActiveExam) return;
+        _examRequest++;
         _course.StartExam();
         if (_course.Exam is not { InProgress: true }) { SetStatusAndRefresh(AppStrings.Get("action.no_exam")); return; }
         _runtime!.Lifecycle.ActiveExam = _course.Exam;
@@ -213,8 +246,8 @@ public sealed partial class MainPage
     {
         if (_runtime is null || ExamState is not { Report: null } exam) return;
         if (exam.BeginAssessment()) { SaveExam(); return; }
-        var report = exam.Submit(_runtime.Grading);
         var now = DateTimeOffset.UtcNow;
+        var report = exam.Submit(_runtime.Grading, now);
         foreach (var item in report.Items)
         {
             _course?.RecordGrade(exam.Exercises[item.ExerciseId], new GradingResult(item.Outcome, item.Score / item.MaxScore),

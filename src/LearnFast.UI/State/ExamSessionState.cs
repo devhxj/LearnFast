@@ -3,6 +3,7 @@ using LearnFast.Contracts.Learning;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Exercises;
 using LearnFast.Core.Grading;
+using Status = LearnFast.Contracts.LearnFastDomainConstants.ExamStatuses;
 
 namespace LearnFast.App.State;
 
@@ -11,20 +12,22 @@ public sealed class ExamSessionState
 {
     public ExamInstancePayload Instance { get; private set; }
     public IReadOnlyDictionary<string, ExercisePayload> Exercises { get; }
+    private IReadOnlyDictionary<string, ExercisePayload> _practicePool;
     public ExamReportSummary? Report { get; private set; }
     public int CurrentIndex { get; private set; }
     /// <summary>仅换题或修改答案使口述失效，每秒倒计时不影响正在录入的答案。</summary>
     public long EditorRevision { get; private set; }
     public int UnansweredCount => Instance.QuestionIds.Count(id => !HasAnswer(id));
     public bool ConfirmingSubmission { get; private set; }
-    public bool InProgress => Instance.Status == "in_progress";
+    public bool InProgress => Instance.Status == Status.InProgress;
     /// <summary>前台时钟在 UI 线程推进时间。只有倒计时组件订阅，答题区与题号无需每秒重建。</summary>
     public event Action? CountdownChanged;
 
     public ExamSessionState(ExamInstancePayload instance, IReadOnlyDictionary<string, ExercisePayload> exercises)
     {
+        _practicePool = exercises;
         // 当前试卷的打分只看开考时的题。题库中没有入卷的部分仍可供报告推荐。
-        if (instance.QuestionSnapshot is null && instance.Status != "submitted" && instance.QuestionIds.All(exercises.ContainsKey))
+        if (instance.QuestionSnapshot is null && instance.Status != Status.Submitted && instance.QuestionIds.All(exercises.ContainsKey))
             instance = instance with { QuestionSnapshot = instance.QuestionIds.ToDictionary(id => id, id => exercises[id], StringComparer.Ordinal) };
         Instance = instance;
         if (instance.QuestionSnapshot is { } snapshot)
@@ -100,34 +103,40 @@ public sealed class ExamSessionState
     {
         ConfirmingSubmission = false;
         if (PendingRubrics.Count == 0) return false;
-        Instance = Instance with { Status = "grading" };
+        Instance = Instance with { Status = Status.Grading };
         return true;
     }
 
     public void ScoreRubric(string id, OpenEndedGradePayload assessment)
     {
-        if (Instance.Status != "grading" || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
+        if (Instance.Status != Status.Grading || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
         var grade = GradingEngine.FromRubric(assessment);
         var max = ExamScoring.Points(Instance, id);
         Instance = Instance with { Results = new(Instance.Results, StringComparer.Ordinal)
             { [id] = new(Exercises[id].TopicId, grade.Outcome, grade.Score * max) } };
     }
 
-    public ExamReportSummary Submit(IGradingEngine grading)
+    public ExamReportSummary Submit(IGradingEngine grading, DateTimeOffset? utcNow = null)
     {
         if (Report is not null) return Report;
         var report = ExamScoring.Score(Instance, Exercises, grading);
         ConfirmingSubmission = false;
+        // 查看历史成绩不得重写交卷时间、答题明细或触发评分副作用。
+        if (Instance.Status == Status.Submitted) return Report = report;
         Instance = Instance with
         {
-            Status = "submitted", TotalScore = report.TotalScore, TopicScores = new(report.TopicScoreRatios, StringComparer.Ordinal),
+            SubmittedAtUtc = (utcNow ?? DateTimeOffset.UtcNow).ToUniversalTime(),
+            Status = Status.Submitted, TotalScore = report.TotalScore, TopicScores = new(report.TopicScoreRatios, StringComparer.Ordinal),
             Results = report.Items.ToDictionary(i => i.ExerciseId, i => new ExamResultPayload(i.TopicId, i.Outcome, i.Score))
         };
         return Report = report;
     }
 
-    public IReadOnlyList<ExercisePayload> GetWeakestTopicExercises(int maxCount = 5) =>
-        Report?.Practice(Exercises, maxCount) ?? [];
+    /// <summary>原卷题目始终冻结。报告中的重练和专项练习只使用当前课程中仍可练习的版本。</summary>
+    internal void RefreshPracticePool(IReadOnlyDictionary<string, ExercisePayload> exercises) => _practicePool = exercises;
 
-    public IReadOnlyList<ExercisePayload> GetWrongExercises() => Report?.WrongQuestions(Exercises) ?? [];
+    public IReadOnlyList<ExercisePayload> GetWeakestTopicExercises(int maxCount = 5) =>
+        Report?.Practice(_practicePool, maxCount) ?? [];
+
+    public IReadOnlyList<ExercisePayload> GetWrongExercises() => Report?.WrongQuestions(_practicePool) ?? [];
 }

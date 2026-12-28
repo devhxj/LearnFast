@@ -23,7 +23,6 @@ public sealed partial class StudyActivityView : Component
     public Action? OnNextVariant { get; init; }
     public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
     public Action<ExerciseCardState>? OnSubmit { get; init; }
-    private (object Owner, string Id)? _citation;
 
     protected override Node Build()
     {
@@ -86,20 +85,11 @@ public sealed partial class StudyActivityView : Component
 
     private void AddReferences(Div body, object owner, IReadOnlyList<string>? refs)
     {
-        var number = 0;
-        foreach (var id in (refs ?? []).Distinct(StringComparer.Ordinal))
+        if (refs is not { Count: > 0 }) return;
+        body.Children.Add(new CitationLinks
         {
-            if (string.IsNullOrWhiteSpace(id) || !Course.Manifest.Citations.TryGetValue(id, out var citation)) continue;
-            // 同一出处可出现在多张卡片，只有点击的那一项展开原文。
-            bool IsOpen() => _citation is { } current && ReferenceEquals(current.Owner, owner) && current.Id == id;
-            body.Children.Add(UiPrimitives.Button(Palette, Layout, $"{AppStrings.Get("study.citations_title")} [{++number}]",
-                UiButtonVariant.Secondary, () => { _citation = IsOpen() ? null : (owner, id); Invalidate(); }, compact: true));
-            if (IsOpen())
-                body.Children.Add(new SourceCitationView
-                {
-                    Key = (Course.Manifest.Id, id), Reader = SourceReader, CourseId = Course.Manifest.Id, Citation = citation,
-                    Layout = Layout, Palette = Palette, OnClose = () => { _citation = null; Invalidate(); }
-                });
-        }
+            Key = owner, Manifest = Course.Manifest, References = refs, Reader = SourceReader,
+            Palette = Palette, Layout = Layout
+        });
     }
 }

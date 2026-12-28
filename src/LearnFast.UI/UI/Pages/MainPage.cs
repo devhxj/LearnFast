@@ -116,6 +116,7 @@ public sealed partial class MainPage : Component
     private void LeavePage()
     {
         _restoreVersion++;
+        _examRequest++;
         _workspaceScroll.ChangePage();
         StopReading();
         LeaveInput();
@@ -1326,10 +1327,17 @@ public sealed partial class MainPage : Component
         _ = _workflowVersion.Value;
         return new ExamView
         {
+            Key = (_course, ExamState),
             DecorationMotion = DecorationMotion,
             Revision = _workflowVersion.Value,
             Session = ExamState,
             Preview = ExamState is null ? _course?.NextExam : null,
+            History = _course?.ExamHistory ?? [],
+            UnreadableExams = _course?.UnreadableExams ?? 0,
+            OnOpenReport = entry => RunUiAction(() => OpenExamReportAsync(entry)),
+            OnPreview = PreviewExam,
+            Manifest = _course?.Manifest,
+            SourceReader = _runtime?.Ingest,
             Topics = _course?.Manifest.Topics ?? [],
             Palette = p,
             Layout = layout,

@@ -139,6 +139,16 @@ public static class LearnFastDomainConstants
         public const string CompletedWithConflicts = "completed_with_conflicts";
     }
 
+    /// <summary>试卷的持久化状态。交卷后只可查看，评分中的开放题仍可继续评阅。</summary>
+    public static class ExamStatuses
+    {
+        public const string InProgress = "in_progress";
+        public const string Grading = "grading";
+        public const string Submitted = "submitted";
+        public const string Abandoned = "abandoned";
+        public static bool CanResume(string status) => status is InProgress or Grading;
+    }
+
     /// <summary>主题生命周期状态。</summary>
     public static class TopicStatuses
     {

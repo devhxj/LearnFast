@@ -20,8 +20,7 @@ public sealed partial class CourseWorkspace
     private readonly SemaphoreSlim _writes = new(1, 1);
     private readonly Stack<(string TopicId, TopicMasteryPayload? Before, TopicMasteryPayload After)> _reviewEvidence = new();
 
-    private CourseWorkspace(DesktopAppRuntime runtime, CoursePlanInput input, IReadOnlyList<TopicFilePayload> topics,
-        ExamInstancePayload? exam, DateTimeOffset now)
+    private CourseWorkspace(DesktopAppRuntime runtime, CoursePlanInput input, IReadOnlyList<TopicFilePayload> topics, DateTimeOffset now)
     {
         _runtime = runtime;
         Manifest = input.Manifest;
@@ -38,12 +37,6 @@ public sealed partial class CourseWorkspace
         Review.LoadDailyQueue(now, LocalDate(now));
         Tutor = new TutorPageState { CourseId = Manifest.Id, CourseTitle = Manifest.Title, Grading = runtime.Grading };
         SelectLesson(Progress.LastTopicId, Progress.LastLessonId);
-        if (exam is not null && exam.QuestionIds.All(id => exam.QuestionSnapshot?.ContainsKey(id) == true ||
-            _exercises.ContainsKey(id) || (exam.Status == "submitted" && exam.Results.ContainsKey(id))))
-        {
-            Exam = new ExamSessionState(exam, _exercises);
-            if (exam.Status == "submitted") Exam.Submit(runtime.Grading);
-        }
     }
 
     public CourseManifestPayload Manifest { get; private set; }
@@ -54,11 +47,6 @@ public sealed partial class CourseWorkspace
     public StudyPageState? Study { get; private set; }
     public ReviewSessionState Review { get; }
     public TutorPageState Tutor { get; }
-    public ExamSessionState? Exam { get; private set; }
-    private ExamPlan? _nextExam;
-
-    /// <summary>预览和开考共享种子与试卷。查看预览不会覆盖未交卷草稿或已提交报告。</summary>
-    public ExamPlan NextExam => _nextExam ??= ExamPlanner.Plan("current", Manifest, _exercises.Values, Random.Shared.Next());
     public CoursePlanInput Snapshot => new(Manifest, Progress, Review.Snapshot);
 
     public static string LocalDate(DateTimeOffset now) =>
@@ -70,7 +58,8 @@ public sealed partial class CourseWorkspace
         await runtime.CourseEdits.RecoverIncompleteUndosAsync(id);
         var (manifest, topics) = await ReadContentAsync(repo, id);
         var input = new CoursePlanInput(manifest, await repo.LoadProgressAsync(id), await repo.LoadReviewsAsync(id));
-        var workspace = new CourseWorkspace(runtime, input, topics, await repo.LoadExamAsync(id, "current"), now);
+        var workspace = new CourseWorkspace(runtime, input, topics, now);
+        await workspace.RestoreExamsAsync().ConfigureAwait(false);
         if (manifest.CoverSha256 is { } digest)
             workspace.Cover = (await CourseArtwork.TryLoadAsync(repo.GetCourseDirectory(id), digest).ConfigureAwait(false))?.Preview;
         workspace.Tutor.LoadConversations(await runtime.TutorConversations.ListAsync(id));
@@ -107,6 +96,7 @@ public sealed partial class CourseWorkspace
             && SameContent(visible, current, ContractsJsonContext.Default.CardPayload))
             cards[visible.Id] = visible;
         _exercises = exercises;
+        Exam?.RefreshPracticePool(exercises);
         _nextExam = null;
         if (Manifest.CoverSha256 != manifest.CoverSha256) Cover = null;
         Manifest = manifest;
@@ -160,15 +150,6 @@ public sealed partial class CourseWorkspace
                 MistakeBookManager.GetStageIntervalDays(m.StageIndex), m.WrongCount, m.NextDueUtc,
                 m.NextDueUtc <= now, ResolveMistake(m)?.Prompt ?? m.ExerciseId)).ToList();
 
-    public void StartExam()
-    {
-        if (Exam?.Instance.Status is "in_progress" or "grading") return;
-        if (NextExam.Instance.QuestionIds.Count == 0) return;
-        // 报告推荐需要看到未抽入试卷的同类题，作答与评分仍严格限于 QuestionIds。
-        Exam = new ExamSessionState(NextExam.Instance, _exercises);
-        _nextExam = null;
-    }
-
     public void RecordGrade(ExercisePayload exercise, GradingResult result, bool hint, string context, DateTimeOffset now)
     {
         if (result.Outcome == LearnFastDomainConstants.GradingOutcomes.FormatError) return;
@@ -210,12 +191,6 @@ public sealed partial class CourseWorkspace
         }
         var snapshot = Progress;
         return PersistAsync(() => _runtime.CourseRepository.SaveProgressAsync(Manifest.Id, snapshot));
-    }
-
-    public Task SaveExamAsync()
-    {
-        var snapshot = Exam?.Instance;
-        return snapshot is null ? Task.CompletedTask : PersistAsync(() => _runtime.CourseRepository.SaveExamAsync(Manifest.Id, snapshot));
     }
 
     /// <summary>排在前面所有评分写入之后读取日志。拟合计算离开 UI 线程，结果由调用方确认课程仍处于活动状态后采用。</summary>

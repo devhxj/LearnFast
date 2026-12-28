@@ -106,7 +106,10 @@ public sealed record ExamInstancePayload
     public required string ExamId { get; init; }
     public required string CourseId { get; init; }
     public int Seed { get; init; }
-    public string Status { get; init; } = "in_progress";
+    public string Status { get; init; } = LearnFastDomainConstants.ExamStatuses.InProgress;
+    /// <summary>开考和交卷时间均按绝对时间保存。旧版单卷缺省时保留未知时间，不从文件修改时间推断。</summary>
+    public DateTimeOffset? StartedAtUtc { get; init; }
+    public DateTimeOffset? SubmittedAtUtc { get; init; }
     public int RemainingSeconds { get; init; }
     public IReadOnlyList<string> QuestionIds { get; init; } = [];
     /// <summary>开考时冻结本卷的题面与评分依据。旧草稿未写入快照，沿用当前题库。</summary>

@@ -50,7 +50,7 @@ public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
     {
         LastBackgroundedUtc = utcNow;
 
-        if (ActiveExam is { Instance.Status: "in_progress" } exam)
+        if (ActiveExam is { InProgress: true } exam)
         {
             await _repository.SaveExamAsync(exam.Instance.CourseId, exam.Instance, cancellationToken).ConfigureAwait(false);
         }

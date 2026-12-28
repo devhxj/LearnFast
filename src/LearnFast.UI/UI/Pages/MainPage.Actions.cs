@@ -81,6 +81,10 @@ public sealed partial class MainPage
         {
             SetStatusAndRefresh(AppStrings.Get("outline.conflict"));
         }
+        catch (ExamChangedException)
+        {
+            SetStatusAndRefresh(AppStrings.Get("exam.history_changed"));
+        }
         catch (Exception ex)
         {
             SetStatusAndRefresh(ex.Message);

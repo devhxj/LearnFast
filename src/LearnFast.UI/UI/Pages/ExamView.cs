@@ -7,6 +7,7 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
+using LearnFast.Core.Abstractions;
 using LearnFast.Core.Exercises;
 using LearnFast.Core.Grading;
 using LearnFast.Core.Layout;
@@ -21,6 +22,12 @@ public sealed partial class ExamView : Component
     public ExamSessionState? Session { get; init; }
     public ExamPlan? Preview { get; init; }
     public IReadOnlyList<TopicSummaryPayload> Topics { get; init; } = [];
+    public IReadOnlyList<ExamHistoryItem> History { get; set; } = [];
+    public int UnreadableExams { get; set; }
+    public CourseManifestPayload? Manifest { get; init; }
+    public ISourcePageReader? SourceReader { get; init; }
+    public Action<ExamHistoryItem>? OnOpenReport { get; set; }
+    public Action? OnPreview { get; set; }
     public required ThemePalette Palette { get; init; }
     /// <summary>只控制无试卷时的插画，不影响答题和倒计时。</summary>
     public ArcMotionLevel DecorationMotion { get; init; } = ArcMotionLevel.Full;
@@ -41,6 +48,7 @@ public sealed partial class ExamView : Component
         var layout = Layout;
         var root = new Div { Style = UiDesignTokens.WorkspaceContainerStyle(layout, UiDesignTokens.FocusMaxWidthPx) };
         root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("exam.title"), leadingIcon: UiIconKind.Trophy, iconTone: UiTone.Success));
+        if (Session is null || Session.Report is not null) AddHistory(root);
 
         if (Session is null)
         {
@@ -110,7 +118,8 @@ public sealed partial class ExamView : Component
                 actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.practice_weak"), UiButtonVariant.TintDanger, () => OnPracticeWeakTopics?.Invoke()));
             if (Session.GetWrongExercises().Count > 0)
                 actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.wrong_only"), UiButtonVariant.Secondary, () => OnPracticeWrong?.Invoke()));
-            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.start"), UiButtonVariant.Primary, () => OnStartSampleExam?.Invoke()));
+            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.new"), UiButtonVariant.Primary,
+                () => (OnPreview ?? OnStartSampleExam)?.Invoke()));
 
             var children = new List<Node>();
             if (topicRows.Count > 0)
@@ -128,7 +137,8 @@ public sealed partial class ExamView : Component
                 children: children.ToArray()));
             var details = rep.Items.Select((item, index) =>
             {
-                var prompt = Session.Exercises.GetValueOrDefault(item.ExerciseId)?.Prompt ?? item.ExerciseId;
+                var question = Session.Instance.QuestionSnapshot?.GetValueOrDefault(item.ExerciseId);
+                var prompt = question?.Prompt ?? item.ExerciseId;
                 // 交卷前提醒未填完的格子。交卷后部分作答也有真实评分，不能将部分得分显示成未答。
                 var result = string.IsNullOrWhiteSpace(Session.Instance.DraftAnswers.GetValueOrDefault(item.ExerciseId)) ? "exam.unanswered" : item.Outcome switch
                 {
@@ -139,15 +149,14 @@ public sealed partial class ExamView : Component
                     _ => "exam.incorrect"
                 };
                 var tone = item.Score >= item.MaxScore ? UiTone.Success : item.Score > 0 ? UiTone.Warning : UiTone.Danger;
-                return UiPrimitives.AlignedRow(p, layout, $"{index + 1}. {prompt}", AppStrings.Get(result),
-                    UiPrimitives.Badge(p, $"{item.Score:0.##} / {item.MaxScore:0.##}", tone));
+                return QuestionReview(Session, item, index, question, $"{index + 1}. {prompt}", AppStrings.Get(result), tone);
             }).ToList();
             root.Children.Add(UiPrimitives.SectionCard(p, layout, AppStrings.Get("exam.details"),
                 children: [UiPrimitives.HairlineList(p, details)]));
             return root;
         }
 
-        if (Session.Instance.Status == "grading")
+        if (Session.Instance.Status == LearnFastDomainConstants.ExamStatuses.Grading)
         {
             foreach (var id in Session.PendingRubrics)
             {

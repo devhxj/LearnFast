@@ -1,4 +1,5 @@
 using LearnFast.Contracts.Learning;
+using Status = LearnFast.Contracts.LearnFastDomainConstants.ExamStatuses;
 
 namespace LearnFast.Core.Validation;
 
@@ -27,6 +28,17 @@ public static class LearningSnapshot
 
     private static bool ValidCard(FsrsCardStatePayload? card, string id) =>
         card?.State is not null && card.CardId == id && double.IsFinite(card.Stability) && double.IsFinite(card.Difficulty);
+
+    /// <summary>同场考试的计时和作答只能前进。评分后不能更改冻结的答案或丢失已完成的题目评分。</summary>
+    public static bool CanSaveOver(ExamInstancePayload stored, ExamInstancePayload next) =>
+        stored.CourseId == next.CourseId && stored.ExamId == next.ExamId && stored.Seed == next.Seed &&
+        Status.CanResume(stored.Status) && next.RemainingSeconds <= stored.RemainingSeconds &&
+        stored.QuestionIds.SequenceEqual(next.QuestionIds) && stored.Results.All(pair =>
+            next.Results.TryGetValue(pair.Key, out var value) && value.TopicId == pair.Value.TopicId &&
+                value.Earned == pair.Value.Earned && value.Outcome == pair.Value.Outcome) &&
+        (stored.Status != Status.Grading || next.Status != Status.InProgress &&
+            stored.DraftAnswers.Count == next.DraftAnswers.Count &&
+            stored.DraftAnswers.All(pair => next.DraftAnswers.GetValueOrDefault(pair.Key) == pair.Value));
 
     public static bool IsReadable(ExamInstancePayload? exam) =>
         exam is { Status: not null, QuestionIds: not null, FlaggedQuestionIds: not null, QuestionPoints: not null,
