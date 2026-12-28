@@ -23,6 +23,24 @@ public static class LessonContent
         _ => false
     };
 
+    /// <summary>学习页、动画与导出共用的封闭几何。主题配色由各自的渲染器选择。</summary>
+    public static readonly DiagramSpec UnitCircle = new("单位圆与参考角",
+    [
+        new AxisPrimitive(ShowGrid: true, Step: 25) { PartId = "axes", Label = "坐标轴", StrokeToken = "muted_ink", StrokeWidth = 0.8 },
+        new CirclePrimitive(0, 0, 30) { PartId = "unit_circle", Label = "单位圆", StrokeToken = "indigo", FillToken = "card", StrokeWidth = 1.6, Opacity = 0.9 },
+        new ArrowPrimitive(0, 0, -26, -15) { PartId = "ray", Label = "终边", StrokeToken = "cinnabar", StrokeWidth = 1.8 },
+        new LinePrimitive(-26, -15, -26, 0) { PartId = "sin_proj", Label = "正弦投影", StrokeToken = "moss", StrokeWidth = 1.4 }
+    ]);
+
+    /// <summary>只为有封闭几何的插图构建图形。外部 SVG、照片和 Mermaid 不走原语序列化。</summary>
+    public static DiagramSpec? ResolveIllustration(ContentBlockPayload block) => block.Kind switch
+    {
+        _ when block.Type == LearnFastDomainConstants.BlockTypes.Film && block.Primitives is not null => ResolveDiagram(block),
+        _ when IsUnitCircle(block) => UnitCircle,
+        LearnFastDomainConstants.AssetSourceKinds.Primitives => ResolveDiagram(block),
+        _ => null
+    };
+
     public static bool IsUnitCircle(ContentBlockPayload block) =>
         block.Kind == LearnFastDomainConstants.AssetSourceKinds.Builtin && block.Variant == "unit_circle";
 

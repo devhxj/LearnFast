@@ -171,7 +171,7 @@ public sealed class Phase3M31M32Tests
         Assert.Contains("# Trigonometry", md, StringComparison.Ordinal);
         Assert.Contains("Formula Sheet", md, StringComparison.Ordinal);
 
-        var exam = new ExamInstancePayload { ExamId = "ex1", CourseId = "c1", Seed = 7, QuestionIds = ["e1"] };
+        var exam = new ExamInstancePayload { ExamId = "ex1", CourseId = "c1", Seed = 7, QuestionIds = ["e1"], Status = LearnFastDomainConstants.ExamStatuses.Submitted };
         var withoutKey = CourseExporter.ExportPrintableExamMarkdown(manifest, exam, new Dictionary<string, ExercisePayload> { ["e1"] = ex }, includeAnswerKey: false);
         var withKey = CourseExporter.ExportPrintableExamMarkdown(manifest, exam, new Dictionary<string, ExercisePayload> { ["e1"] = ex }, includeAnswerKey: true);
         Assert.DoesNotContain("## Answer Key", withoutKey, StringComparison.Ordinal);

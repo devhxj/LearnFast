@@ -43,13 +43,7 @@ public static class BuiltinWatercolorObjects
             ? WatercolorPalette.PineInk
             : WatercolorPalette.WarmPaper;
 
-    public static readonly DiagramSpec UnitCircle = new("单位圆与参考角",
-    [
-        new AxisPrimitive(ShowGrid: true, Step: 25) { PartId = "axes", Label = "坐标轴", StrokeToken = "muted_ink", StrokeWidth = 0.8 },
-        new CirclePrimitive(0, 0, 30) { PartId = "unit_circle", Label = "单位圆", StrokeToken = "indigo", FillToken = "card", StrokeWidth = 1.6, Opacity = 0.9 },
-        new ArrowPrimitive(0, 0, -26, -15) { PartId = "ray", Label = "终边", StrokeToken = "cinnabar", StrokeWidth = 1.8 },
-        new LinePrimitive(-26, -15, -26, 0) { PartId = "sin_proj", Label = "正弦投影", StrokeToken = "moss", StrokeWidth = 1.4 }
-    ]);
+    public static DiagramSpec UnitCircle => LessonContent.UnitCircle;
 
     public static string RenderUnitCircleSvg(string themeMode)
     {

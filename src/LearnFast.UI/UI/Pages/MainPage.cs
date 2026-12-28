@@ -529,7 +529,10 @@ public sealed partial class MainPage : Component
                 OnSyncLms = (platform, url) => RunUiAction(() => SyncLmsAsync(platform, url)),
                 OnExportIcs = () => RunUiAction(ExportIcsAsync),
                 OnExportMarkdown = () => RunUiAction(ExportMarkdownAsync),
-                OnExportExam = () => RunUiAction(ExportExamHtmlAsync),
+                OnExportExam = _course?.PrintableExam is not null ? () => RunUiAction(() => ExportExamHtmlAsync(false)) : null,
+                OnExportExamWithAnswers = ExamState is { Instance.QuestionSnapshot: not null } printable &&
+                    LearnFast.Core.Export.CourseExporter.CanExportAnswers(printable.Instance)
+                    ? () => RunUiAction(() => ExportExamHtmlAsync(true)) : null,
                 OnExportCsv = () => RunUiAction(() => ExportCardsAsync(anki: false)),
                 OnExportAnki = () => RunUiAction(() => ExportCardsAsync(anki: true)),
                 OnImportCsv = () => RunUiAction(ImportCsvAsync),

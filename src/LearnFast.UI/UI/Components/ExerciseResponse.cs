@@ -5,6 +5,7 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
+using LearnFast.Core.Exercises;
 using LearnFast.Core.Grading;
 using LearnFast.Core.Layout;
 using Types = LearnFast.Contracts.LearnFastDomainConstants.ExerciseTypes;
@@ -83,7 +84,7 @@ internal static partial class ExerciseResponse
     {
         var order = GradingEngine.ReadOrder(ex, draft).ToList();
         var count = GradingEngine.ItemCount(ex);
-        string Title(int index) => ExerciseAnswerText.OptionLabel(ex, index);
+        string Title(int index) => ExerciseAnswer.OptionLabel(ex, index);
         var controls = new Div { Style = "display:flex; flex-direction:column; gap:8px; width:100%;" };
         controls.Children.Add(new Text(AppStrings.Format("exercise.order", order.Count, count)) { Style = $"color:{p.MutedInk};" });
         if (order.Count > 0)

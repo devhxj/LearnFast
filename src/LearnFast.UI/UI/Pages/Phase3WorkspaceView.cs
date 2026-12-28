@@ -22,7 +22,8 @@ public sealed partial class Phase3WorkspaceView : Component
     public Action<string, string>? OnSyncLms { get; init; }
     public Action? OnExportIcs { get; init; }
     public Action? OnExportMarkdown { get; init; }
-    public Action? OnExportExam { get; init; }
+    public Action? OnExportExam { get; set; }
+    public Action? OnExportExamWithAnswers { get; set; }
     public Action? OnExportAnki { get; init; }
     public Action? OnExportCsv { get; init; }
     public Action? OnImportCsv { get; init; }
@@ -94,7 +95,10 @@ public sealed partial class Phase3WorkspaceView : Component
         // 3. Export & Anki
         var expRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_md"), UiButtonVariant.Primary, () => OnExportMarkdown?.Invoke()));
-        expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_exam"), UiButtonVariant.Secondary, () => OnExportExam?.Invoke()));
+        if (OnExportExam is not null)
+            expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_exam"), UiButtonVariant.Secondary, OnExportExam));
+        if (OnExportExamWithAnswers is not null)
+            expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_exam_key"), UiButtonVariant.Secondary, OnExportExamWithAnswers));
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_csv"), UiButtonVariant.Secondary, () => OnExportCsv?.Invoke()));
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_anki"), UiButtonVariant.Secondary, () => OnExportAnki?.Invoke()));
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.import_csv"), UiButtonVariant.Secondary, () => OnImportCsv?.Invoke()));

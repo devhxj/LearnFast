@@ -77,12 +77,7 @@ public sealed partial class LessonVisualView : Component
     private (string Mode, DiagramSpec? Spec, SvgDocument? Document) ResolveVector(bool plot)
     {
         var p = Palette;
-        var spec = plot ? _plot?.Draw(_values, _zoom) : Block.Kind switch
-        {
-            _ when LessonContent.IsUnitCircle(Block) => BuiltinWatercolorObjects.UnitCircle,
-            LearnFastDomainConstants.AssetSourceKinds.Primitives => LessonContent.ResolveDiagram(Block),
-            _ => null
-        };
+        var spec = plot ? _plot?.Draw(_values, _zoom) : LessonContent.ResolveIllustration(Block);
         string? markup = null;
         if (spec is not null)
         {

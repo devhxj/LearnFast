@@ -34,7 +34,7 @@ public sealed partial class ExamHistoryTests : IDisposable
     private string Paper(string id) => Path.Combine(Repo.GetCourseDirectory(Course), "exams", id + ".json");
 
     public ExamHistoryTests() => _runtime = new(Path.Join(_directory.FullName, "config"), _directory.FullName,
-        new InMemoryMasterKeyProvider(), useFakeAi: true);
+        new InMemoryMasterKeyProvider(), fileDialogs: new PrintDialogs(_directory.FullName), useFakeAi: true);
 
     public void Dispose()
     {

@@ -28,6 +28,20 @@ public sealed partial class CourseWorkspace
     public ExamPlan NextExam => _nextExam ??= ExamPlanner.Plan($"exam-{Guid.CreateVersion7():N}",
         Manifest, _exercises.Values, Random.Shared.Next());
 
+    /// <summary>预览导出复用下一场的题序与种子。旧卷无快照时不能从改动后的课程借用题面。</summary>
+    public ExamInstancePayload? PrintableExam
+    {
+        get
+        {
+            if (Exam is { } session) return session.Instance.QuestionSnapshot is null ? null : session.Instance;
+            var plan = NextExam.Instance;
+            return plan.QuestionIds.Count == 0 ? null : plan with
+            {
+                QuestionSnapshot = plan.QuestionIds.ToDictionary(id => id, id => _exercises[id], StringComparer.Ordinal)
+            };
+        }
+    }
+
     private async Task RestoreExamsAsync()
     {
         var repo = _runtime.CourseRepository;

@@ -62,6 +62,13 @@ public sealed partial class GradingEngine
         return Enumerable.Range(0, ItemCount(exercise)).Select(i => i < raw.Length ? raw[i] : "").ToArray();
     }
 
+    /// <summary>报告展示不能像输入格那样截去多余点或吞掉坏的序列。数量无法对齐时由调用方显示原文。</summary>
+    public static bool TryReadSampleResponse(ExercisePayload exercise, string input, out string[] values)
+    {
+        values = SplitSamples(input);
+        return values.Length > 0 && values.Length == ItemCount(exercise);
+    }
+
     /// <summary>完整数字仍使用原有数值串。部分草稿用字符串数组承载空格、逗号及未输完的指数。</summary>
     public static string WriteSamples(string[] samples) => samples.All(string.IsNullOrEmpty) ? "" :
         samples.All(v => TrySample(v, out _) && v == v.Trim()) ? string.Join(',', samples) :
@@ -82,7 +89,8 @@ public sealed partial class GradingEngine
     private static string[] SplitSamples(string text)
     {
         var content = text.Trim();
-        if (content.StartsWith('[') && content.EndsWith(']'))
+        if (content.StartsWith('[') != content.EndsWith(']')) return [];
+        if (content.StartsWith('['))
         {
             if (content.Contains('"'))
             {

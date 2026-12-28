@@ -217,7 +217,7 @@ public sealed class Fsrs6OfficialParityTests
             Answer = ansDoc.RootElement.Clone(),
             Solution = "Because <script>bad()</script>."
         };
-        var exam = new ExamInstancePayload { ExamId = "ex-1", CourseId = "c-xss", Seed = 42, QuestionIds = ["e1"] };
+        var exam = new ExamInstancePayload { ExamId = "ex-1", CourseId = "c-xss", Seed = 42, QuestionIds = ["e1"], Status = LearnFastDomainConstants.ExamStatuses.Submitted };
         var map = new Dictionary<string, ExercisePayload> { ["e1"] = ex };
 
         var noKey = CourseExporter.ExportPrintableExamHtml(manifest, exam, map, includeAnswerKey: false);

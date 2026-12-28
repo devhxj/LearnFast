@@ -444,37 +444,55 @@ public sealed partial class MainPage
             if (topic is not null) topics.Add(topic);
         }
 
-        var md = CourseExporter.ExportCourseMarkdown(manifest, topics);
+        var labels = PrintLabels();
+        var md = await Task.Run(() => CourseExporter.ExportCourseMarkdown(manifest, topics, labels));
         await _runtime.Exports.WriteTextAsync(path, md);
         SetStatusAndRefresh(AppStrings.Format("action.saved", path));
     }
 
-    private async Task ExportExamHtmlAsync()
+    private static ExportLabels PrintLabels()
     {
-        if (_runtime is null || ExamState is null)
+        // 保存对话框和后台排版期间可能切换界面语言。标题、题型和出处使用同一个语言快照。
+        var culture = AppStrings.CurrentCulture;
+        string Label(string id) => AppStrings.GetForCulture(id, culture);
+        return new ExportLabels
+        {
+            Key = Label("exam.key"), Exercises = Label("print.exercises"),
+            FormulaSheet = Label("print.formulas"), Glossary = Label("print.glossary"),
+            References = Label("print.sources"), ExamDate = Label("print.exam_date"),
+            Language = Label("print.language"),
+            ExerciseKind = type => Label("exercise.kind." + type),
+            Summary = (count, total) => string.Format(System.Globalization.CultureInfo.InvariantCulture, Label("print.summary"), count, total),
+            QuestionTitle = (number, points) => string.Format(System.Globalization.CultureInfo.InvariantCulture, Label("exam.question"), number, points),
+            Location = locator =>
+            {
+                using var selected = AppStrings.PushScopedCulture(culture);
+                return SourceLabel.Location(locator);
+            }
+        };
+    }
+
+    private async Task ExportExamHtmlAsync(bool answers)
+    {
+        // 对话框打开期间可以切换课程。题序、分值和题面来自点击当时同一张试卷。
+        if (_runtime is null || _course is not { } course || course.PrintableExam is not { QuestionSnapshot: { } questions } paper
+            || answers && !CourseExporter.CanExportAnswers(paper))
         {
             SetStatusAndRefresh(AppStrings.Get("action.no_exam"));
             return;
         }
-
+        var manifest = course.Manifest;
+        var labels = PrintLabels();
         var path = await _runtime.FileDialogs.PickSaveFileAsync(
-            AppStrings.Get("phase3.export_exam"),
-            $"{ExamState.Instance.ExamId}.html",
-            "html");
+            AppStrings.Get(answers ? "phase3.export_exam_key" : "phase3.export_exam"),
+            paper.ExamId + (answers ? "-answers.html" : ".html"), "html");
         if (string.IsNullOrWhiteSpace(path))
         {
             SetStatusAndRefresh(AppStrings.Get("action.cancelled"));
             return;
         }
 
-        var manifest = await _runtime.CourseRepository.LoadManifestAsync(ExamState.Instance.CourseId);
-        if (manifest is null)
-        {
-            SetStatusAndRefresh(AppStrings.Get("action.no_course"));
-            return;
-        }
-
-        var html = CourseExporter.ExportPrintableExamHtml(manifest, ExamState.Instance, ExamState.Exercises, includeAnswerKey: true);
+        var html = await Task.Run(() => CourseExporter.ExportPrintableExamHtml(manifest, paper, questions, answers, labels));
         await _runtime.Exports.WriteTextAsync(path, html);
         SetStatusAndRefresh(AppStrings.Format("action.saved", path));
     }
