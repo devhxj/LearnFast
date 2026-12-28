@@ -12,7 +12,7 @@ using Types = LearnFast.Contracts.LearnFastDomainConstants.ExerciseTypes;
 namespace LearnFast.App.UI.Components;
 
 /// <summary>练习与模考共用的答题控件。选项传递零基序号，文本答案保持原样送入判分器。</summary>
-internal static class ExerciseResponse
+internal static partial class ExerciseResponse
 {
     /// <summary>回调的第二个参数指示选项样式需要立即重绘，调用方合并预览与保存，一次操作只提交一次。</summary>
     public static Node Editor(ThemePalette p, AdaptiveLayoutProfile layout, ExercisePayload exercise,
@@ -117,56 +117,29 @@ internal static class ExerciseResponse
     internal static string FieldStyle(ThemePalette p) =>
         $"padding:10px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border}; border-radius:8px; min-width:0;";
 
-    /// <summary>交卷后与练习共用同一评分面板。模型选项为显式发送动作。</summary>
-    public static Node Rubric(ThemePalette p, AdaptiveLayoutProfile layout, ExerciseCardState card,
-        Action<ExerciseCardState> submit, Action? refresh = null)
-    {
-        var box = new Div { Style = "display:flex; flex-direction:column; gap:8px; width:100%;" };
-        foreach (var criterion in card.Exercise.RubricCriteria ?? [])
-        {
-            box.Children.Add(new Text($"{criterion.Title} · 0–{criterion.MaxPoints:G}  {criterion.Description}") { Style = $"color:{p.Ink};" });
-            box.Children.Add(new Input
-            {
-                Value = card.RubricInputs.GetValueOrDefault(criterion.Id, ""),
-                OnInput = e =>
-                {
-                    var previous = card.LastResult;
-                    card.UpdateRubricInput(criterion.Id, e.Value ?? "");
-                    if (previous != card.LastResult) refresh?.Invoke();
-                },
-                Style = $"padding:8px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border}; width:100px;"
-            });
-        }
-        var actions = new Div { Style = "display:flex; flex-direction:row; gap:8px; flex-wrap:wrap;" };
-        Add(RubricMethod.Self, "exercise.self");
-        Add(RubricMethod.Single, "exercise.single");
-        Add(RubricMethod.Multiple, "exercise.multi");
-        box.Children.Add(actions);
-        return box;
-
-        void Add(RubricMethod method, string label) =>
-            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(label),
-                method == RubricMethod.Self ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
-                () => { card.GradingMethod = method; submit(card); }, enabled: !card.AwaitingGrade));
-    }
-
     public static Node Practice(ThemePalette p, AdaptiveLayoutProfile layout, ExerciseCardState card,
-        Action<ExerciseCardState> submit, Action refresh, Action? focus = null, Action? askTutor = null, Action? onAssisted = null)
+        Action<ExerciseCardState> submit, Action refresh, Action? focus = null, Action? askTutor = null, Action? onAssisted = null,
+        bool canGradeWithModel = false)
     {
         var ex = card.Exercise;
         var children = new List<Node> { Editor(p, layout, ex, card.InputText, (text, redraw) =>
         {
             var previous = card.LastResult;
+            var wasEmpty = string.IsNullOrWhiteSpace(card.InputText);
+            var hadScores = card.RubricInputs.Count != 0;
             card.InputText = text;
-            if (redraw || previous != card.LastResult) refresh();
+            if (redraw || previous != card.LastResult || ex.Type == Types.OpenEnded &&
+                (wasEmpty != string.IsNullOrWhiteSpace(text) || hadScores && card.RubricInputs.Count == 0))
+                refresh();
         }, focus) };
         var actions = new Div { Style = "display:flex; flex-direction:row; gap:8px; flex-wrap:wrap;" };
-        if (ex.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded) children.Add(Rubric(p, layout, card, submit, refresh));
+        if (ex.Type == Types.OpenEnded)
+            children.Add(Rubric(p, layout, card, submit, canGradeWithModel, refresh, onAssisted));
         else actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.submit"), UiButtonVariant.Primary, () => submit(card)));
         if (card.RevealedHintCount < ex.Hints.Count)
             actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.hint"), UiButtonVariant.Secondary,
                 () => { card.RevealNextHint(); onAssisted?.Invoke(); refresh(); }));
-        if (card.AttemptsUsed > 0 && !card.ShowSolution)
+        if (ex.Type != Types.OpenEnded && card.AttemptsUsed > 0 && !card.ShowSolution)
             actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.solution"), UiButtonVariant.Secondary,
                 () => { card.RevealSolution(); onAssisted?.Invoke(); refresh(); }));
         if (askTutor is not null)
@@ -180,10 +153,10 @@ internal static class ExerciseResponse
             children.Add(UiPrimitives.AlertBanner(p, feedback,
                 result.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct ? UiTone.Success : UiTone.Warning));
         }
-        if (card.ShowSolution)
+        if (card.Assessment is { } assessment) children.Add(AssessmentDetails(p, ex, assessment));
+        if (card.ShowSolution && ex.Type != Types.OpenEnded)
         {
-            if (ex.Type != LearnFastDomainConstants.ExerciseTypes.OpenEnded)
-                children.Add(new Text(AppStrings.Format("study.ask_answer", ExerciseAnswerText.Format(ex))) { Style = $"color:{p.Ink};" });
+            children.Add(new Text(AppStrings.Format("study.ask_answer", ExerciseAnswerText.Format(ex))) { Style = $"color:{p.Ink};" });
             if (!string.IsNullOrWhiteSpace(ex.Solution)) children.Add(new Text(ex.Solution) { Style = $"color:{p.Ink};" });
         }
         return UiPrimitives.SectionCard(p, layout, title: ex.Prompt, children: children.ToArray());

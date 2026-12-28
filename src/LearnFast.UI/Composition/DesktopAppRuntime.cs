@@ -195,9 +195,7 @@ public sealed partial class DesktopAppRuntime : IDisposable
             ? context.CreateOfflineClient(kind) : CreatePrimaryChatClient());
         DictationProofreader = new DictationProofreader(() => UseFakeAi
             ? new FakeChatClient([FakeChatTurn.Text("[]")]) : CreatePrimaryChatClient());
-        OpenEndedGrader = new OpenEndedGradingService(() => UseFakeAi
-            ? new FakeChatClient([FakeChatTurn.Text("""{"score":0.5,"feedback":"Fake AI · 50%"}""")])
-            : CreatePrimaryChatClient());
+        OpenEndedGrader = UseFakeAi ? OpenEndedGradingService.OfflineDemo() : new OpenEndedGradingService(CreatePrimaryChatClient);
         LmsSync = new LmsReadOnlySyncService(CourseRepository);
         FileDialogs = fileDialogs ?? DefaultFileDialogFactory();
         MediaCapture = mediaCapture ?? new LearnFast.App.Platform.UnsupportedMediaCaptureService();

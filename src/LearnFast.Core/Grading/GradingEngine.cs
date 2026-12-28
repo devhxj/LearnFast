@@ -53,7 +53,7 @@ public sealed partial class GradingEngine : IGradingEngine
     /// <summary>自评、单评分和复评共用分数语义。没有有效评分时禁止产生尝试记录。</summary>
     public static GradingResult FromRubric(LearnFast.Contracts.Learning.OpenEndedGradePayload grade)
     {
-        if (grade.GraderScores.Count == 0 || !double.IsFinite(grade.NormalizedScore) || grade.NormalizedScore is < 0 or > 1)
+        if (!RubricScoring.IsValid(grade))
             throw new InvalidDataException("invalid_rubric_score");
         var outcome = grade.NormalizedScore switch
         {
@@ -82,9 +82,7 @@ public sealed partial class GradingEngine : IGradingEngine
 
             if (exercise.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded)
             {
-                if (exercise.RubricCriteria is not { Count: > 0 } || exercise.RubricCriteria.Any(c => string.IsNullOrWhiteSpace(c.Id) || !double.IsFinite(c.MaxPoints) || c.MaxPoints <= 0)
-                    || exercise.RubricCriteria.DistinctBy(c => c.Id).Count() != exercise.RubricCriteria.Count
-                    || !double.IsFinite(exercise.RubricCriteria.Sum(c => c.MaxPoints)))
+                if (!RubricScoring.HasValidCriteria(exercise))
                 {
                     return FormatError("invalid_rubric", "开放题必须配置至少一项正分值的评分细则。");
                 }

@@ -196,6 +196,8 @@
 - **`progress.json`（学习进度与掌握度）。** 记录三部分：一是 `concept_states`（各课概念的首答独立正确计数 `0..2`、`passed_unchecked` 标记、已用过的题编号）；二是 `topic_mastery`（各主题的 `alpha`、`beta`、`last_decay_utc`，默认起步 `1.0, 1.0`）；三是 `mistake_book`（错题当前重现阶段 `0..4` 对应 `1, 3, 7, 16, 35` 天、累计错次、`next_due_utc`，供一期今日页到期错题调度与二期独立错题本视图共用）及按本地日期聚合的学习时长秒数。
 - **`reviews.json` 与 `reviews.jsonl`（FSRS-6）。** `reviews.json` 存放每张卡的当前调度快照（`state`: `new` / `learning` / `review` / `relearning`、`step`、`stability`、`difficulty`、`due_utc`、`last_review_utc`）；`reviews.jsonl` 以只追加方式记录每次评分前后的状态快照与时间戳，按 `Z` 撤销时回滚最后一条记录并写入撤销标记。
 - **`exams/<examId>.json`（模拟考实例）。** 保存组卷种子、分节与题目编号列表、`status`（`in_progress` / `grading` / `submitted` / `abandoned`）、`remaining_seconds`、题目快照 `question_snapshot`、当前题 `current_question_id`、每题实时作答草稿与标记状态；交卷后同文件固化总分、分主题得分率和逐题判分明细。 新试卷按场次分配独立编号，记录 `started_at_utc` 和 `submitted_at_utc`。旧版 `current.json` 按原编号打开，不从文件修改时间推断考试时间。损坏的单份试卷不影响其他试卷与课文，界面提示并保留原件。
+  - 评分中的 `rubric_drafts` 以题号和细则编号为两级键，保存文本输入，允许暂时为空或不完整。确认一题即移除该题草稿。
+  - 开放题在 `results[题号].assessment` 记录评分方式、评阅者分数与反馈。`criteria` 各项由 `id`、原始 `points` 和模型的 `reason` 组成。模型必须按细则各给一次分和理由，不能缺项、重复或越界。自评可省略理由。总分由宿主按原卷换算，模型不能覆盖本地计算。旧版总分回复和旧卷不补造分项。
 
 ## 检索数据库结构（`index.sqlite`）
 

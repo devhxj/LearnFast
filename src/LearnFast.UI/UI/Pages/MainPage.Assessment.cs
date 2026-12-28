@@ -139,6 +139,12 @@ public sealed partial class MainPage
         var revision = card.EditorRevision;
         var modeRevision = course.Study?.ModeRevision;
         var method = card.GradingMethod;
+        if (exam is not null && (exam != course.Exam || !exam.IsPending(card))) return;
+        if (method != RubricMethod.Self && !runtime.HasTextModel)
+        {
+            SetStatusAndRefresh(AppStrings.Get("exercise.no_model"));
+            return;
+        }
         var scores = card.ReadSelfAssessment();
         if (string.IsNullOrWhiteSpace(answer) || (method == RubricMethod.Self && scores is null))
         {
@@ -168,7 +174,7 @@ public sealed partial class MainPage
                     else if (exam is null && tutor is null && course.ShowingPractice && course.Practice.Contains(card)
                         && modeRevision == course.Study?.ModeRevision)
                         RecordPractice(course, card, card.ApplyRubric(grade));
-                    else if (exam is not null && exam == course.Exam)
+                    else if (exam is not null && exam == course.Exam && exam.IsPending(card))
                     {
                         exam.ScoreRubric(card.Exercise.Id, grade);
                         SubmitExam();

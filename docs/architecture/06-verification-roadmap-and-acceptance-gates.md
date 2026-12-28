@@ -196,6 +196,7 @@ flowchart LR
 | 判分与 FSRS | 五态结论、各题型用例、语言「差一点」规则、表达式等价反例集、FSRS-6 官方向量对拍（勿混用 FSRS-4.5 向量） |
 | 课内题与结构化作答 | `LessonQuestionTests`、`StructuredAnswerTests`、`AnswerFieldTests`、`AnswerCorrectionTests`、`CookInterventionTests` 覆盖分步门槛、选区与公式、点击标注、拖动插值、部分草稿恢复、盲审和审批撤销 |
 | [模考试卷与历史报告](../../tests/LearnFast.IntegrationTests/ExamHistoryTests.cs) | 旧卷与备份续考、独立保存、倒计时、逐题答卷与来源、旧草稿覆盖保护、改课后的成绩与重练、损坏记录隔离 |
+| [开放题评分](../../tests/LearnFast.IntegrationTests/RubricTests.cs)与[交卷恢复](../../tests/LearnFast.IntegrationTests/ExamHistoryTests.Grading.cs) | 逐项判分、异常回复拒绝、分歧裁判、旧协议兼容、自评草稿关窗恢复与报告 |
 | 掌握度与今日计划 | 带遗忘 Beta 分布、预期分数可信区间、闪卡权重封顶、时间预算占比、考前阶段规则、75% 选题阶梯 |
 | 存储与兼容 | 清单加分主题文件、高版本拒存、未知键与未知块保留、损坏回退上一版、导入课程 `origin` 标记与 ZIP/XXE 防护 |
 | 安全边界 | 提示围栏、回合级信任状态、联网地址来源闸门、SSRF 逐跳与连接 IP 检查、截断工具调用拦截、Ed25519 签名校验 |

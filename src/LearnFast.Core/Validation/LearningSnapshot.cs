@@ -1,4 +1,5 @@
 using LearnFast.Contracts.Learning;
+using LearnFast.Core.Grading;
 using Status = LearnFast.Contracts.LearnFastDomainConstants.ExamStatuses;
 
 namespace LearnFast.Core.Validation;
@@ -35,7 +36,8 @@ public static class LearningSnapshot
         Status.CanResume(stored.Status) && next.RemainingSeconds <= stored.RemainingSeconds &&
         stored.QuestionIds.SequenceEqual(next.QuestionIds) && stored.Results.All(pair =>
             next.Results.TryGetValue(pair.Key, out var value) && value.TopicId == pair.Value.TopicId &&
-                value.Earned == pair.Value.Earned && value.Outcome == pair.Value.Outcome) &&
+                value.Earned == pair.Value.Earned && value.Outcome == pair.Value.Outcome &&
+                SameAssessment(value.Assessment, pair.Value.Assessment)) &&
         (stored.Status != Status.Grading || next.Status != Status.InProgress &&
             stored.DraftAnswers.Count == next.DraftAnswers.Count &&
             stored.DraftAnswers.All(pair => next.DraftAnswers.GetValueOrDefault(pair.Key) == pair.Value));
@@ -49,6 +51,28 @@ public static class LearningSnapshot
             && exam.QuestionIds.All(id => exam.QuestionSnapshot.TryGetValue(id, out var question)
                 && CourseValidator.IsReadableExercise(question) && question.Id == id))
         && exam.FlaggedQuestionIds.All(id => id is not null)
-        && exam.Results.Values.All(result => result is { TopicId: not null, Outcome: not null } && double.IsFinite(result.Earned))
-        && exam.DraftAnswers.Values.All(answer => answer is not null);
+        && exam.DraftAnswers.Values.All(answer => answer is not null)
+        && exam.Results.All(pair => ValidResult(exam, pair.Key, pair.Value))
+        && (exam.RubricDrafts is null || exam.Status == Status.Grading &&
+            exam.RubricDrafts.All(pair => pair.Value is not null && !exam.Results.ContainsKey(pair.Key)
+                && !string.IsNullOrWhiteSpace(exam.DraftAnswers.GetValueOrDefault(pair.Key))
+                && exam.QuestionSnapshot?.GetValueOrDefault(pair.Key) is { } exercise && RubricScoring.HasValidCriteria(exercise)
+                && pair.Value.All(p => p.Value is not null && exercise.RubricCriteria!.Any(rule => rule.Id == p.Key))));
+
+    private static bool ValidResult(ExamInstancePayload exam, string id, ExamResultPayload? result)
+    {
+        if (result is not { TopicId: not null, Outcome: not null } || !double.IsFinite(result.Earned)) return false;
+        if (result.Assessment is not { } grade) return true;
+        if (exam.QuestionSnapshot?.GetValueOrDefault(id) is not { } exercise || !RubricScoring.HasValidCriteria(exercise)
+            || exercise.TopicId != result.TopicId || string.IsNullOrWhiteSpace(exam.DraftAnswers.GetValueOrDefault(id))
+            || !RubricScoring.IsValid(grade, exercise)) return false;
+        return grade.NormalizedScore * ExamScoring.Points(exam, id) == result.Earned
+            && GradingEngine.FromRubric(grade).Outcome == result.Outcome;
+    }
+
+    // 反序列化后列表引用不同。比较实际分项和评语，防止后续保存无意覆盖前面题目的评分依据。
+    private static bool SameAssessment(OpenEndedGradePayload? a, OpenEndedGradePayload? b) =>
+        a is null || b is null ? a == b :
+        a.GraderScores.SequenceEqual(b.GraderScores) && (a.Criteria ?? []).SequenceEqual(b.Criteria ?? [])
+        && a with { Criteria = b.Criteria, GraderScores = b.GraderScores } == b;
 }

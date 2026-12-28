@@ -73,6 +73,12 @@ public sealed partial class ExamView
             details.Children.Add(UiPrimitives.AlertBanner(Palette, AppStrings.Get("exam.snapshot_missing"), UiTone.Info));
             return body;
         }
+        if (session.Instance.Results[id].Assessment is { } grade)
+        {
+            details.Children.Add(ExerciseResponse.AssessmentDetails(Palette, question, grade));
+            details.Children.Add(new Text(DiagnosticLocalizer.FormatGrade(GradingEngine.FromRubric(grade)))
+                { Style = $"color:{Palette.Ink}; white-space:pre-wrap; line-height:1.45;" });
+        }
         if (question.Type != LearnFastDomainConstants.ExerciseTypes.OpenEnded || question.Answer is not null)
             AddText("exam.key", ExerciseAnswerText.Format(question));
         if (!string.IsNullOrWhiteSpace(question.Solution))

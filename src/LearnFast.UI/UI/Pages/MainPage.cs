@@ -1184,6 +1184,7 @@ public sealed partial class MainPage : Component
             return new StudyActivityView
             {
                 Key = (course, course.Activity), Revision = _workflowVersion.Value, Course = course, Palette = p,
+                CanGradeWithModel = _runtime?.HasTextModel == true,
                 SourceReader = _runtime?.Ingest, Layout = layout, OnSubmit = SubmitPractice, OnAnswerFocus = FocusStudyInput,
                 OnNextVariant = course.HasVariants ? NextVariant : null,
                 OnReturn = () => ChangeStudyTask(course.ReturnToLesson), OnReference = () => ChangeStudyTask(course.OpenReference),
@@ -1241,6 +1242,7 @@ public sealed partial class MainPage : Component
             },
             OnAssisted = card => { _course?.MarkAssisted(card); SaveStudy(); },
             OnAnswerFocus = FocusStudyInput,
+            CanGradeWithModel = _runtime?.HasTextModel == true,
             OnSubmitPractice = SubmitPractice,
             OnAskHint = TutorState is null ? null : card =>
             {
@@ -1343,6 +1345,7 @@ public sealed partial class MainPage : Component
             Layout = layout,
             OnStartSampleExam = StartExam,
             OnSubmitExam = SubmitExam,
+            CanGradeWithModel = _runtime?.HasTextModel == true,
             OnGrade = card => GradeOpenAnswer(card, ExamState),
             OnDraftChanged = SaveExam,
             OnPracticeWrong = () => Practice(ExamState?.GetWrongExercises()),
@@ -1371,6 +1374,7 @@ public sealed partial class MainPage : Component
             OnWebSearch = _runtime is null ? null : () => RunUiAction(SearchWebAsync),
             OnRequestExercise = prompt => RunUiAction(() => AskTutorAsync(prompt, requestExercise: true)),
             OnRequestChange = request => RunUiAction(() => RequestTutorChangeAsync(request)),
+            CanGradeWithModel = _runtime?.HasTextModel == true,
             OnGradeOpenAnswer = card => GradeOpenAnswer(card, null, TutorState),
             OnAskSideQuestion = prompt => RunUiAction(() => AskTutorAsync(prompt, true)),
             OnRefreshMemoryPreview = () => RunUiAction(RefreshMemoryAsync),

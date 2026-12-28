@@ -42,6 +42,7 @@ public sealed partial class TutorView : Component
     private string? _actionError;
     private const int MessageBatch = 12;
     private int _visibleMessages = MessageBatch;
+    public bool CanGradeWithModel { get; set; }
     public Action<ExerciseCardState>? OnGradeOpenAnswer { get; init; }
     private bool _showSessions;
     public Action<string>? OnAskSideQuestion { get; init; }
@@ -342,7 +343,7 @@ public sealed partial class TutorView : Component
                     OnGradeOpenAnswer?.Invoke(answer);
                 else answer.Submit(answer.InputText);
                 Invalidate();
-            }, Invalidate, () => { State.FocusPractice(response); OnInputFocus?.Invoke(); });
+            }, Invalidate, () => { State.FocusPractice(response); OnInputFocus?.Invoke(); }, canGradeWithModel: CanGradeWithModel);
             practice.Key = response;
             card.Children.Add(practice);
         }

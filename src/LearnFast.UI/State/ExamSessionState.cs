@@ -97,12 +97,49 @@ public sealed class ExamSessionState
     /// <summary>交卷先冻结作答。未完成评分的开放题在重开后继续自评，不按错题写入进度。</summary>
     public IReadOnlyList<string> PendingRubrics => ExamScoring.PendingRubrics(Instance, Exercises);
 
-    public Dictionary<string, ExerciseCardState> AssessmentCards { get; } = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ExerciseCardState> _assessmentCards = new(StringComparer.Ordinal);
+
+    /// <summary>打开冻结答卷上的一张评分卡。只恢复当前题目细则中的输入，旧卡或其他题的值不能代填。</summary>
+    public ExerciseCardState AssessmentCard(string id)
+    {
+        if (Instance.Status != Status.Grading || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
+        if (_assessmentCards.TryGetValue(id, out var cached)) return cached;
+        var card = new ExerciseCardState(Exercises[id], new GradingEngine()) { InputText = Instance.DraftAnswers[id] };
+        if (Instance.RubricDrafts?.GetValueOrDefault(id) is { } draft)
+            foreach (var criterion in card.Exercise.RubricCriteria ?? [])
+                if (draft.TryGetValue(criterion.Id, out var text)) card.UpdateRubricInput(criterion.Id, text);
+        _assessmentCards.Add(id, card);
+        return card;
+    }
+
+    /// <summary>输入框每次编辑后截取独立快照。排队中的保存不能看到下一次编辑或已确认分数。</summary>
+    public bool SaveRubricDraft(ExerciseCardState card)
+    {
+        var id = card.Exercise.Id;
+        if (!IsPending(card)) return false;
+        var drafts = CopyDraftsExcept(id);
+        if (card.RubricInputs.Count > 0) drafts[id] = new(card.RubricInputs, StringComparer.Ordinal);
+        Instance = Instance with { RubricDrafts = drafts.Count == 0 ? null : drafts };
+        return true;
+    }
+
+    private Dictionary<string, Dictionary<string, string>> CopyDraftsExcept(string id)
+    {
+        var drafts = new Dictionary<string, Dictionary<string, string>>(Instance.RubricDrafts ?? [], StringComparer.Ordinal);
+        drafts.Remove(id);
+        return drafts;
+    }
+
+    /// <summary>异步阅卷回到界面后再次核对题卡身份和作答，迟到的结果不能覆盖已评分的题。</summary>
+    public bool IsPending(ExerciseCardState card) => Instance.Status == Status.Grading
+        && _assessmentCards.GetValueOrDefault(card.Exercise.Id) == card && PendingRubrics.Contains(card.Exercise.Id)
+        && Instance.DraftAnswers[card.Exercise.Id] == card.InputText;
 
     public bool BeginAssessment()
     {
         ConfirmingSubmission = false;
-        if (PendingRubrics.Count == 0) return false;
+        if (!Status.CanResume(Instance.Status) || PendingRubrics.Count == 0) return false;
+        if (InProgress) EditorRevision++;
         Instance = Instance with { Status = Status.Grading };
         return true;
     }
@@ -110,10 +147,17 @@ public sealed class ExamSessionState
     public void ScoreRubric(string id, OpenEndedGradePayload assessment)
     {
         if (Instance.Status != Status.Grading || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
+        if (!RubricScoring.IsValid(assessment, Exercises[id])) throw new InvalidDataException("invalid_rubric_score");
         var grade = GradingEngine.FromRubric(assessment);
         var max = ExamScoring.Points(Instance, id);
-        Instance = Instance with { Results = new(Instance.Results, StringComparer.Ordinal)
-            { [id] = new(Exercises[id].TopicId, grade.Outcome, grade.Score * max) } };
+        var drafts = CopyDraftsExcept(id);
+        Instance = Instance with
+        {
+            Results = new(Instance.Results, StringComparer.Ordinal)
+                { [id] = new(Exercises[id].TopicId, grade.Outcome, grade.Score * max) { Assessment = assessment } },
+            RubricDrafts = drafts.Count == 0 ? null : drafts
+        };
+        _assessmentCards.Remove(id);
     }
 
     public ExamReportSummary Submit(IGradingEngine grading, DateTimeOffset? utcNow = null)
@@ -127,7 +171,9 @@ public sealed class ExamSessionState
         {
             SubmittedAtUtc = (utcNow ?? DateTimeOffset.UtcNow).ToUniversalTime(),
             Status = Status.Submitted, TotalScore = report.TotalScore, TopicScores = new(report.TopicScoreRatios, StringComparer.Ordinal),
-            Results = report.Items.ToDictionary(i => i.ExerciseId, i => new ExamResultPayload(i.TopicId, i.Outcome, i.Score))
+            RubricDrafts = null,
+            Results = report.Items.ToDictionary(i => i.ExerciseId, i => Instance.Results.GetValueOrDefault(i.ExerciseId)
+                ?? new ExamResultPayload(i.TopicId, i.Outcome, i.Score), StringComparer.Ordinal)
         };
         return Report = report;
     }

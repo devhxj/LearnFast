@@ -34,6 +34,7 @@ public sealed partial class ExamView : Component
     /// <summary>同一场考试的答题状态版本。倒计时由状态栏独立订阅。</summary>
     public int Revision { get; set; }
     public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
+    public bool CanGradeWithModel { get; set; }
     public Action<ExerciseCardState>? OnGrade { get; init; }
     public Action? OnStartSampleExam { get; init; }
     public Action? OnSubmitExam { get; init; }
@@ -158,20 +159,25 @@ public sealed partial class ExamView : Component
 
         if (Session.Instance.Status == LearnFastDomainConstants.ExamStatuses.Grading)
         {
-            foreach (var id in Session.PendingRubrics)
+            var pending = Session.PendingRubrics;
+            var complete = Session.Instance.Results.Count(pair => Session.Exercises.TryGetValue(pair.Key, out var ex)
+                && ex.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded);
+            root.Children.Add(UiPrimitives.AlertBanner(p,
+                AppStrings.Format("exam.grading", complete, complete + pending.Count), UiTone.Info));
+            foreach (var id in pending)
             {
-                if (!Session.AssessmentCards.TryGetValue(id, out var card))
-                {
-                    card = new ExerciseCardState(Session.Exercises[id], new LearnFast.Core.Grading.GradingEngine())
-                        { InputText = Session.Instance.DraftAnswers[id] };
-                    Session.AssessmentCards.Add(id, card);
-                }
+                var card = Session.AssessmentCard(id);
                 var question = UiPrimitives.SectionCard(p, layout, title: card.Exercise.Prompt, children:
-                    [new Text(card.InputText) { Style = $"color:{p.Ink};" },
-                     ExerciseResponse.Rubric(p, layout, card, c => OnGrade?.Invoke(c))]);
+                    [new Text(AppStrings.Get("exam.your_response")) { Style = $"color:{p.MutedInk};" },
+                     new Text(card.InputText) { Style = $"color:{p.Ink}; white-space:pre-wrap;" },
+                     ExerciseResponse.Rubric(p, layout, card, c => OnGrade?.Invoke(c), CanGradeWithModel, Invalidate,
+                         saveDraft: () => { if (Session.SaveRubricDraft(card)) SaveDraft(false); })]);
                 question.Key = card;
                 root.Children.Add(question);
             }
+            if (pending.Count == 0)
+                root.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exam.finish_grading"),
+                    UiButtonVariant.Primary, () => OnSubmitExam?.Invoke()));
             return root;
         }
 

@@ -44,6 +44,7 @@ public sealed partial class StudyView : Component
     public Action? OnNextVariant { get; init; }
     public Action<ExerciseCardState>? OnAssisted { get; init; }
     public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
+    public bool CanGradeWithModel { get; set; }
     public Action<ExerciseCardState>? OnSubmitPractice { get; init; }
     public Action<ExerciseCardState>? OnAskHint { get; init; }
     public Action<ExercisePayload, LearnFast.Core.Abstractions.GradingResult>? OnAnsweredQuestion { get; init; }
@@ -278,7 +279,7 @@ public sealed partial class StudyView : Component
                 // 解析预览仅影响本页，逐字编辑不应触发保存学习进度。换题时按题卡身份隔离编辑状态。
                 var practice = ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), Invalidate,
                     () => OnAnswerFocus?.Invoke(card), OnAskHint is null ? null : () => OnAskHint(card),
-                    () => OnAssisted?.Invoke(card));
+                    () => OnAssisted?.Invoke(card), CanGradeWithModel);
                 practice.Key = card;
                 root.Children.Add(practice);
                 if (card.AttemptsUsed > 0 && card.Exercise.Refs.Count > 0)

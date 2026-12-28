@@ -123,6 +123,8 @@ public sealed class ExerciseCardState
             EditorRevision++;
             // 改写答案使上一条反馈失效，但不会抹除已用次数或已查看的提示。
             LastResult = null;
+            Assessment = null;
+            RubricInputs.Clear();
         }
     } = string.Empty;
     public Dictionary<string, string> RubricInputs { get; } = new(StringComparer.Ordinal);
@@ -132,13 +134,18 @@ public sealed class ExerciseCardState
     public void UpdateRubricInput(string criterionId, string value)
     {
         if (RubricInputs.GetValueOrDefault(criterionId) == value) return;
-        RubricInputs[criterionId] = value;
+        if (Exercise.RubricCriteria?.Any(c => c.Id == criterionId) != true) return;
+        if (string.IsNullOrEmpty(value)) RubricInputs.Remove(criterionId);
+        else RubricInputs[criterionId] = value;
+        EditorRevision++;
+        Assessment = null;
         LastResult = null;
     }
 
     /// <summary>要求逐项给分，空白或超出量程的分值不能按零分提交。</summary>
     public Dictionary<string, double>? ReadSelfAssessment()
     {
+        if (!RubricScoring.HasValidCriteria(Exercise)) return null;
         var scores = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var item in Exercise.RubricCriteria ?? [])
         {
@@ -150,9 +157,13 @@ public sealed class ExerciseCardState
         return scores.Count > 0 ? scores : null;
     }
 
+    public OpenEndedGradePayload? Assessment { get; private set; }
+
     public GradingResult ApplyRubric(OpenEndedGradePayload grade)
     {
+        if (!RubricScoring.IsValid(grade, Exercise)) throw new InvalidDataException("invalid_rubric_score");
         LastResult = GradingEngine.FromRubric(grade);
+        Assessment = grade;
         AttemptsUsed++;
         return LastResult;
     }

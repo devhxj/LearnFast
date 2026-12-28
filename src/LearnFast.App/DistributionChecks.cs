@@ -42,8 +42,35 @@ internal static class DistributionChecks
             if (!another.HasActiveExam || another.ExamHistory.Count != 1 ||
                 another.ExamHistory[0].ExamId != exam.Instance.ExamId || another.Exam!.Instance.ExamId == exam.Instance.ExamId)
                 throw new InvalidDataException("exam history");
+            await CheckRubricsAsync(runtime, manifest.Id, ct);
         }
         finally { dir.Delete(true); }
+    }
+
+    /// <summary>跑通源生成细则、嵌套草稿和逐项评分。只使用自检目录与离线客户端。</summary>
+    private static async Task CheckRubricsAsync(DesktopAppRuntime runtime, string courseId, CancellationToken ct)
+    {
+        var question = new LearnFast.Contracts.Course.ExercisePayload
+        {
+            Id = "written", TopicId = "sample", Type = LearnFastDomainConstants.ExerciseTypes.OpenEnded, Prompt = "请举例说明。",
+            RubricCriteria = [new("idea", "定义", 3), new("case", "举例", 1)]
+        };
+        var session = new ExamSessionState(new() { ExamId = "assessment", CourseId = courseId, QuestionIds = [question.Id] },
+            new Dictionary<string, LearnFast.Contracts.Course.ExercisePayload> { [question.Id] = question });
+        session.SetDraftAnswer(question.Id, "例子");
+        if (!session.BeginAssessment()) throw new InvalidDataException("assessment");
+        var card = session.AssessmentCard(question.Id);
+        card.UpdateRubricInput("case", "1");
+        session.SaveRubricDraft(card);
+        await runtime.CourseRepository.SaveExamAsync(courseId, session.Instance, ct);
+        var saved = await runtime.CourseRepository.LoadExamAsync(courseId, session.Instance.ExamId, ct);
+        if (saved?.RubricDrafts?[question.Id]["case"] != "1") throw new InvalidDataException("rubric draft");
+        session.ScoreRubric(question.Id, await runtime.OpenEndedGrader.GradeAsync(question, card.InputText, true, cancellationToken: ct));
+        session.Submit(runtime.Grading);
+        await runtime.CourseRepository.SaveExamAsync(courseId, session.Instance, ct);
+        var report = await runtime.CourseRepository.LoadExamAsync(courseId, session.Instance.ExamId, ct);
+        if (report?.Results[question.Id].Assessment is not { UsedMultiGrader: true, Criteria.Count: 2 })
+            throw new InvalidDataException("rubric report");
     }
 
     /// <summary>从安装包走完整工具协议、两段审批、持久化和 Git 提交，覆盖 NativeAOT 元数据。</summary>

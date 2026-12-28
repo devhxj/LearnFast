@@ -119,6 +119,8 @@ public sealed record ExamInstancePayload
     public Dictionary<string, int> QuestionPoints { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ExamResultPayload> Results { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> DraftAnswers { get; init; } = new(StringComparer.Ordinal);
+    /// <summary>交卷冻结作答后，按题号和细则编号保留尚未确认的自评原文。半个小数也能继续编辑。</summary>
+    public Dictionary<string, Dictionary<string, string>>? RubricDrafts { get; init; }
     public IReadOnlyList<string> FlaggedQuestionIds { get; init; } = [];
     public double? TotalScore { get; init; }
     public Dictionary<string, double>? TopicScores { get; init; }
@@ -128,7 +130,11 @@ public sealed record ExamInstancePayload
 }
 
 /// <summary>交卷时冻结每一题的结论与实得分，后续改课不重算历史成绩。</summary>
-public sealed record ExamResultPayload(string TopicId, string Outcome, double Earned);
+public sealed record ExamResultPayload(string TopicId, string Outcome, double Earned)
+{
+    /// <summary>开放题的评分方式、分项和意见。旧卷只保存最终题分。</summary>
+    public OpenEndedGradePayload? Assessment { get; init; }
+}
 
 /// <summary>跨课程今日学习清单输出。</summary>
 public sealed record DailyPlanPayload(
@@ -199,8 +205,13 @@ public sealed record OpenEndedGradePayload(
     IReadOnlyList<double> GraderScores,
     string Feedback)
 {
-    /// <summary>自评原始满分。旧记录无此值时只能显示归一化得分。</summary>
+    /// <summary>细则的原始满分，独立于试卷分值。旧记录无此值时只能显示归一化得分。</summary>
     public double? MaxPoints { get; init; }
+    /// <summary>按题目细则顺序排列的最终分项。旧评分协议只提供总分，不能反推分项。</summary>
+    public IReadOnlyList<CriterionGradePayload>? Criteria { get; init; }
     /// <summary>分歧裁判的原始点评。界面按当前语言添加角色名。</summary>
     public string? JudgeFeedback { get; init; }
 }
+
+/// <summary>细则编号关联开考时的题目快照。模型按原始分值给分并说明理由，自评可省略理由。</summary>
+public sealed record CriterionGradePayload(string Id, double Points, string? Reason = null);
