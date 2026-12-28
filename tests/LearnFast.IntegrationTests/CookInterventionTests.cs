@@ -17,7 +17,7 @@ using Topic = LearnFast.Contracts.LearnFastDomainConstants.TopicStatuses;
 namespace LearnFast.IntegrationTests;
 
 /// <summary>仅拦截指定单元的模型结果。其余提交、盲审、持久化、审阅和恢复均走产品流程。</summary>
-public sealed class CookInterventionTests : IDisposable
+public sealed partial class CookInterventionTests : IDisposable
 {
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("lf-intervention-");
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

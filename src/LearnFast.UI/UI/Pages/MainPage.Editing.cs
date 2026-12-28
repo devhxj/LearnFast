@@ -1,6 +1,9 @@
 using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
 using LearnFast.Contracts.Editing;
+using LearnFast.Core.Cook;
+using LearnFast.Infrastructure.Cook;
+using End = LearnFast.Contracts.LearnFastDomainConstants.RunEndReasons;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -48,6 +51,36 @@ public sealed partial class MainPage
 
     private void CreatePlan(string instruction, string operation, string topicId, CourseEditOptions options)
     {
+        if (_runtime is not { } runtime) return;
+        PreviewChange(course => runtime.CourseEdits.CreatePlanAsync(course.Manifest.Id, instruction, topicId,
+            requestedOperation: operation, options: options));
+    }
+
+    private void ResolveExercise(ExerciseResolution request, string title)
+    {
+        if (_runtime is not { } runtime) return;
+        PreviewChange(async course =>
+        {
+            try
+            {
+                var plan = await runtime.CourseEdits.CreateReviewPlanAsync(course.Manifest.Id, request, title).ConfigureAwait(false);
+                if (plan is null) Notify("edit.review_no_agreement");
+            }
+            catch (InvalidDataException) { Notify("edit.review_invalid"); }
+            catch (RecheckStoppedException ex)
+            {
+                Notify(ex.Reason switch
+                {
+                    End.Timeout => "cook.timeout", End.MaxIterations => "cook.max_iterations", End.RateLimited => "cook.rate_limited",
+                    End.Paused => "cook.paused", _ => "cook.interrupted"
+                });
+            }
+            void Notify(string key) => DispatchUi(() => { if (_course == course) SetStatusAndRefresh(AppStrings.Get(key)); });
+        });
+    }
+
+    private void PreviewChange(Func<CourseWorkspace, Task> create)
+    {
         if (_runtime is null || _course is not { } course) { SetStatusAndRefresh(AppStrings.Get("action.no_course")); return; }
         if (_planningCourse == course) return;
         _planningCourse = course;
@@ -56,8 +89,7 @@ public sealed partial class MainPage
         {
             try
             {
-                await _runtime.CourseEdits.CreatePlanAsync(course.Manifest.Id, instruction, topicId,
-                    requestedOperation: operation, options: options);
+                await create(course);
                 await RefreshEditsAsync(course);
             }
             finally
@@ -126,6 +158,7 @@ public sealed partial class MainPage
             // 刷新后播放器和课文节点重新绑定。先停止旧旁白，避免新课文仍播放旧内容。
             StopReading();
             course.RefreshContent(manifest, topics, DateTimeOffset.UtcNow);
+            if (_draftCourseId == id) _panel?.SyncDisputes(topics);
             if (_focusedAnswer is { } card && !course.Practice.Contains(card)) _focusedAnswer = null;
             _plans = plans;
             _history = history;

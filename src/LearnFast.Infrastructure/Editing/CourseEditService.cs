@@ -24,6 +24,8 @@ public sealed partial class CourseEditService : ICourseEditService
 {
     private readonly ICourseRepository _courseRepository;
     private readonly CourseValidator _validator;
+    private readonly IGradingEngine _grading;
+    private readonly Func<string, ExercisePayload, CancellationToken, Task<ExercisePayload?>>? _recheck;
     private readonly Func<IChatClient?>? _clientFactory;
     private readonly ICourseGitService? _gitService;
 
@@ -32,11 +34,14 @@ public sealed partial class CourseEditService : ICourseEditService
         IGradingEngine gradingEngine,
         ICourseGitService? gitService = null,
         Func<IChatClient?>? clientFactory = null,
-        CourseValidator? validator = null)
+        CourseValidator? validator = null,
+        Func<string, ExercisePayload, CancellationToken, Task<ExercisePayload?>>? recheck = null)
     {
         ArgumentNullException.ThrowIfNull(courseRepository);
         ArgumentNullException.ThrowIfNull(gradingEngine);
         _courseRepository = courseRepository;
+        _grading = gradingEngine;
+        _recheck = recheck;
         _validator = validator?.ForExistingCourses() ?? new(gradingEngine, CourseScaleLimits.Existing);
         _clientFactory = clientFactory;
         _gitService = gitService;
@@ -73,6 +78,8 @@ public sealed partial class CourseEditService : ICourseEditService
         }
 
         var courseDir = _courseRepository.GetCourseDirectory(courseId);
+        if (plan.Items.Any(i => i.RelativePath != "course.json"))
+            await EnsureTopicsEditableAsync(courseId, cancellationToken).ConfigureAwait(false);
         var manifest = await GetManifestAsync(courseId, cancellationToken).ConfigureAwait(false);
         var untrusted = plan.HasUntrustedInput;
         if (!untrusted)
@@ -198,6 +205,8 @@ public sealed partial class CourseEditService : ICourseEditService
         if (plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Undone)
             return new(false, "already_undone", "该计划已撤销。", []);
         var appliedItems = plan.Items.Where(i => i.Status == "applied" && i.BeforeText is not null && i.ProposedText is not null).ToList();
+        if (appliedItems.Any(i => i.RelativePath != "course.json"))
+            await EnsureTopicsEditableAsync(courseId, cancellationToken).ConfigureAwait(false);
         if (appliedItems.Count == 0)
         {
             return new CourseUndoResult(false, "nothing_to_undo", "该计划没有可撤销的已应用更改。", []);

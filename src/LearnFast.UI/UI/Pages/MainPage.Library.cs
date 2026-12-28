@@ -152,6 +152,7 @@ public sealed partial class MainPage
             _tutorFocused = false;
             if (_course?.Manifest.Id != workspace.Manifest.Id) ChangeInstruction(string.Empty);
             _course = workspace;
+            if (_draftCourseId == id && _panel is { IsRunning: false }) _panel.SyncDisputes(workspace.Topics);
             _mistakeTopic = null;
             _liveFsrsFit = null;
             _runtime.Lifecycle.ActiveExam = workspace.Exam;

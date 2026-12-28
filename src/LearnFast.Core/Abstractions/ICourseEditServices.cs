@@ -1,4 +1,5 @@
 using LearnFast.Contracts.Editing;
+using LearnFast.Core.Cook;
 
 namespace LearnFast.Core.Abstractions;
 
@@ -13,6 +14,10 @@ public sealed record CourseUndoResult(
 /// <summary>增量改课服务契约（计划模式下生成差异草案 → 用户审批逐项落盘 → 支持三方合并撤销与崩溃恢复）。</summary>
 public interface ICourseEditService
 {
+    /// <summary>只为尚有争议的题目生成手动审批计划。重新复核仍未解决分歧时返回空。</summary>
+    Task<CourseEditPlanPayload?> CreateReviewPlanAsync(string courseId, ExerciseResolution request, string instruction,
+        CancellationToken cancellationToken = default);
+
     Task<CourseEditPlanPayload> CreatePlanAsync(
         string courseId,
         string userInstruction,

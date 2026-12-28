@@ -29,6 +29,7 @@ public sealed partial class CourseEditService
         ArgumentException.ThrowIfNullOrWhiteSpace(courseId);
         ArgumentException.ThrowIfNullOrWhiteSpace(userInstruction);
         var ct = cancellationToken;
+        await EnsureTopicsEditableAsync(courseId, ct).ConfigureAwait(false);
         var now = utcNow ?? DateTimeOffset.UtcNow;
         var manifest = await GetManifestAsync(courseId, ct).ConfigureAwait(false);
         var target = activeTopicId ?? manifest.Topics.FirstOrDefault()?.Id;
@@ -58,8 +59,21 @@ public sealed partial class CourseEditService
         using var client = operation == Operations.DeleteExercise ? null : _clientFactory?.Invoke();
         var draft = client is null ? TopicRevision.FromExcerpts(topic, evidence, planId, operation, options)
             : await CourseEditDrafts.GenerateAsync(client, topic, evidence, userInstruction, planId, operation, options, ct).ConfigureAwait(false);
+        return await SaveTopicPlanAsync(manifest, topic, before, draft, operation, options, userInstruction, planId,
+            hasUntrusted, now, approvalMode, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>模型提案和人工审题经过相同的引用、答案、整体校验与逐项预览。此阶段不修改课程包。</summary>
+    private async Task<CourseEditPlanPayload> SaveTopicPlanAsync(CourseManifestPayload manifest, TopicFilePayload topic, string before,
+        TopicFilePayload draft, string operation, CourseEditOptions options, string userInstruction, string planId,
+        bool hasUntrusted, DateTimeOffset now, string approvalMode, CancellationToken ct)
+    {
+        var courseId = manifest.Id;
+        var target = topic.TopicId;
+        var path = $"topics/{target}.json";
         if (operation != Operations.DeleteExercise)
         {
+            var evidence = TopicRevision.Evidence(manifest, topic);
             var part = operation switch
             {
                 Operations.UpdateLesson => DraftPart.Lesson,
@@ -88,6 +102,13 @@ public sealed partial class CourseEditService
             hasUntrusted, now, approvalMode, options.ExerciseId);
         await SavePlanAsync(courseId, plan, ct).ConfigureAwait(false);
         return plan;
+    }
+
+    // 先学时的进度独立存放，仍允许写入。改课写入的主题会被暂停运行中的草稿覆盖，必须等定稿或明确取消。
+    private async Task EnsureTopicsEditableAsync(string courseId, CancellationToken ct)
+    {
+        if (await _courseRepository.HasPendingWritingAsync(courseId, ct).ConfigureAwait(false))
+            throw new InvalidOperationException("请先完成或取消课程生成。");
     }
 
     private static CourseEditPlanPayload BuildPlan(string planId, string courseId, string instruction, string operation,

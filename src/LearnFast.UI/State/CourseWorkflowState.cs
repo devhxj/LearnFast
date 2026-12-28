@@ -6,6 +6,7 @@ using LearnFast.Contracts.Events;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Chunking;
+using LearnFast.Core.Exercises;
 using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Cook;
 using PageStatus = LearnFast.Contracts.LearnFastDomainConstants.SourcePageStatuses;
@@ -595,6 +596,24 @@ public sealed class CookPanelState
 
     public bool CanOpenTopicForEarlyStudy(string topicId) =>
         _lanes.TryGetValue(topicId, out var lane) && lane.IsReadyToLearn;
+
+    /// <summary>审核项由当前题库派生。改课、放弃或撤销后重新读取，不能仅在界面移除提醒。</summary>
+    internal void SyncDisputes(IEnumerable<TopicFilePayload> topics)
+    {
+        foreach (var topic in topics)
+        {
+            if (!_lanes.TryGetValue(topic.TopicId, out var lane) || !lane.IsReadyToLearn) continue;
+            _pendingItems.RemoveAll(i => i.TopicId == topic.TopicId && i.Reason == "needs_review");
+            foreach (var key in lane.Reviews.Where(p => p.Value == "needs_review").Select(p => p.Key).ToArray())
+                lane.Reviews.Remove(key);
+            foreach (var exercise in topic.Exercises.Where(e => !ExerciseEligibility.CanPractice(e)))
+            {
+                var key = $"verdict:{exercise.Id}";
+                lane.Reviews[key] = "needs_review";
+                _pendingItems.Add(new(key, exercise.TopicId, "verdict", "needs_review", exercise.Id));
+            }
+        }
+    }
 
     private bool AcceptGlobalSequence(long seq)
     {

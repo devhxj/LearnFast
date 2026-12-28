@@ -111,6 +111,9 @@ public sealed partial class MainPage
                 var published = manifest?.Topics.Where(t => t.Status == LearnFastDomainConstants.TopicStatuses.Ready)
                     .Select(t => t.Id).ToHashSet(StringComparer.Ordinal) ?? [];
                 progress.Restore(current, published, ledger.ReadTotals());
+                foreach (var id in published)
+                    if (progress.CanOpenTopicForEarlyStudy(id) && await repository.LoadTopicAsync(current.CourseId, id) is { } topic)
+                        progress.SyncDisputes([topic]);
             }
             return (snapshot, state, art, progress);
         }).ConfigureAwait(false);

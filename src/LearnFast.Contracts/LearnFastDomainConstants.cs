@@ -31,7 +31,10 @@ public static class LearnFastDomainConstants
     /// <summary>有分歧的题目留在题库中等待裁决，不能被练习或考试抽中。</summary>
     public static class ExerciseReviewStatuses
     {
+        public const string Verified = "verified";
+        public const string Corrected = "corrected";
         public const string Disputed = "disputed";
+        public const string RubricValidated = "rubric_validated";
     }
 
     /// <summary>界面支持的默认区域语言标识（BCP-47，中日韩英与跟随系统）。</summary>

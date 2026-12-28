@@ -380,19 +380,10 @@ public sealed partial class GradingEngine : IGradingEngine
                 { Message = new("unit_required", expectedUnit) };
             }
 
-            if (!string.Equals(actualUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
+            if (!TryConvertUnit(ex, actualUnit, ref actualValue))
             {
-                if (TryLookupUnitFactor(ex.UnitTable, actualUnit, out var actualFactor)
-                    && TryLookupUnitFactor(ex.UnitTable, expectedUnit, out var expectedFactor)
-                    && expectedFactor != 0)
-                {
-                    actualValue = actualValue * actualFactor / expectedFactor;
-                }
-                else
-                {
-                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "wrong_unit", $"单位与要求不符（期望 {expectedUnit}）。")
-                    { Message = new("unit_expected", expectedUnit) };
-                }
+                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "wrong_unit", $"单位与要求不符（期望 {expectedUnit}）。")
+                { Message = new("unit_expected", expectedUnit) };
             }
         }
 
@@ -465,7 +456,7 @@ public sealed partial class GradingEngine : IGradingEngine
             return FormatError("empty_input", "请按顺序输入编号（如 0,2,1 或 A,C,B）。");
         }
 
-        var parts = input.Split([',', '，', ' ', ';', '；', '>', '→'], StringSplitOptions.RemoveEmptyEntries);
+        var parts = SplitOrdering(input);
         var actual = new List<int>(parts.Length);
         foreach (var part in parts)
         {
@@ -607,8 +598,7 @@ public sealed partial class GradingEngine : IGradingEngine
             return FormatError("empty_input", "请提交预测曲线采样值（如 0,0.5,1,0）。");
         }
 
-        var rawParts = input.Trim().TrimStart('[').TrimEnd(']')
-            .Split([',', '，', ' ', ';'], StringSplitOptions.RemoveEmptyEntries);
+        var rawParts = SplitSamples(input);
         if (rawParts.Length != expected.Count)
         {
             return FormatError("sample_count_mismatch", $"需要 {expected.Count} 个采样点数值，实际输入 {rawParts.Length} 个。", expected.Count, rawParts.Length);
@@ -646,7 +636,7 @@ public sealed partial class GradingEngine : IGradingEngine
             ? FormatError("empty_input", "作答为空，请输入解答或选择对照参考答案自评。")
             : FormatError("requires_rubric_grader", "开放题需经评分细则模型评分或由学习者对照参考答案自评。");
 
-    private static bool TryParseKeyValuePairs(string? input, out Dictionary<string, string> map)
+    private static bool TryParseKeyValuePairs(string? input, out Dictionary<string, string> map, bool unique = false)
     {
         map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrWhiteSpace(input))
@@ -663,6 +653,7 @@ public sealed partial class GradingEngine : IGradingEngine
                 if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
                 foreach (var prop in doc.RootElement.EnumerateObject())
                 {
+                    if (unique && (prop.Value.ValueKind != JsonValueKind.String || map.ContainsKey(prop.Name.Trim()))) return false;
                     map[prop.Name.Trim()] = (prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : prop.Value.GetRawText()) ?? string.Empty;
                 }
 
@@ -682,6 +673,7 @@ public sealed partial class GradingEngine : IGradingEngine
                 return false;
             }
 
+            if (unique && map.ContainsKey(pair[..sep].Trim())) return false;
             map[pair[..sep].Trim()] = pair[(sep + 1)..].Trim();
         }
 

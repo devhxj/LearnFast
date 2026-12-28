@@ -167,7 +167,7 @@ public sealed partial class DesktopAppRuntime : IDisposable
         LibrarySearch = new LibrarySearchService(CourseRepository, RetrievalService);
         var tutorRoleRunner = new TutorRoleRunner(CreateTutorChatClient, Grading);
         CourseEdits = new CourseEditService(CourseRepository, Grading, GitHistory,
-            () => UseLocalEditRules ? null : CreatePrimaryChatClient(), Validator);
+            () => UseLocalEditRules ? null : CreatePrimaryChatClient(), Validator, RecheckExerciseAsync);
         TutorService = new TutorService(
             CourseRepository,
             RetrievalService,
@@ -523,6 +523,29 @@ public sealed partial class DesktopAppRuntime : IDisposable
             : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient, snapshot);
         return new CookOrchestrator(CourseRepository, RetrievalService, new CookPipelineRoleRunner(CreateClient, Validator),
             Grading, GitHistory, EventBus, Validator, Ingest);
+    }
+
+    private async Task<ExercisePayload?> RecheckExerciseAsync(string courseId, ExercisePayload exercise, CancellationToken ct)
+    {
+        if (!HasTextModel) throw new InvalidOperationException("请先配置文本模型。");
+        var config = LlmConfig;
+        var runId = $"review-{Guid.NewGuid():N}";
+        var ledger = await BudgetLedger.OpenAsync(CourseRepository, config, courseId, runId,
+            CourseWorkspace.LocalDate(DateTimeOffset.UtcNow), ct: ct).ConfigureAwait(false);
+        var manifest = await CourseRepository.LoadManifestAsync(courseId, ct).ConfigureAwait(false)
+            ?? throw new InvalidDataException("课程已移除。");
+        var sources = new List<SourceManifestPayload>();
+        // 只供裁判核对该题引用的资料。盲审会话拿不到资料、原答案或解析。
+        foreach (var id in exercise.Refs.Select(key => manifest.Citations.GetValueOrDefault(key)?.SourceId)
+            .OfType<string>().Distinct(StringComparer.Ordinal))
+            if (await CourseRepository.LoadSourceAsync(courseId, id, ct).ConfigureAwait(false) is { } source)
+                sources.Add(source);
+        var runner = CreateCookOrchestrator(sources, config);
+        return await runner.RecheckAsync(new()
+        {
+            CourseId = courseId, RunId = runId, Sources = sources, CapabilitiesProvider = BuildCapabilitySnapshot,
+            MaxOutputTokens = config.MaxOutputTokens, Budget = ledger
+        }, exercise, ct).ConfigureAwait(false);
     }
 
     private IChatClient CreatePrimaryChatClient() =>

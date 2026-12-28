@@ -124,6 +124,8 @@ public interface ICourseValidator
 /// <summary>课程包持久化仓储契约（原子写、防高版本覆盖、保留未知键）。</summary>
 public interface ICourseRepository
 {
+    /// <summary>本地仍有可续写该课程的运行时，不能覆盖或撤销已生成的主题。</summary>
+    Task<bool> HasPendingWritingAsync(string courseId, CancellationToken cancellationToken = default);
     Task<CourseManifestPayload?> LoadManifestAsync(string courseId, CancellationToken cancellationToken = default);
     Task SaveManifestAsync(CourseManifestPayload manifest, string? expectedBaselineHash = null, CancellationToken cancellationToken = default);
     Task<TopicFilePayload?> LoadTopicAsync(string courseId, string topicId, CancellationToken cancellationToken = default);

@@ -6,6 +6,8 @@ using LearnFast.Contracts;
 using LearnFast.Contracts.Editing;
 using LearnFast.Core.Layout;
 using LearnFast.Core.Editing;
+using LearnFast.Core.Cook;
+using LearnFast.Core.Exercises;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -54,6 +56,10 @@ public sealed partial class CourseHistoryAndEditView : Component
     public Action<string>? OnAbandonPlan { get; init; }
     public Action<string>? OnUndoPlan { get; init; }
     public Action<string>? OnSelectCommit { get; init; }
+    public bool CanRecheck { get; init; }
+    public bool AwaitingGeneration { get; init; }
+    public Action<ExerciseResolution, string>? OnResolveExercise { get; init; }
+    private readonly State<string> _reviewId = new("");
 
     private void SelectOperation(string operation)
     {
@@ -70,7 +76,23 @@ public sealed partial class CourseHistoryAndEditView : Component
 
         root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("edit.title")));
 
-        root.Children.Add(BuildForm());
+        var disputed = Topics.OrderByDescending(t => t.TopicId == DefaultTopicId)
+            .SelectMany(t => t.Exercises).Where(e => !ExerciseEligibility.CanPractice(e)).ToList();
+        if (AwaitingGeneration)
+            root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("edit.review_wait"), UiTone.Info));
+        else if (disputed.Count > 0 && Manifest is { } manifest)
+        {
+            var index = Math.Max(0, disputed.FindIndex(e => e.Id == _reviewId.Value));
+            var current = disputed[index];
+            root.Children.Add(new ExerciseReviewEditor
+            {
+                Key = ExerciseReview.Fingerprint(current), Exercise = current, Manifest = manifest, Palette = p, Layout = layout,
+                Index = index, Count = disputed.Count, Busy = Busy, CanRecheck = CanRecheck,
+                OnSelect = i => _reviewId.Value = disputed[i].Id, OnResolve = OnResolveExercise
+            });
+        }
+        // 有待确认题时优先呈现差异和审批按钮，避免预览落在另一份长表单之后。
+        if (disputed.Count == 0 && !AwaitingGeneration) root.Children.Add(BuildForm());
 
         if (LastUndoConflicts.Count > 0)
         {
@@ -112,7 +134,7 @@ public sealed partial class CourseHistoryAndEditView : Component
                 actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("edit.btn_undo"), UiButtonVariant.TintWarning, () => OnUndoPlan?.Invoke(plan.PlanId), compact: true));
             }
 
-            if (actions.Children.Count > 0)
+            if (actions.Children.Count > 0 && !AwaitingGeneration)
             {
                 planNodes.Add(actions);
             }
@@ -125,6 +147,8 @@ public sealed partial class CourseHistoryAndEditView : Component
                 headerRight: UiPrimitives.Badge(p, EditStatus(plan.Status), plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Completed ? UiTone.Success : UiTone.Info),
                 children: planNodes.ToArray()));
         }
+
+        if (disputed.Count > 0 && !AwaitingGeneration) root.Children.Add(BuildForm());
 
         // 只读版本历史
         var historyNodes = new List<Node>();

@@ -473,6 +473,10 @@ public sealed partial class MainPage : Component
                 ConfirmingPlanId = _confirmPlan?.PlanId,
                 OnOperationChanged = LeaveInput,
                 OnCreatePlan = CreatePlan,
+                CanRecheck = _runtime?.HasTextModel == true,
+                AwaitingGeneration = _course is { } editing && (_pending.Any(run => run.CourseId == editing.Manifest.Id && run.ApprovedOutline is not null)
+                    || _draftCourseId == editing.Manifest.Id && _cooking is not null),
+                OnResolveExercise = ResolveExercise,
                 OnApplyPlan = ApplyPlan,
                 OnUndoPlan = id => ChangePlan(id, true),
                 OnAbandonPlan = id => ChangePlan(id, false),
@@ -1153,7 +1157,12 @@ public sealed partial class MainPage : Component
             OnReviewOutline = OutlineEditor is null ? null : () => AmendOutline(state),
             OnCancel = () => StopCook(false),
             OnChangeConcurrency = c => { state.MaxWriteConcurrency = c; Volatile.Write(ref _concurrency, c); _workflowVersion.Value++; },
-            OnRemoveFailedTopic = topicId => AmendOutline(state, topicId)
+            OnRemoveFailedTopic = topicId => AmendOutline(state, topicId),
+            OnReviewExercises = topicId =>
+            {
+                if (_panel == state && state.IsTerminal && _draftCourseId is { } id)
+                    RunUiAction(() => OpenCourseAsync(id, TabCourseEdit, topicId));
+            }
         };
     }
 

@@ -27,6 +27,7 @@ public sealed partial class CookMonitorView : Component
     public Action? OnCancel { get; init; }
     public Action<int>? OnChangeConcurrency { get; set; }
     public Action<string>? OnRemoveFailedTopic { get; init; }
+    public Action<string>? OnReviewExercises { get; init; }
 
     protected override Node Build()
     {
@@ -225,13 +226,18 @@ public sealed partial class CookMonitorView : Component
                     EndReasons.Timeout => "cook.timeout", EndReasons.MaxIterations => "cook.max_iterations",
                     "needs_review" => "cook.disputed", _ => "status.failed"
                 })).Distinct());
-                Node action = PanelState.CanResume && OnRemoveFailedTopic is not null && lanes.Count > 1 && lane?.IsReadyToLearn == false
-                    ? UiPrimitives.Button(p, layout, AppStrings.Get("cook.remove_from_outline"), UiButtonVariant.Secondary,
-                        () => OnRemoveFailedTopic(group.Key), compact: true)
-                    : UiPrimitives.Badge(p, group.Count().ToString(), UiTone.Warning);
+                Node action = UiPrimitives.Badge(p, group.Count().ToString(), UiTone.Warning);
+                if (PanelState.CanResume && OnRemoveFailedTopic is not null && lanes.Count > 1 && lane?.IsReadyToLearn == false)
+                    action = UiPrimitives.Button(p, layout, AppStrings.Get("cook.remove_from_outline"), UiButtonVariant.Secondary,
+                        () => OnRemoveFailedTopic(group.Key), compact: true);
+                else if (PanelState.IsTerminal && OnReviewExercises is not null && group.Any(i => i.Reason == "needs_review"))
+                    action = UiPrimitives.Button(p, layout, AppStrings.Get("edit.open_disputes"), UiButtonVariant.Primary,
+                        () => OnReviewExercises(group.Key), compact: true);
                 rows.Add(UiPrimitives.AlignedRow(p, layout, lane?.Title ?? group.Key, description, action));
             }
             children.Add(UiPrimitives.HairlineList(p, rows));
+            if (!PanelState.IsTerminal && PanelState.PendingItems.Any(i => i.Reason == "needs_review"))
+                children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("edit.review_wait"), UiTone.Info));
         }
 
         return UiPrimitives.SectionCard(

@@ -14,7 +14,7 @@ internal static class ExerciseResponse
 {
     /// <summary>回调的第二个参数指示选项样式需要立即重绘，调用方合并预览与保存，一次操作只提交一次。</summary>
     public static Node Editor(ThemePalette p, AdaptiveLayoutProfile layout, ExercisePayload exercise,
-        string draft, Action<string, bool> save, Action? focus = null)
+        string draft, Action<string, bool> save, Action? focus = null, string? label = null)
     {
         var controls = new Div { Style = "display:flex; flex-direction:column; gap:8px; width:100%;" };
         var choice = exercise.Type is LearnFastDomainConstants.ExerciseTypes.SingleChoice or LearnFastDomainConstants.ExerciseTypes.MultiChoice;
@@ -45,6 +45,7 @@ internal static class ExerciseResponse
             controls.Children.Add(new Input
             {
                 Value = draft,
+                AriaLabel = label ?? exercise.Prompt,
                 OnFocus = _ => focus?.Invoke(),
                 Style = $"padding:10px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border}; border-radius:8px; width:100%;",
                 OnInput = ev => save(ev.Value ?? string.Empty, false)

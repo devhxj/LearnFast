@@ -23,6 +23,7 @@ using LearnFast.Infrastructure.Persistence;
 using Stages = LearnFast.Contracts.LearnFastDomainConstants.CookStages;
 using EndReasons = LearnFast.Contracts.LearnFastDomainConstants.RunEndReasons;
 using Channels = LearnFast.Contracts.LearnFastDomainConstants.EventChannels;
+using ReviewStatus = LearnFast.Contracts.LearnFastDomainConstants.ExerciseReviewStatuses;
 
 namespace LearnFast.Infrastructure.Cook;
 
@@ -84,7 +85,7 @@ public sealed record CookPipelineResult(
 /// 单门课同一时刻只允许一个课程生成任务；每个单元按确定性 <see cref="ReuseKeyCalculator"/> 判定复用，
 /// 中断续跑时命中未变更单元直接跳过（零重复模型调用）。模型调用期间不持有 SQLite 写事务。
 /// </remarks>
-public sealed class CookOrchestrator
+public sealed partial class CookOrchestrator
 {
     private readonly ICourseRepository _repository;
     private readonly IRetrievalService _retrieval;
@@ -665,6 +666,15 @@ public sealed class CookOrchestrator
                         await _repository.SaveManifestAsync(BuildManifest(), cancellationToken: cancellationToken).ConfigureAwait(false);
                         await PersistAsync(EndReasons.Running).ConfigureAwait(false);
 
+                        // 争议是已发布题库的属性。复用、暂停恢复也按实际题库重发，不能把盲审结束误当作争议解决。
+                        foreach (var exercise in topicPayload.Exercises.Where(e => !ExerciseEligibility.CanPractice(e)))
+                        {
+                            var reviewKey = $"verdict:{exercise.Id}";
+                            await EmitWithSeqAsync(Channels.CookProgress, "needs_review", reviewKey,
+                                seq => new CookProgressEventPayload(request.RunId, seq, Stages.Assemble, "verdict",
+                                    reviewKey, tid, "needs_review", ExerciseId: exercise.Id),
+                                ContractsJsonContext.Default.CookProgressEventPayload).ConfigureAwait(false);
+                        }
                         await EmitWithSeqAsync(
                             LearnFastDomainConstants.EventChannels.CookProgress,
                             "topic_ready",
@@ -837,6 +847,7 @@ public sealed class CookOrchestrator
             state.SetExercises(ed.Exercises);
             foreach (var ex in state.GetExercisesSnapshot())
             {
+                if (!ExerciseReview.RequiresAnswer(ex)) continue;
                 var revHash = ExerciseReview.Fingerprint(ex);
                 enqueue(new CookWorkItem("review", item.TopicId, $"review:{ex.Id}", 200, revHash, Exercise: ex));
             }
@@ -853,7 +864,7 @@ public sealed class CookOrchestrator
             var graded = _grading.Grade(item.Exercise, GradingEngine.RestoreChoiceOrder(ans.Answer, displayOrder));
             if (graded.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct)
             {
-                state.MarkExerciseReview(item.Exercise.Id, "verified");
+                state.MarkExerciseReview(item.Exercise.Id, ReviewStatus.Verified);
             }
             else
             {
@@ -862,7 +873,7 @@ public sealed class CookOrchestrator
         }
         else if (item.Kind == "verdict" && item.Exercise is not null && session.VerdictDraft is { } verdict)
         {
-            if (verdict.Status == "corrected")
+            if (verdict.Status == ReviewStatus.Corrected)
             {
                 // 不允许仅改变审核标签而保留已被判错的答案。修订键必须再次通过本地自检和整课校验。
                 ExercisePayload? changed = null;
@@ -871,12 +882,12 @@ public sealed class CookOrchestrator
                     try
                     {
                         using var answer = JsonDocument.Parse(verdict.CorrectedAnswer);
-                        changed = item.Exercise with { Answer = answer.RootElement.Clone() };
+                        changed = ExerciseReview.Correct(item.Exercise, answer.RootElement, verdict.Reason, _grading);
                     }
                     catch (JsonException) { /* 格式不确定时保留原题，标记需人工处理。 */ }
                 }
-                if (changed is null || _grading.SelfCheckAnswerKey(changed).Outcome != LearnFastDomainConstants.GradingOutcomes.Correct)
-                    state.MarkExerciseReview(item.Exercise.Id, "disputed");
+                if (changed is null)
+                    state.MarkExerciseReview(item.Exercise.Id, ReviewStatus.Disputed);
                 else state.ReplaceAnswer(changed);
             }
             else state.MarkExerciseReview(item.Exercise.Id, verdict.Status);
@@ -1014,10 +1025,16 @@ public sealed class CookOrchestrator
         };
 
         var hash = await AtomicJsonStore.WriteAsync(runJsonPath, runRecord, ContractsJsonContext.Default.CookRunRecordPayload, 1, 1).ConfigureAwait(false);
+        await SaveUsageAsync(usageJsonPath, request.RunId, budget, roleUsage).ConfigureAwait(false);
+        return new(runRecord, hash);
+    }
 
+    private static async Task SaveUsageAsync(string usageJsonPath, string runId, BudgetLedger budget,
+        ConcurrentDictionary<string, CookRoleUsagePayload> roleUsage)
+    {
         var usageSummary = new CookUsageSummaryPayload
         {
-            RunId = request.RunId,
+            RunId = runId,
             PriceSource = budget.PriceSource,
             TotalInputTokens = budget.TotalInputTokens,
             TotalOutputTokens = budget.TotalOutputTokens,
@@ -1029,7 +1046,6 @@ public sealed class CookOrchestrator
         };
 
         await AtomicJsonStore.WriteAsync(usageJsonPath, usageSummary, ContractsJsonContext.Default.CookUsageSummaryPayload, 1, 1).ConfigureAwait(false);
-        return new(runRecord, hash);
     }
 
     private sealed record CookWorkItem(
@@ -1058,6 +1074,11 @@ public sealed class CookOrchestrator
             Lessons = _original.Lessons.ToList();
             Exercises = _original.Exercises.Select(e =>
             {
+                if (!ExerciseReview.RequiresAnswer(e))
+                {
+                    _reviewed.Add(e.Id);
+                    return ExerciseReview.Record(e, ReviewStatus.RubricValidated);
+                }
                 if (!ExerciseReview.IsCurrent(e)) return e with { Review = new() };
                 _reviewed.Add(e.Id);
                 return e;
@@ -1096,6 +1117,8 @@ public sealed class CookOrchestrator
                 // 出题方可能带回旧的 verified 状态。暂停发生在盲审之前时，检查点也必须保持 pending。
                 Exercises = exercises.Select(e => e with { Review = new() }).ToList();
                 _reviewed.Clear();
+                foreach (var open in exercises.Where(e => !ExerciseReview.RequiresAnswer(e)))
+                    MarkExerciseReview(open.Id, ReviewStatus.RubricValidated);
             }
         }
 
@@ -1130,7 +1153,7 @@ public sealed class CookOrchestrator
         {
             lock (_lock)
             {
-                Exercises[Exercises.FindIndex(e => e.Id == corrected.Id)] = ExerciseReview.Record(corrected, "corrected");
+                Exercises[Exercises.FindIndex(e => e.Id == corrected.Id)] = corrected;
                 _reviewed.Add(corrected.Id);
             }
         }

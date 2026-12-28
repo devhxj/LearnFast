@@ -37,21 +37,27 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     public IEnumerable<string> ListSourceIds(string courseId) =>
         ListDirectories(ResolveCourseFile(courseId, "sources"));
 
-    /// <summary>只枚举宿主运行目录。半成品不作为正式课程打开，恢复必须由用户选择并重新批准。</summary>
+    /// <summary>只枚举宿主运行目录。半成品不作为正式课程打开，恢复必须由用户选择。</summary>
     public async Task<IReadOnlyList<CookRunRecordPayload>> ListPendingRunsAsync(CancellationToken ct = default)
     {
         var pending = new List<CookRunRecordPayload>();
         foreach (var id in ListDirectories())
         {
-            var path = ResolveCourseFile(id, "runs");
-            if (!Directory.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) continue;
-            foreach (var directory in Directory.EnumerateDirectories(path, "*", new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint }))
+            foreach (var runId in ListDirectories(ResolveCourseFile(id, "runs")))
             {
-                var run = await LoadPendingRunAsync(id, Path.GetFileName(directory), ct).ConfigureAwait(false);
+                var run = await LoadPendingRunAsync(id, runId, ct).ConfigureAwait(false);
                 if (run is not null) pending.Add(run);
             }
         }
         return pending;
+    }
+
+    public async Task<bool> HasPendingWritingAsync(string courseId, CancellationToken cancellationToken = default)
+    {
+        foreach (var id in ListDirectories(ResolveCourseFile(courseId, "runs")))
+            if (await LoadPendingRunAsync(courseId, id, cancellationToken).ConfigureAwait(false) is { ApprovedOutline: not null })
+                return true;
+        return false;
     }
 
     /// <summary>选择课程库中的一条记录时重新验证这一条，无须重读所有课程。旧检查草稿的备份不能重启规划。</summary>
@@ -106,7 +112,7 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     private IEnumerable<string> ListDirectories(string? root = null)
     {
         root ??= _coursesRoot;
-        if (!Directory.Exists(root)) yield break;
+        if (!Directory.Exists(root) || File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint)) yield break;
         var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
         foreach (var directory in Directory.EnumerateDirectories(root, "*", options))
         {
