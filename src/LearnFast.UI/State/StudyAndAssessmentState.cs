@@ -307,6 +307,12 @@ public sealed class StudyPageState
     public int CurrentStepIndex { get; private set; }
     private Dictionary<ContentBlockPayload, ExerciseCardState> _answers = new(ReferenceEqualityComparer.Instance);
     private HashSet<ContentBlockPayload> _previewed = new(ReferenceEqualityComparer.Instance);
+    /// <summary>只列出本次课内最后一次判分正确的问题。浏览答案和本次未作答的历史记录均不计入。</summary>
+    internal IEnumerable<ExercisePayload> CorrectQuestions(IEnumerable<ExerciseCardState> practice) =>
+        _answers.Values.Concat(practice)
+            .Where(card => card.LastResult?.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct)
+            .Select(card => card.Exercise);
+
     public bool AskAnsweredInCurrentStep => CurrentBlocks.All(b => !IsBlocking(b));
 
     // 浏览、输入、切换选项、格式错误都不算有效提交。通过后修订答案也不能再次收起已经展开的课文。

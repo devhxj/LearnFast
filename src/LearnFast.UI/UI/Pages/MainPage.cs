@@ -28,6 +28,7 @@ public sealed partial class MainPage : Component
 {
     public const string TabToday = "today";
     public const string TabCourses = "courses";
+    public const string TabCourseOverview = "course_overview";
     public const string TabReview = "review";
     public const string TabExam = "exam";
     public const string TabTutor = "tutor";
@@ -169,7 +170,7 @@ public sealed partial class MainPage : Component
         }
         if (tabId != TabCourseEdit) _confirmPlan = null;
         else LoadEditHistory();
-        if (tabId is TabStats or TabToday && _course is not null) RefreshPlan();
+        if (tabId is TabStats or TabToday or TabCourseOverview && _course is not null) RefreshPlan();
         _navHistory.Push(tabId);
         _activeTab.Value = tabId;
     }
@@ -215,7 +216,7 @@ public sealed partial class MainPage : Component
             LeavePage();
             _activeTab.Value = previous;
             if (previous == TabCourseEdit) LoadEditHistory();
-            if (previous is TabStats or TabToday && _course is not null) RefreshPlan();
+            if (previous is TabStats or TabToday or TabCourseOverview && _course is not null) RefreshPlan();
             return true;
         }
 
@@ -466,6 +467,13 @@ public sealed partial class MainPage : Component
             TabNewCourse or TabOutline => BuildNewCourseOrOutline(palette, layout, includeOutline: tab == TabOutline),
             TabIngestReview => BuildIngestReview(palette, layout),
             TabCookPanel => BuildCookPanel(palette, layout),
+            TabCourseOverview when _course is { } selected => new CourseOverviewView
+            {
+                Course = selected, Palette = palette, Layout = layout, Reader = _runtime?.Ingest,
+                Stats = StatsSnapshot?.TopicStats ?? [], Revision = _workflowVersion.Value,
+                Countdown = TodayPlan?.Exams.FirstOrDefault(e => e.CourseId == selected.Manifest.Id),
+                OnNavigate = NavigateTo, OnSelect = SelectCourseLesson
+            },
             TabStudy => BuildStudy(palette, layout, motionLevel),
             TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette, Layout = layout,
                 SourceReader = _runtime?.Ingest, Content = _matches?.Content ?? [], Skipped = _matches?.SkippedFiles ?? 0,
@@ -553,7 +561,7 @@ public sealed partial class MainPage : Component
                 OnFitFsrs = () => RunUiAction(FitFsrsWeightsAsync),
                 OnResetFsrs = ResetFsrsWeights
             },
-            TabCourses => BuildCoursesView(palette, layout, decoration),
+            TabCourses or TabCourseOverview => BuildCoursesView(palette, layout, decoration),
             TabReview => BuildReview(palette, layout, motionLevel, decoration),
             TabExam => BuildExam(palette, layout),
             TabTutor => BuildTutor(palette, layout),
@@ -804,7 +812,7 @@ public sealed partial class MainPage : Component
 
     private static bool IsPrimaryNavActive(string navId, string activeTab) =>
         string.Equals(navId, activeTab, StringComparison.Ordinal)
-        || (navId == TabCourses && activeTab is TabStudy or TabNewCourse or TabIngestReview or TabOutline or TabCookPanel or TabCourseEdit or TabMistakes or TabStats or TabShare or TabPhase3);
+        || (navId == TabCourses && activeTab is TabCourseOverview or TabStudy or TabNewCourse or TabIngestReview or TabOutline or TabCookPanel or TabCourseEdit or TabMistakes or TabStats or TabShare or TabPhase3);
 
     private static Node BuildRailItem(ThemePalette p, AdaptiveLayoutProfile layout, string label, UiIconKind? icon, string accent, bool selected, Action onClick)
     {
@@ -938,9 +946,13 @@ public sealed partial class MainPage : Component
         foreach (var input in _library)
         {
             var id = input.Manifest.Id;
-            wrap.Children.Add(UiPrimitives.Button(p, layout, input.Manifest.Title,
+            var row = new Div { Key = id, Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px; width:100%; align-items:center;" };
+            row.Children.Add(UiPrimitives.Button(p, layout, input.Manifest.Title,
                 ActiveCourseId == id ? UiButtonVariant.Success : UiButtonVariant.Secondary,
-                () => RunUiAction(() => OpenCourseAsync(id)), icon: UiIconKind.Book));
+                () => RunUiAction(() => OpenCourseAsync(id)), icon: UiIconKind.Book, wrapLabel: true));
+            row.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("course.overview"), UiButtonVariant.Secondary,
+                () => RunUiAction(() => OpenCourseAsync(id, TabCourseOverview))));
+            wrap.Children.Add(row);
         }
 
         // 无框晴空绘本课程封面主区（直接舒展于画卷天空留白，取消多余外框）
@@ -1205,6 +1217,7 @@ public sealed partial class MainPage : Component
                 SourceReader = _runtime?.Ingest, Layout = layout, OnSubmit = SubmitPractice, OnAnswerFocus = FocusStudyInput,
                 BindAnswer = BindAnswer,
                 OnNextVariant = course.HasVariants ? NextVariant : null,
+                OnOverview = () => NavigateTo(TabCourseOverview),
                 OnReturn = () => ChangeStudyTask(course.ReturnToLesson), OnReference = () => ChangeStudyTask(course.OpenReference),
                 OnReview = () => NavigateTo(TabReview)
             };
@@ -1248,7 +1261,8 @@ public sealed partial class MainPage : Component
                 }
             },
             OnReadAloudStep = () => RunUiAction(ReadAloudCurrentStepAsync), ReadingAloud = _reading is not null, OnStopReading = StopReading,
-            Lessons = _course?.Topics ?? [],
+            Course = _course, Stats = StatsSnapshot?.TopicStats ?? [],
+            OnOverview = _course is null ? null : () => NavigateTo(TabCourseOverview),
             PracticeCards = _course?.Practice ?? [],
             Recommended = _course?.RecommendedPractice(DateTimeOffset.UtcNow),
             OnNextVariant = _course?.HasVariants == true ? NextVariant : null,
@@ -1271,7 +1285,7 @@ public sealed partial class MainPage : Component
                 TutorState.SetHintContext(card);
                 _workflowVersion.Value++;
             },
-            OnSelectLesson = (topic, lesson) => { ChangeStudyTask(() => _course?.SelectLesson(topic, lesson)); SaveStudy(); },
+            OnSelectLesson = SelectCourseLesson,
             OnStateChanged = SaveStudy
         };
     }
@@ -1283,6 +1297,26 @@ public sealed partial class MainPage : Component
         if (state.PanelMode == TutorPanelMode.SideQuestion) state.CloseAndDiscardSideQuestion();
         state.LocalChangeDraft = null;
         state.ConfirmingApproval = null;
+    }
+
+    /// <summary>目录和课末共用切课逻辑。先捕获旧课的检查状态，再保存新书签。同一课次沿用原题卡与草稿。</summary>
+    private void SelectCourseLesson(string topicId, string? lessonId)
+    {
+        if (_course is not { } course) return;
+        if (course.CurrentTopicId != topicId || course.Study?.Lesson.Id != lessonId)
+        {
+            var mode = course.Study?.Mode ?? StudyWalkMode.Guided;
+            PersistStudy();
+            ChangeStudyTask(() =>
+            {
+                course.SelectLesson(topicId, lessonId);
+                if (course.Study is { } study) study.Mode = mode;
+            });
+            SaveStudy();
+        }
+        else if (course.Activity != StudyActivity.Lesson) ChangeStudyTask(course.ReturnToLesson);
+        if (ActiveTabId == TabStudy) _workspaceScroll.ChangePage();
+        else NavigateTo(TabStudy);
     }
 
     private void ChangeStudyTask(Action change)

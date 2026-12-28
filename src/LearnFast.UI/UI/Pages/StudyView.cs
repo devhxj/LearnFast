@@ -8,7 +8,9 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Learning;
 using LearnFast.Core.Layout;
+using LearnFast.Core.Scheduling;
 using LearnFast.Core.Validation;
 
 namespace LearnFast.App.UI.Pages;
@@ -39,7 +41,10 @@ public sealed partial class StudyView : Component
     public Action? OnReadAloudStep { get; set; }
     public bool ReadingAloud { get; set; }
     public Action? OnStopReading { get; set; }
-    public IReadOnlyList<TopicFilePayload> Lessons { get; set; } = [];
+    public CourseWorkspace? Course { get; set; }
+    public IReadOnlyList<TopicMasteryStatPayload> Stats { get; set; } = [];
+    public Action? OnOverview { get; set; }
+    private bool _showMap;
     public IReadOnlyList<ExerciseCardState> PracticeCards { get; set; } = [];
     public ExerciseCardState? Recommended { get; set; }
     public Action? OnReference { get; set; }
@@ -51,7 +56,7 @@ public sealed partial class StudyView : Component
     public Action<ExerciseCardState>? OnSubmitPractice { get; set; }
     public Action<ExerciseCardState>? OnAskHint { get; set; }
     public Action<ExercisePayload, LearnFast.Core.Abstractions.GradingResult>? OnAnsweredQuestion { get; set; }
-    public Action<string, string>? OnSelectLesson { get; set; }
+    public Action<string, string?>? OnSelectLesson { get; set; }
 
     protected override Node Build()
     {
@@ -95,17 +100,15 @@ public sealed partial class StudyView : Component
         }, compact: true, icon: UiIconKind.Owl));
         subBar.Children.Add(rightTools);
         root.Children.Add(subBar);
-        if (Lessons.Count > 0)
+        if (Course is not null)
         {
-            var choices = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px;" };
-            foreach (var topic in Lessons)
-            foreach (var lesson in topic.Lessons)
-            {
-                var active = topic.TopicId == State.Topic.TopicId && lesson.Id == State.Lesson.Id;
-                choices.Children.Add(UiPrimitives.Button(p, layout, lesson.Title, active ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
-                    () => OnSelectLesson?.Invoke(topic.TopicId, lesson.Id), compact: true));
-            }
-            root.Children.Add(choices);
+            var navigation = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px;" };
+            navigation.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(_showMap ? "course.hide_map" : "course.map"),
+                UiButtonVariant.Secondary, () => { _showMap = !_showMap; Invalidate(); }, compact: true));
+            if (OnOverview is not null)
+                navigation.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("course.overview"), UiButtonVariant.Secondary,
+                    OnOverview, compact: true));
+            root.Children.Add(navigation);
         }
 
         // 2. 主体双栏（宽屏左右顶齐，手机与竖屏平板纵向堆叠）
@@ -113,6 +116,23 @@ public sealed partial class StudyView : Component
         {
             Style = $"display: flex; flex-direction: {(layout.UseTwoColumnStudySidebar ? "row" : "column")}; align-items: flex-start; gap: 20px; width: 100%;"
         };
+
+        var hasInspector = State.ActiveCitation is not null || (ShowTutorSidebar && EmbeddedTutorState is not null);
+        if (_showMap && Course is { } course)
+        {
+            // 导师和出处占用右栏时将目录放在正文之前，避免挤窄题面。
+            var beside = layout.UseTwoColumnStudySidebar && !hasInspector;
+            var map = new Div
+            {
+                Key = "course-map",
+                Style = beside ? $"width:{layout.StudySidebarWidthPx}px; flex-shrink:0;" : "width:100%;",
+                Children =
+                {
+                    new CourseMapView { Course = course, Stats = Stats, Palette = p, Layout = layout, OnSelect = OnSelectLesson, Revision = Revision }
+                }
+            };
+            (beside ? bodyRow : root).Children.Add(map);
+        }
 
         var mainColumn = new Div { Style = "flex: 1; min-width: 0; width: 100%; display: flex; flex-direction: column; gap: 14px;" };
 
@@ -206,10 +226,12 @@ public sealed partial class StudyView : Component
             mainColumn.Children.Add(footer);
         }
 
+        if (Course is not null && (State.Mode == StudyWalkMode.Reading || currentStep == totalSteps && !State.CurrentStepHasBlockingAsk))
+            mainColumn.Children.Add(BuildSummary(Course));
+
         bodyRow.Children.Add(mainColumn);
 
         // 3. 右侧栏可并排核对原始资料和导师对话。
-        var hasInspector = State.ActiveCitation is not null || (ShowTutorSidebar && EmbeddedTutorState is not null);
         if (hasInspector)
         {
             var sideWidth = layout.UseTwoColumnStudySidebar
@@ -257,7 +279,7 @@ public sealed partial class StudyView : Component
         {
             var guided = State.Mode == StudyWalkMode.Guided;
             var next = guided ? Recommended : null;
-            var mastered = LearnFast.Core.Scheduling.ConceptMasteryTracker.IsMastered(State.ConceptState);
+            var mastered = ConceptMasteryTracker.IsMastered(State.ConceptState);
             if (guided && State.ConceptState.NeedsReteach && next is not null)
             {
                 // 不用下一题的提示讲解上一题，避免把带提示的解答当成独立首答，也不提前展示后续步骤。
@@ -295,6 +317,50 @@ public sealed partial class StudyView : Component
             }
         }
         return root;
+    }
+
+    /// <summary>小结只摘用本课内容和已判对的题干，不展开答案、后续课文或尚未解锁的提示。</summary>
+    private Node BuildSummary(CourseWorkspace course)
+    {
+        var p = Palette;
+        var items = new List<Node>();
+        var points = State.Lesson.Steps.SelectMany(step => step)
+            .Where(block => block.Type is LearnFastDomainConstants.BlockTypes.Callout or
+                LearnFastDomainConstants.BlockTypes.Text or LearnFastDomainConstants.BlockTypes.Heading)
+            .OrderBy(block => block.Type switch
+            {
+                LearnFastDomainConstants.BlockTypes.Callout => 0,
+                LearnFastDomainConstants.BlockTypes.Text => 1,
+                _ => 2
+            })
+            .Select(block => UiPrimitives.CleanInlineMarkdown(block.Markdown ?? block.Text))
+            .Where(text => !string.IsNullOrWhiteSpace(text)).Distinct(StringComparer.Ordinal).Take(3);
+        foreach (var text in points)
+            items.Add(new Text("• " + text) { Style = $"font-size:14px; line-height:1.5; color:{p.Ink};" });
+
+        var correct = State.CorrectQuestions(PracticeCards).ToArray();
+        items.Add(new Text(AppStrings.Format("course.correct", correct.Length)) { Style = $"color:{p.MossText}; font-weight:600;" });
+        foreach (var question in correct)
+            items.Add(new Text(question.Prompt) { Style = $"font-size:13px; color:{p.Ink};" });
+        if (course.NextLesson() is { } next)
+        {
+            var uncheckedLesson = State.Mode == StudyWalkMode.Guided && !State.ConceptState.PassedUnchecked
+                && !ConceptMasteryTracker.IsMastered(State.ConceptState);
+            if (uncheckedLesson)
+                items.Add(new Text(AppStrings.Get("course.skip_notice")) { Style = $"font-size:13px; color:{p.MutedInk};" });
+            items.Add(UiPrimitives.Button(p, Layout, AppStrings.Format("course.next", next.Title), UiButtonVariant.Success, () =>
+            {
+                if (uncheckedLesson) State.SkipCheck();
+                OnSelectLesson?.Invoke(next.TopicId, next.LessonId);
+            }, wrapLabel: true));
+        }
+        else
+        {
+            items.Add(new Text(AppStrings.Get("course.up_to_date")) { Style = $"color:{p.MutedInk};" });
+            if (OnOverview is not null)
+                items.Add(UiPrimitives.Button(p, Layout, AppStrings.Get("course.overview"), UiButtonVariant.Primary, OnOverview));
+        }
+        return UiPrimitives.SectionCard(p, Layout, AppStrings.Get("course.summary"), children: [.. items]);
     }
 
     private Node RenderEditorialBlock(ThemePalette p, AdaptiveLayoutProfile layout, ContentBlockPayload b, IReadOnlyDictionary<string, int> citationIndex)

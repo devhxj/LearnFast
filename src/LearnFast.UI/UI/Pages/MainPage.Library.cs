@@ -96,7 +96,7 @@ public sealed partial class MainPage
             // 生成任务完成时只更新使用课程列表、计划和日历的页面，保留其他页面的输入与滚动。
             // 首次加载还要通知桌面宿主，供首帧计时使用。真正切换当前课程仍通过 OpenCourseAsync 刷新。
             if (_library.Count > 0 || _course is not null) RefreshPlan(render: false);
-            if ((firstLoad && OnPagePresented is not null) || ActiveTabId is TabCourses or TabToday or TabReview or TabStats or TabPhase3 or TabCourseEdit)
+            if ((firstLoad && OnPagePresented is not null) || ActiveTabId is TabCourses or TabCourseOverview or TabToday or TabReview or TabStats or TabPhase3 or TabCourseEdit)
                 _workflowVersion.Value++;
             if (_course is null && StudyState is null && inputs.Count > 0)
                 RunUiAction(() => OpenCourseAsync(inputs[0].Manifest.Id, null));
@@ -112,13 +112,13 @@ public sealed partial class MainPage
         // 刷新课程库与手动选课可并发返回。自动恢复只可原子地占用首次打开的位置，不能在用户选择之后递增版本。
         if (tab is null && Interlocked.CompareExchange(ref _openVersion, 1, 0) != 0) return;
         var version = tab is null ? 1 : Interlocked.Increment(ref _openVersion);
-        // 返回今日页后打开同一门课的临时任务，保留原课未提交的答案和进行中的对话。
-        if (planItem is not null && tab is not null && _course is { } current && current.Manifest.Id == id)
+        // 同一门课的总览和今日任务共用当前会话。也要递增选课版本，防止上一次慢读取覆盖本次导航。
+        if ((planItem is not null || tab == TabCourseOverview) && tab is not null && _course is { } current && current.Manifest.Id == id)
         {
             DispatchUi(() =>
             {
                 if (version != _openVersion) return;
-                ChangeStudyTask(() => current.OpenPlanItem(planItem, DateTimeOffset.UtcNow));
+                if (planItem is not null) ChangeStudyTask(() => current.OpenPlanItem(planItem, DateTimeOffset.UtcNow));
                 _mistakeTopic = null;
                 NavigateTo(tab);
             });

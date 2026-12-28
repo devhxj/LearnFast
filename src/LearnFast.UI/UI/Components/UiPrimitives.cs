@@ -6,6 +6,7 @@ using AwAUI.UI;
 using LearnFast.App.UI.Illustrations;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
+using LearnFast.Contracts.Learning;
 using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Components;
@@ -64,7 +65,8 @@ public static partial class UiPrimitives
         bool fullWidth = false,
         bool enabled = true,
         UiIconKind? icon = null,
-        bool iconOnly = false)
+        bool iconOnly = false,
+        bool wrapLabel = false)
     {
         var (bg, border, fg, shadow) = variant switch
         {
@@ -99,7 +101,7 @@ public static partial class UiPrimitives
         {
             AriaLabel = label, Disabled = !enabled,
             Class = enabled ? "lf-btn" : "lf-btn lf-btn-disabled",
-            Style = $"{ResponsiveLayoutStyle.ButtonMetrics(layout, compact)} {widthRule} border-radius: {radius}px; background-color: {bg}; border: 1px solid {border}; {shadowRule} cursor: {cursor};",
+            Style = $"{ResponsiveLayoutStyle.ButtonMetrics(layout, compact, wrapLabel)} {widthRule} border-radius: {radius}px; background-color: {bg}; border: 1px solid {border}; {shadowRule} cursor: {cursor};",
             // 可点击整行也可能包含按钮。先截断冒泡，避免一次点击同时执行按钮和外层行的动作。
             OnClick = enabled ? ev => { ev.StopPropagation(); onClick(); } : null
         };
@@ -116,9 +118,10 @@ public static partial class UiPrimitives
             return btn;
         }
 
+        var textFlow = wrapLabel ? "white-space:normal; flex-shrink:1; min-width:0; overflow-wrap:anywhere;" : "white-space:nowrap;";
         btn.Children.Add(new Text(label)
         {
-            Style = $"font-size: {fontSize}px; font-weight: {fontWeight}; color: {fg}; white-space: nowrap;"
+            Style = $"font-size: {fontSize}px; font-weight: {fontWeight}; color: {fg}; {textFlow}"
         });
 
         return btn;
@@ -434,6 +437,14 @@ public static partial class UiPrimitives
         }
 
         return grid;
+    }
+
+    /// <summary>今日页和课程总览使用同一份计划的本地考试日期与剩余天数。</summary>
+    internal static Node ExamCountdown(ThemePalette p, ExamCountdownPayload exam)
+    {
+        var date = exam.DaysLeft == 0 ? AppStrings.Format("today.exam_now", exam.Title)
+            : AppStrings.Format("today.exam_days", exam.Title, exam.DaysLeft);
+        return Badge(p, $"{date} · {exam.LocalDate}", exam.DaysLeft <= 2 ? UiTone.Warning : UiTone.Info);
     }
 
     /// <summary>渲染极简柔和的水墨微光胶囊徽章。</summary>

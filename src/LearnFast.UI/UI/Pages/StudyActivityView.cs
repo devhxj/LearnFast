@@ -17,6 +17,7 @@ public sealed partial class StudyActivityView : Component
     public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
     public int Revision { get; set; }
     public ISourcePageReader? SourceReader { get; init; }
+    public Action? OnOverview { get; set; }
     public Action? OnReturn { get; set; }
     public Action? OnReview { get; set; }
     public Action? OnReference { get; set; }
@@ -41,6 +42,8 @@ public sealed partial class StudyActivityView : Component
         };
         root.Children.Add(UiPrimitives.PageHeader(p, Layout, title));
         var actions = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px;" };
+        if (OnOverview is not null)
+            actions.Children.Add(UiPrimitives.Button(p, Layout, AppStrings.Get("course.overview"), UiButtonVariant.Secondary, OnOverview));
         if (Course.Activity != StudyActivity.Lesson)
             actions.Children.Add(UiPrimitives.Button(p, Layout, AppStrings.Get("study.return"), UiButtonVariant.Secondary, () => OnReturn?.Invoke()));
         if (Course.Review.CardCatalog.Count > 0)

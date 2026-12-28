@@ -19,7 +19,7 @@ using Xunit;
 namespace LearnFast.IntegrationTests;
 
 /// <summary>分步课文与临时练习共享成绩，书签、草稿和课堂检查彼此独立。</summary>
-public sealed class StudyActivityTests : IDisposable
+public sealed partial class StudyActivityTests : IDisposable
 {
     private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("learnfast-study-");
     private readonly DesktopAppRuntime _runtime;

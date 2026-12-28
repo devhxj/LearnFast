@@ -104,12 +104,7 @@ public sealed partial class TodayPlanView : Component
         if (Plan.Exams.Count > 0)
         {
             var dates = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px; width:100%;" };
-            foreach (var exam in Plan.Exams)
-            {
-                var date = exam.DaysLeft == 0 ? AppStrings.Format("today.exam_now", exam.Title)
-                    : AppStrings.Format("today.exam_days", exam.Title, exam.DaysLeft);
-                dates.Children.Add(UiPrimitives.Badge(p, $"{date} · {exam.LocalDate}", exam.DaysLeft <= 2 ? UiTone.Warning : UiTone.Info));
-            }
+            foreach (var exam in Plan.Exams) dates.Children.Add(UiPrimitives.ExamCountdown(p, exam));
             root.Children.Add(dates);
         }
 

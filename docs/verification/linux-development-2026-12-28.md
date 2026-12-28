@@ -46,7 +46,8 @@ GitHub 正式版已独立下载、验签、解压、校验并自检。下述新�
 | 模考与开放题 | `66d38e3` 的独立试卷和历史报告通过 882 项测试。增加分项评分和关窗续评后，本机全量 901 项通过，234 项单元、667 项集成，零告警、零跳过。已验证错乱细则拒绝、复评中位数与裁判、关窗续填、原卷成绩恢复。模型协议使用 FakeChatClient |
 | 作答与考试 | [试卷持久化](../../tests/LearnFast.IntegrationTests/ExamHistoryTests.Persistence.cs)验证放弃与取消、同秒多窗口冲突、交卷前核对、关窗补记一次、后台评分草稿及主文件和备份保护。[键盘交互](../../tests/LearnFast.IntegrationTests/LearningKeyboardTests.cs)覆盖字母与数字、答题与继续、窄窗口滚动、重排、长按与输入焦点。放弃确认期间到时会进入开放题评分。本机全量 933 项通过（243 单元、690 集成），零警告、零跳过。`895d062` 的 Ubuntu CI 曾在日文草稿删除后过早检查按钮，已让测试等待下一次界面呈现并重跑草稿恢复 27 项 |
 | 导出 | [打印专项](../../tests/LearnFast.Tests/PrintedCourseTests.cs)和[工具页交互](../../tests/LearnFast.IntegrationTests/ExamHistoryTests.Printing.cs)验证默认空白、交卷后显式附答案、图元编号、原卷快照与旧数据、课内图示和引用摘录。仅导出宿主重画的封闭图形。全量 914 项通过（243 单元、671 集成），零警告、零跳过 |
-| 课程与学习 | [边生成边学习](../../tests/LearnFast.IntegrationTests/CookInterventionTests.Study.cs)在定稿前验证新主题和卡片可用、焦点与草稿保留。另测无课文题库、原变式与预览卷、动画位置和专项练习。修复窄屏按键切题时的定位，四种语言均回归。本机 938 项通过（243 单元、695 集成）。待补课程总览、按主题组织的目录与掌握度、课末小结和下一课入口 |
+| 课程与学习 | [边生成边学习](../../tests/LearnFast.IntegrationTests/CookInterventionTests.Study.cs)在定稿前验证新主题和卡片可用、焦点与草稿保留。另测无课文题库、原变式与预览卷、动画位置和专项练习。修复窄屏按键切题时的定位，四种语言均回归。本机 938 项通过（243 单元、695 集成），[`c5005c1` 的 Ubuntu CI](https://github.com/devhxj/LearnFast/actions/runs/52327995395) 通过 |
+| 课程总览与课末 | [7 项新增交互测试](../../tests/LearnFast.IntegrationTests/StudyActivityTests.Navigation.cs)覆盖宽窄窗口、主题折叠与未开放状态、答题草稿、无课文练习、考试倒计时、已确认资料与精简包摘录、版本历史入口、末步提问、小结和跨主题书签。使用 AwAUI.Headless 和 FakeChatClient，本机还原、构建及 945 项测试通过（243 单元、702 集成），零警告、零跳过。未重新打包 |
 | 示例课 | 普通打开保留本地修改，设置中的恢复入口需能处理损坏副本 |
 | 可选增强 | 已能生成封面和用文字描述圈选图元。待补课内插图与动画位图层生成，以及视觉模型辅助的圈选提问 |
 

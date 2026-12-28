@@ -8,14 +8,15 @@ namespace LearnFast.App.UI.Styles;
 /// </summary>
 public static partial class ResponsiveLayoutStyle
 {
-    /// <summary>为按钮返回适配触控（≥ 44/48px）或键鼠（30/36px）的严格等高盒模型与居中对齐样式。</summary>
-    public static string ButtonMetrics(AdaptiveLayoutProfile layout, bool compact = false)
+    /// <summary>按触控或键鼠布局设定按钮高度。固定操作等高，允许换行的标题按内容增高。</summary>
+    public static string ButtonMetrics(AdaptiveLayoutProfile layout, bool compact = false, bool wrapLabel = false)
     {
         var h = UiDesignTokens.ButtonHeight(layout, compact);
-        var padX = layout.IsTouchLayout
-            ? (compact ? UiDesignTokens.SpaceMd : UiDesignTokens.SpaceLg)
-            : (compact ? UiDesignTokens.SpaceMd : UiDesignTokens.SpaceLg);
-        return $"height: {h}px; min-height: {h}px; padding: 0 {padX}px; box-sizing: border-box; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; flex-shrink: 0;";
+        var padX = compact ? UiDesignTokens.SpaceMd : UiDesignTokens.SpaceLg;
+        // 课程和资料标题来自用户，窄栏中按内容增高。固定操作仍沿用等高按钮。
+        var size = wrapLabel ? $"max-width:100%; padding:6px {padX}px; white-space:normal;" :
+            $"height: {h}px; padding: 0 {padX}px; white-space: nowrap;";
+        return $"min-height: {h}px; {size} box-sizing: border-box; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0;";
     }
 
     /// <summary>为标签药丸/紧凑切换项返回严格等高与居中对齐样式。</summary>
