@@ -35,7 +35,7 @@ public sealed class AppShellAndSpeechM15Tests
         using var culture = AppStrings.PushScopedCulture(LearnFast.Contracts.LearnFastDomainConstants.UiLocales.ZhHans);
         Assert.Equal("今日", AppStrings.Get("nav.today"));
         Assert.Equal("设置", AppStrings.Get("settings.title"));
-        Assert.Equal("按住 F9 说话", AppStrings.Get("mic.hold_hint"));
+        Assert.Equal("按住 F9 说话", AppStrings.Format("speech.hold", AsrConfigPayload.DefaultHotkey));
 
         // 产品中文名只定义一次：简体中文文案引用同一常量，其他语言界面显示英文名；窗口标题读 app.title，见 01 · 一句话定位。
         // 按语言显式取值，不依赖运行测试的机器是什么系统语言。
@@ -53,7 +53,8 @@ public sealed class AppShellAndSpeechM15Tests
     [InlineData(MainPage.TabSettings, "pine_ink")]
     public void HeadlessRendersShellOnboardingAndSettingsViewsWithExpectedBackground(string tab, string themeMode)
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast M1.5", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
@@ -102,6 +103,7 @@ public sealed class AppShellAndSpeechM15Tests
     [Fact]
     public async Task RuntimeEncryptsConfigsRestoresSampleCourseAndDictationDegradesGracefully()
     {
+        using var culture = AppStrings.PushScopedCulture("zh-Hans");
         var dir = Directory.CreateTempSubdirectory("learnfast-m15-rt-");
         try
         {
@@ -133,7 +135,8 @@ public sealed class AppShellAndSpeechM15Tests
             var micRes = runtime.Dictation.RefreshAvailability();
             Assert.False(micRes.IsAvailable);
             Assert.Equal(DictationState.Unavailable, runtime.Dictation.State);
-            Assert.Contains("麦克风", runtime.Dictation.StatusMessage, StringComparison.Ordinal);
+            Assert.Equal("mic_missing", runtime.Dictation.Diagnostic);
+            Assert.Contains("麦克风", DiagnosticLocalizer.Dictation(runtime.Dictation), StringComparison.Ordinal);
 
             // 4. 有麦克风但缺本地 sherpa-onnx 模型/运行库时同样给出清晰中文降级提示。
             var withMic = new DictationController(
@@ -141,7 +144,8 @@ public sealed class AppShellAndSpeechM15Tests
                 () => new AsrConfigPayload { ProviderType = "local", LocalModelDir = Path.Combine(dir.FullName, "no-model") });
             withMic.RefreshAvailability();
             Assert.Equal(DictationState.Unavailable, withMic.State);
-            Assert.Contains("sherpa-onnx", withMic.StatusMessage, StringComparison.Ordinal);
+            Assert.True(withMic.Diagnostic is "missing_asr_runtime" or "missing_asr_model");
+            Assert.Contains("sherpa-onnx", DiagnosticLocalizer.Dictation(withMic), StringComparison.Ordinal);
 
             // 5. 口述流式中间结果 → 术语纠偏 → 撤销。
             withMic.OnInterimSegment("参考脚");

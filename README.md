@@ -32,6 +32,8 @@
 > [!NOTE]
 > **v0.1.0 首发平台为 Linux x64。** 可以用内置示例课离线试用。自己生成课程时请配置文本模型，本地语音与向量检索的权重需另行安装。见[快速开始](#快速开始)和[验证范围](docs/verification/linux-0.1.0.md)。
 
+下文功能以 `main` 为准。**已下载 v0.1.0 的用户**若遇到窗口闪烁或滚动停住，可按[源码运行步骤](#从源码运行)使用包含修复的开发版。12 月 27 日的签名包保持原样。详见[后续改动与验证](docs/verification/linux-development-2026-12-28.md)。
+
 ## 界面预览
 
 采用**「画中浮墨 · 无框诗卷」**中国现代水印木刻风格，内置「宣纸晴岚（晴空桦林·湖心晨思）」与「松墨月岚（雪夜钟楼·疏枝暖灯）」两幅由 `AwA.Arc` 合成器动效实时驱动的全屏活画卷，控件化为轻透宣纸薄纱与水墨细线自然融于画中（以下图片均为 `AwAUI.Headless` 实机渲染图）：
@@ -110,6 +112,7 @@ dotnet run --project src/LearnFast.App
 - **首次启动**会进入引导向导，带你选好数据目录、配置文本模型与口述设置，并载入一门内置的示例课程。
 - **没有 API Key 也能先试**，设置环境变量 `LEARNFAST_FAKE_AI=1` 后，整个应用会切换到内置的模拟模型，不联网也能完整体验一遍流程。
 - **常用启动参数**包括 `--software`（强制开启软件渲染）、`--smoke-test`（无窗口自检，通过时返回退出码 `0`）和 `--ingest-worker`（供文档解析子进程内部调用）。
+- **桌面诊断**可用 `--trace-frames` 记录页面切换，或用 `--trace-timings` 查看每帧构建、布局、绘制与光栅化用时。软件模式默认减少背景动效，可在外观设置中调整。安装本地语音模型后可运行 `./LearnFast --speech-test` 自检。
 
 ### NativeAOT 发布与自检
 
@@ -125,9 +128,9 @@ artifacts/dist-linux-x64/LearnFast --smoke-test
 
 ## 当前状态
 
-Ubuntu 本机的 9 个工程构建零警告、零错误，284 项测试通过（128 项单元测试、156 项集成测试）。Linux NativeAOT 包含独立语音进程，主程序离线自检覆盖 7 项。详见 [Linux 验证记录](docs/verification/linux-0.1.0.md) 与 [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门)。
+2026-12-28，Ubuntu 上的 9 个工程构建零警告、零错误，688 项测试全部通过（183 项单元测试、505 项集成测试）。Linux NativeAOT 包含独立语音进程，主程序离线自检覆盖 7 项。参阅[开发版验收记录](docs/verification/linux-development-2026-12-28.md)、[正式版签名与验证](docs/verification/linux-0.1.0.md)和 [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门)。
 
-X11 窗口、快捷键、文件选择和隔离的钥匙串与音频设备已验证。Ubuntu CI 用真实权重验证了检索、识别与朗读。真人麦克风字错率、真实扫描件识别率、Wayland 与物理相机、真实学校账户、在线模型密钥和 200 页付费制课仍待验证。下表保留各阶段当时的验证记录。
+已在隔离的 Wayland、XWayland 和 X11 环境中检查窗口、快捷键和滚动，并用真实本地权重验证检索、语音识别与朗读。真人麦克风字错率、真实扫描件识别率、物理相机、学校账户、付费接口和 200 页付费生成仍待验证。下表保留各阶段当时的验证记录。
 
 ### 里程碑与验证报告
 
@@ -139,14 +142,16 @@ X11 窗口、快捷键、文件选择和隔离的钥匙串与音频设备已验�
 | 二期 M2.2 | 增量修改课程、三方合并撤销、版本历史、多行输入框、全局快捷键 | 完成 | [M2.2](docs/verification/m2-2-report.md) |
 | 二期 M2.3–M2.4 | 错题本、学习统计、五种新题型与练习模板、本地朗读、录音离线转写、增强模型、`.lfpack` 分享 | 完成 | [M2.3/M2.4](docs/verification/m2-3-m2-4-report.md) |
 | 界面语言 | 简体中文、日本語、한국어、English，界面文案已全部收入多语言表 | 完成 | [多语言](docs/verification/i18n-cjk-en-report.md) · [文案整理](docs/verification/m3-1-m3-2-report.md) |
-| 三期 M3.1–M3.2 | Moodle 与 Canvas 只读同步、学习日历、笔记与试卷导出、CSV 与 Anki 导出、FSRS 参数拟合 | 完成（真实账号联调待做） | [M3.1/M3.2](docs/verification/m3-1-m3-2-report.md) |
+| 三期 M3.1–M3.2 | Linux 通过浏览器下载并手动导入 Moodle 与 Canvas 资料、学习日历、笔记与试卷导出、CSV 与 Anki 导出、FSRS 参数拟合 | 完成（真实账号联调待做） | [M3.1/M3.2](docs/verification/m3-1-m3-2-report.md) |
 | Android 适配与响应式布局 | 手机、平板、桌面三形态自适应、返回栈、滑动复习、切后台自动保存、快照式课程历史 | 代码完成（未装 Android 工作负载，未编译 APK） | [Android](docs/verification/android-responsive-report.md) |
 | CI 与发布打包 | GitHub Actions CI、AVX2 / 无 AVX2 双分发包、许可清单与原文内嵌、诊断本地化、原生文件对话框 | 完成 | [自动化验证](docs/verification/automated-completion-report.md) · [离线加固](docs/verification/offline-hardening-report.md) |
 | 全面代码评审与优化 | 统一外网地址校验、路径沙箱加固、并发与原子写入修复、关键路径性能优化 | 完成 | [代码评审](docs/verification/code-review-and-optimization-report.md) |
-| 水印木刻艺术界面与动效 | 「画中浮墨·无框诗卷」双主题活画卷、去框宣纸薄纱融合、原创矢量插画与 `AwA.Arc` 物理弹簧/呼吸动效 | 完成（无头实机渲染与隔帧动态验证通过；真实 GPU 窗口手测待做） | [界面设计](docs/verification/ui-alignment-redesign-report.md) |
+| 桌面界面与动效 | 双主题插画、动态背景、水彩课程与长资料列表 | 已核对关键帧，并在 Intel GPU 与软件模式下实测窗口滚动 | [界面设计](docs/verification/ui-alignment-redesign-report.md) · [Linux 复测](docs/verification/linux-development-2026-12-28.md) |
 | 本地模型 | 六类模型下载到 `models/` 并逐个核验；嵌入、重排与 Silero VAD 已接入应用并实测通过 | 检索、VAD 与独立语音进程已接入 | [本地模型](docs/verification/local-models-report.md) |
 
 ## 本地模型
+
+开发版可在设置中按需下载，或选择已下载的本地模型目录导入。安装程序会核验固定版本与文件摘要。下面也保留手动部署的目录结构。
 
 > [!NOTE]
 > **本地嵌入（BGE Small INT8）、本地重排（BGE Reranker Base INT8）与 Silero VAD 已接入应用与设置页。** 为守住 G7 纯词法基线，向量嵌入与重排默认关闭；当本地 `models/` 目录就绪时，可在设置页一键切换为本地混合检索与重排（实时生效）。Linux 包中的 `speech/` 提供 `sherpa-onnx` 运行库和独立解码进程，支持 Zipformer、SenseVoice 与 Kokoro。
@@ -193,7 +198,7 @@ docs/                         架构文档、验证报告、研讨记录、参�
 | 组件 | 版本 | 用途 | 许可 |
 |---|---|---|---|
 | .NET SDK | 11.0.101 | 运行时与 NativeAOT | 工具链 |
-| AwAUI | 0.3.27 | 自绘界面、离屏后端、SVG | MIT |
+| AwAUI | 0.3.28 | 自绘界面、离屏后端、SVG | MIT |
 | AwA.Arc | 0.3.11 | Markdown、Mermaid、公式 | MIT |
 | RaTeX | 1.0.0 | 公式排版原生库 | MIT |
 | Microsoft Agent Framework | 1.29.0 | Harness、Workflows、检查点 | MIT |

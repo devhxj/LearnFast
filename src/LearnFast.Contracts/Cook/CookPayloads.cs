@@ -21,6 +21,8 @@ public sealed record AgentRunOutcome
     public int TruncatedToolCallsRejected { get; init; }
     public int ContextTrimCount { get; init; }
     public string? ErrorMessage { get; init; }
+    /// <summary>供应商通过 Retry-After 给出的最短等待时间，仅限流结果使用。</summary>
+    public TimeSpan? RetryAfter { get; init; }
 }
 
 /// <summary>MAF 工作流阶段检查点中持久化的最小状态。</summary>

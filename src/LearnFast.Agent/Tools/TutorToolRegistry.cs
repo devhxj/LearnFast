@@ -4,8 +4,10 @@ using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Tutor;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Calendar;
 using LearnFast.Core.Security;
 using LearnFast.Core.Tutor;
+using LearnFast.Core.Validation;
 using Microsoft.Extensions.AI;
 
 namespace LearnFast.Agent.Tools;
@@ -181,11 +183,20 @@ public static class TutorToolRegistry
             return Reject("invalid_topic_id", ex.Message);
         }
 
-        var selfCheck = gradingEngine.SelfCheckAnswerKey(dto.Exercise);
-        if (selfCheck.Outcome != LearnFastDomainConstants.GradingOutcomes.Correct)
+        // 写作工具和导师共用答案自检、结构、题型和引用规则。提示里的编号不能替代本轮实际读取的证据。
+        var citations = session.AllowedCitationsSnapshot();
+        var manifest = new CourseManifestPayload
         {
-            return Reject("answer_self_check_failed", $"答案自检未通过（{selfCheck.DiagnosticCode}）：{selfCheck.Feedback}");
-        }
+            Id = "turn", Title = string.Empty,
+            Citations = citations.ToDictionary(kv => kv.Key, kv => new CitationPayload
+            {
+                SourceId = kv.Value.SourceId, Locator = kv.Value.Locator, Quote = kv.Value.Quote
+            }, StringComparer.Ordinal)
+        };
+        var validation = new CourseValidator(gradingEngine).ValidateDraft(manifest,
+            new() { TopicId = dto.TopicId, Exercises = [dto.Exercise] },
+            citations.Keys.ToHashSet(StringComparer.Ordinal), DraftPart.Exercises, null);
+        if (!validation.IsValid) return Reject(validation.Issues[0].Code, validation.Issues[0].Message);
 
         var title = string.IsNullOrWhiteSpace(dto.Title) ? $"保存新练习到主题 {dto.TopicId}" : dto.Title;
         var summary = string.IsNullOrWhiteSpace(dto.Summary) ? dto.Exercise.Prompt : dto.Summary;
@@ -236,10 +247,7 @@ public static class TutorToolRegistry
             return Reject("invalid_memory", "记忆内容不能为空。");
         }
 
-        var validLayer = dto.Layer is LearnFastDomainConstants.MemoryLayers.Preference
-            or LearnFastDomainConstants.MemoryLayers.CourseNote
-            or LearnFastDomainConstants.MemoryLayers.ShortTermFocus;
-        if (!validLayer)
+        if (!MemorySelectionPolicy.IsKnownLayer(dto.Layer))
         {
             return Reject("invalid_layer", $"不支持的记忆层：{dto.Layer}");
         }
@@ -275,7 +283,7 @@ public static class TutorToolRegistry
     public static string AcceptGoalProposal(TutorGoalProposalDto? dto, TutorToolSession session)
     {
         if (dto is null
-            || !DateOnly.TryParseExact(dto.ExamDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _))
+            || StudyDate.Parse(dto.ExamDate) is null)
         {
             return Reject("invalid_exam_date", "考试日期须为 ISO 日期格式（例如 2027-05-20）。");
         }

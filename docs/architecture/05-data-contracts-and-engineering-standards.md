@@ -4,36 +4,38 @@
 
 ## 文件与数据库
 
-配置目录和数据目录分开。Windows 下默认分别是 `%APPDATA%\LearnFast` 和 `%LOCALAPPDATA%\LearnFast`，其他平台按 .NET 的 `ApplicationData` 和 `LocalApplicationData` 解析。配置目录里的 `config.json` 指向实际数据目录。
+配置目录和数据目录分开。Ubuntu 遵循 XDG，默认分别为 `~/.config/LearnFast` 和 `~/.local/share/LearnFast`。Windows 下默认分别是 `%APPDATA%\LearnFast` 和 `%LOCALAPPDATA%\LearnFast`。配置目录里的 `config.json` 指向实际数据目录。
 
 | 相对配置目录的路径 | 用途 |
 |---|---|
 | `config.json` | 指向实际数据目录 |
-| `app_settings.json` | 当前选用的模型、审批模式、并发数 |
+| `app_settings.json` | 审批模式、并发数、每日学习预算、OCR 模式与引擎配置 |
+| `onboarding.json` | 首次引导步骤与完成状态 |
 | `ui-theme.json` | 明暗模式、配色、行距、动效档位 |
 | `llm/config.enc` | 文本模型的供应商与模型配置，按敏感数据处理 |
+| `tutor_model/config.enc` | 导师单独选用的文本模型，未指定时跟随课程模型 |
 | `embedding/config.enc` | 向量服务配置 |
-| `rerank.enc` | 重排配置 |
+| `rerank/config.enc` | 重排配置。读取时兼容旧文件 `rerank.enc` |
 | `enhancers/config.enc` | 增强模型配置 |
 | `asr/config.enc` | 语音输入配置：语言、快捷键、模型目录，在线模式下的密钥 |
-| `models/bge-reranker-base-int8/` | 按需下载的重排模型 |
 
 开发机上，各类本地模型统一放在仓库根目录的 `models/`（不入库），目录布局、固定版本、校验值与许可核对见[本地模型验证报告](../verification/local-models-report.md)。
 
 | 相对数据目录的路径 | 用途 |
 |---|---|
+| `models/<模型目录>/` | 自动发现与显式安装的本地权重、词表和语音数据。显式指定的外部目录独立管理 |
 | `library.json` | 课程库索引 |
 | `Courses/<courseId>/course.json` | 课程清单与元数据（主题索引、考试信息、模拟考蓝图、术语表、公式表、引用索引、来源标记 `origin`） |
 | `Courses/<courseId>/topics/<topicId>.json` | 单个主题的课、题、卡与练习模板（默认按主题拆分，便于并行落盘、渐进可用与三方合并） |
 | `Courses/<courseId>/sources/<sourceId>/source.json` | 单份资料的原始哈希、抽取文本、识别框、公式/图示区域与页级确认状态 |
-| `Courses/<courseId>/sources/<sourceId>/` | 原始资料副本、页图与裁剪出的图示素材 |
+| `Courses/<courseId>/sources/<sourceId>/` | `raw/` 下按内容摘要保存原件，`pages/` 保存页图，`crops/` 保存图示选区 |
 | `Courses/<courseId>/assets/` | 插画、生成的 SVG、位图素材 |
 | `Courses/<courseId>/progress.json` | 学习进度与答题记录 |
 | `Courses/<courseId>/reviews.json` | FSRS 调度状态 |
 | `Courses/<courseId>/reviews.jsonl` | 复习日志，只追加 |
 | `Courses/<courseId>/exams/` | 模拟考的实例与报告 |
 | `Courses/<courseId>/index.sqlite` | 检索索引 |
-| `Courses/<courseId>/runs/<runId>/` | 做熟运行的事件日志、检查点、用量 |
+| `Courses/<courseId>/runs/<runId>/` | 课程生成任务的事件日志、检查点、用量 |
 | `Courses/<courseId>/.git/` | 版本历史 |
 | `tts-cache/` | 本地生成的朗读音频缓存 |
 
@@ -41,7 +43,7 @@
 - `.enc` 敏感配置文件采用带魔数头、`schema_version` 与随机 96 位 Nonce 的 `AES-256-GCM` 认证加密；主密钥经 AwAUI 平台安全存储接口由系统级凭据库（Windows DPAPI、macOS Keychain、Linux Secret Service）保护，不在代码、注册表、日志或导出包中落盘明文。
 - 所有持久化 JSON（含课程清单、主题文件、`source.json`、`progress.json`、`reviews.json`、`app_settings.json`、`ui-theme.json` 及二期记忆文件）均带 `schema_version`。
 - **单写者约定。** `--ingest-worker` 读取子进程只返回抽取结果，课程包与 `index.sqlite` 由主进程独占写入。
-- 迁移数据目录先复制，保留来源并写清单。用户确认结果之前不删除源目录。
+- 迁移到用户选择的空目录，逐文件复制后回读并核对摘要，最后切换配置指针。保留源目录和外部模型目录。清除操作只针对预览中确认的内容，崩溃恢复先检查同名冲突。个人学习备份与分享包各有单独范围。备份可能含原始资料和学习记录，需按未加密的私人文件保存。
 - 持久化的 JSON 字段名用 snake_case，与 novelist 一致。界面上的中文显示名称在界面层映射。
 - 数据库结构变更要验证旧数据与关联。升级时在同一个事务里先备份旧表再变更。
 - 模型运行期间不持有 SQLite 写事务。
@@ -129,7 +131,8 @@
 | 主题状态 | `empty`（空）、`draft`（草稿）、`ready`（就绪，可先学）、`needs_review`（超限待人工处理） |
 | 来源标记 | `origin` 取 `local` 或 `external`。导入 `.lfpack` 时强制设为 `external`，不随再次导出传播 |
 | 引用 | 内容块、题、卡通过 `refs` 指向 `citations` 的编号，每个引用指向一份资料里的一个位置，可附简短原文摘录 `quote` |
-| 定位 | `page` 用于 PDF 和图片，可带区域框；`slide` 用于 PPTX，可带形状；`time` 用于字幕来源，带起止秒数；`web` 用于网页，带地址和锚点 |
+| 定位 | `page` 用于文档和图片，`slide` 用于 PPTX，`time` 用于字幕和音频的时间段。网页的 `source_kind` 为 `web`，定位类型为 `url`，带公开地址、段号和稳定锚点 |
+| 封面 | 可选的 `cover_sha256` 指向 `assets/lf-cover-<64 位小写十六进制摘要>.png`。摘要含 `sha256:` 前缀。先解码并重编码 PNG 去除元数据，边长上限 2,048 像素，显示用缩略图长边上限 512 像素。未采用时不保存候选图或提示词。已保存图片损坏时阅读回退本地插画，分享须先通过完整性校验 |
 | 复核状态 | `verified` 独立解答一致；`corrected` 裁判修正过答案；`disputed` 无法裁决，标为待用户确认；`pending` 尚未复核。附题目指纹 `fingerprint`，`disputed` 的题不进入模拟考 |
 | 标识 | 主题、课、题、卡的编号在课程内唯一，生成后不再改变，进度和复习记录靠它关联 |
 
@@ -137,10 +140,12 @@
 
 ### 资料与读取检查（`source.json`）
 
-- **资料种类 `source_kind`。** 一期支持 `pdf`、`image`、`pptx`、`subtitle`、`topic_seed`（零资料启动生成的课程目标种子页）；二期扩展 `docx`、`audio`、`web`；三期扩展 `lms_file`（带只读平台来源与 `trust_level`）。
-- **页状态 `status`。** `pending_check`（待用户确认）、`confirmed`（已确认，可进入索引与做熟）、`excluded`（用户手动排除）、`pending_ocr`（扫描页待 OCR）、`failed`（单页解析失败）。
+- **资料种类 `source_kind`。** 按 `LearnFastDomainConstants.SourceKinds` 区分 `pdf`、`image`、`pptx`、`docx`、`audio`、`subtitle`、`text`、`topic_seed`、`web`、`flashcards` 和 `lms_file`。网页使用去掉查询和片段的 `source_url` 与离线段落快照，重开时不请求网页。
+- **原件。** 可选的 `original` 和音视频的 `companion_subtitle` 各保存扩展名与带前缀的内容摘要。原始文件名仅用于显示。读取与识别使用同一份快照，保存时先提交不可变原件，再更新清单。仓储在本机判断原件可用性，外部 JSON 不得替代文件校验。
+- **页状态 `status`。** `pending_check`（待用户确认）、`confirmed`（已确认，可用于建立索引和生成课程）、`excluded`（用户手动排除）、`pending_ocr`（扫描页待 OCR）、`failed`（单页解析失败）。
 - **确认失效规则。** `source.json` 记录原文件字节的 `raw_sha256` 以及确认完成时的 `confirmed_raw_sha256`；当检测到原文件变化时，受影响页自动退回 `pending_check`，引用该页的单元复用键随之失效。
 - **页内区域。** 每页包含 `lines`（文字、归一化矩形框 `[x, y, w, h]`、OCR 置信度、是否经模型纠错或人工改写）、`formula_regions`（框坐标、人工或模型补填的 `latex`）与 `figure_regions`（框坐标、裁剪图路径、`caption`）。
+- **识别与编辑。** `recognition` 可记录方向、置信度、是否旋转或展平、版面与表格数量、回退状态及引擎。框坐标都基于保存后的同一张页图。排除页用 `status_before_exclusion` 保留先前状态，恢复后仍需核对。校对原文、公式或图注后重新确认，失效的候选结果不能写回。
 
 ### 一期内容块类型（`step` 元素）
 
@@ -182,7 +187,7 @@
 
 ## 检索数据库结构（`index.sqlite`）
 
-每门课独立一个 SQLite 文件，开启 WAL 模式；做熟模型运行期间绝不持有写事务：
+每门课独立一个 SQLite 文件，开启 WAL 模式；课程生成模型运行期间绝不持有写事务：
 
 | 表名 | 主要字段 | 说明 |
 |---|---|---|
@@ -193,18 +198,18 @@
 
 重建索引时在单个写事务内写入新数据并更新 `index_meta`，中途取消或异常即整事务回滚，旧索引保持可读。
 
-## 做熟运行
+## 课程生成任务
 
 `runs/<runId>/` 下有四个文件。
 
 | 文件 | 内容 |
 |---|---|
 | `run.json` | 课程规模、预算、启动时的能力档位、提示词版本、算法版本、结束原因 `end_reason` |
-| `events.jsonl` | 全部做熟事件，按序号追加 |
+| `events.jsonl` | 全部课程生成事件，按序号追加 |
 | `checkpoints/` | 各阶段的检查点 |
 | `usage.json` | 按角色汇总的请求数、Token 数、折算金额和单价来源（`user` / `provider_catalog` / `builtin_table` / `unknown`；未知单价不记 0） |
 
-每个单元的状态有五种：待处理、进行中、已完成、失败、待人工处理。失败和待人工处理的单元在做熟面板里单独列出。运行结束原因区分 `completed`、`max_iterations`、`timeout`、`cancelled`、`rate_limited`、`failed`（前四项不是错误）。
+每个单元的状态有五种：待处理、进行中、已完成、失败、待人工处理。失败和待人工处理的单元在课程生成进度页中单独列出。运行结束原因区分 `completed`、`max_iterations`、`timeout`、`cancelled`、`rate_limited`、`failed`（前四项不是错误）。
 
 ## 事件与审批
 
@@ -212,7 +217,7 @@
 
 | 频道 | 载荷要点 | 接收方应做的事 |
 |---|---|---|
-| `cook:started` | 运行编号、课程编号、能力档位 | 做熟面板用运行编号绑定本次运行 |
+| `cook:started` | 运行编号、课程编号、能力档位 | 课程生成进度页用运行编号绑定本次运行 |
 | `cook:stage` | 运行编号、阶段、状态、计数 | 更新阶段进度 |
 | `cook:progress` | 运行编号、序号、阶段、单元类型（课/练/题）与编号、主题编号、单元状态与主题状态（就绪时为 `ready`） | 更新主题卡片的进度，待人工处理的单独标出；主题就绪后开放「先学」 |
 | `cook:agent:{runKey}` | 序号、种类（正文、推理、工具调用、工具结果、用量） | 先核对运行与单元，再按序号追加到对应的卡片 |
@@ -234,9 +239,9 @@
 |---|---|
 | 课程内容、引用定位、题型、内容块类型 | `LearnFast.Contracts/Course/CoursePayloads.cs` |
 | 资料、资料页、读取状态 | `LearnFast.Contracts/Ingest/IngestPayloads.cs` |
-| 做熟运行、单元状态、预算 | `LearnFast.Contracts/Cook/CookPayloads.cs` |
+| 课程生成任务、单元状态、预算 | `LearnFast.Contracts/Cook/CookPayloads.cs` |
 | 文本模型、向量、重排、语音输入、语音合成、增强模型的配置 | `LearnFast.Contracts/App/` 下的对应文件 |
-| 做熟事件 | `LearnFast.Contracts/Events/CookEventPayloads.cs` |
+| 课程生成事件 | `LearnFast.Contracts/Events/CookEventPayloads.cs` |
 | 领域常量：题型、块类型、绘图原语、判分五态、主题状态、结束原因、动作词、单价来源、读取状态（含 `pending_ocr`）、信任级别、编号规则 | `LearnFast.Contracts/LearnFastDomainConstants.cs` |
 
 - 事件载荷是强类型对象，在所属层的源生成 `JsonSerializerContext` 里注册。
@@ -247,16 +252,17 @@
 
 `CourseValidator.ValidateNextTopic` 逐主题核对同一课程内的课次、题目、卡片编号。并行草稿不预占编号，只有通过校验的主题才在串行装配时占用编号。导入闪卡和外部课包同样检查跨主题冲突。
 
-`.lfpack` 的声明与实际条目须一一对应，大小、摘要和进度开关须匹配。导入时先在同一文件系统的暂存目录中验证内容、标记外部来源并建立索引，再移动到目标目录。失败时丢弃暂存目录。保留未知块和字段，允许分享只含引用摘录的课包。导出遍历跳过符号链接。
+`.lfpack` 的声明与实际条目须一一对应，大小、摘要和分享范围须匹配。附带资料和学习进度是两个独立开关，默认均关闭。前者包括原件及字幕，后者包括模考作答。导入时先在同一文件系统的暂存目录中验证内容、标记外部来源并建立索引，再移动到目标目录。失败时丢弃暂存目录。保留未知块和字段，允许分享只含引用摘录的课包。导出遍历跳过符号链接。
 
 ## 构建配置与源生成序列化
 
 - **工具链与包版本锁定。** 仓库根目录放置 `global.json`（锁定 .NET SDK `11.0.101`）、`Directory.Build.props`（统一 `TargetFramework=net11.0`、`Nullable=enable`、`ImplicitUsings=enable`、`IsAotCompatible=true`、`Deterministic=true`、`InvariantGlobalization=false`）和 `Directory.Packages.props`（启用 Central Package Management 和 `CentralPackageTransitivePinningEnabled` 锁定直接与传递依赖，禁止浮动版本号）。
-- **分层源生成 JSON 上下文。** 禁止反射式 `JsonSerializer` 调用，按层固定四个 `JsonSerializerContext`（统一 `JsonKnownNamingPolicy.SnakeCaseLower`，读取开启容错与注释跳过，写出保持确定性字段顺序）：
+- **分层源生成 JSON 上下文。** 产品代码使用源生成的 `JsonSerializerContext`，持久化字段名采用 `JsonKnownNamingPolicy.SnakeCaseLower`，写出保持确定性字段顺序。
   - `ContractsJsonContext`（`LearnFast.Contracts`）：课程包、资料、进度、复习、考试、配置与事件总线全部跨层契约。
-  - `InfrastructureJsonContext`（`LearnFast.Infrastructure`）：内部检查点存储、单价目录、本地缓存清单与子进程内部帧。
+  - `InfrastructureJsonContext`（`LearnFast.Infrastructure`）负责内部检查点存储、单价目录与本地缓存清单。
+  - `IngestIpcJsonContext`（`LearnFast.Infrastructure`）负责读取子进程的消息帧及请求和结果载荷。
   - `AgentToolJsonContext`（`LearnFast.Agent`）：所有代理工具入参 Schema 与 `submit_*` 草稿载荷。
-  - `AppUiJsonContext`（`LearnFast.App`）：窗口布局快照与本地界面偏好。
+  - `AppUiJsonContext`（`LearnFast.UI`）负责窗口布局快照。
 
 ## 界面、资源与 NativeAOT
 
@@ -271,7 +277,7 @@
 
 ## 第三方许可
 
-Linux 使用系统提供的 Zenity、libsecret、ALSA 工具、xdg-open 和 FFmpeg。发布工具按两个可执行工程的 Linux 还原图生成第三方声明。仅声明 SPDX 表达式的包引用共享许可正文，保留各自的版权元数据。模型权重、词典和音色不进入分发包。
+Linux 使用系统提供的 Zenity、libsecret、ALSA 工具、xdg-open 和 FFmpeg。发布工具按两个可执行工程的 Linux 还原图生成第三方声明。仅声明 SPDX 表达式的包引用共享许可正文，保留各自的版权元数据。包内含 OCR 与文档模型，检索和语音权重、词典和音色另装。
 
 Windows 的独立课件浏览窗口使用 Microsoft.Web.WebView2 1.0.4443.33 包内的 Win32 头文件和静态加载器，BSD-3-Clause，打包工具自动附带该包的 LICENSE.txt 与 NOTICE.txt。浏览器运行时由 Windows 提供。音视频读取调用系统 Media Foundation，不分发外部解码器。
 

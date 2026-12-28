@@ -130,11 +130,15 @@ public sealed class MafCookRoleRunner : ICookRoleRunner
         }
         catch (Exception ex)
         {
+            var failure = RoleFailure.FromException(ex);
+            onEvent?.Invoke(new(request.RunId, request.RunKey, Interlocked.Increment(ref sequence),
+                "end", failure.EndReason, EndReason: failure.EndReason));
             return new AgentRunOutcome
             {
                 RunId = request.RunId,
                 RunKey = request.RunKey,
-                EndReason = LearnFastDomainConstants.RunEndReasons.Failed,
+                EndReason = failure.EndReason,
+                RetryAfter = failure.RetryAfter,
                 FinalText = textBuilder.ToString(),
                 IterationsUsed = toolCallRounds,
                 InputTokens = guarded.InputTokens,
@@ -143,7 +147,7 @@ public sealed class MafCookRoleRunner : ICookRoleRunner
                 ToolCallsExecuted = toolCallsExecuted,
                 TruncatedToolCallsRejected = guarded.TruncatedToolCallsRejected,
                 ContextTrimCount = guarded.ContextTrimCount,
-                ErrorMessage = ex.Message
+                ErrorMessage = failure.Message
             };
         }
     }

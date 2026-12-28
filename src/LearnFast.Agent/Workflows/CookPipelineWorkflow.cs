@@ -7,7 +7,7 @@ using Microsoft.Agents.AI.Workflows.Checkpointing;
 namespace LearnFast.Agent.Workflows;
 
 /// <summary>
-/// 正式做熟阶段 MAF 工作流：规划摘要 → 人工大纲确认暂停点（<see cref="RequestPort"/>）→ 确认放行检查点。
+/// 正式课程生成阶段 MAF 工作流：规划摘要 → 人工大纲确认暂停点（<see cref="RequestPort"/>）→ 确认放行检查点。
 /// </summary>
 /// <remarks>
 /// 与 <see cref="CookSmokeWorkflow"/> 遵循相同的 NativeAOT 序列化与句柄释放约束：

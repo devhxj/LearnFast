@@ -139,6 +139,9 @@ public sealed class ReleaseFeatureTests
         foreach (short value in new short[] { 5, 1, 4, 4, -4, -6, 300, 0 }) writer.Write(value);
         writer.Write("JUNK"u8);
         writer.Write(0);
+        var last = wave.Position;
+        Assert.Equal(4d / 32000, WavePcmReader.DurationSeconds(wave));
+        Assert.Equal(last, wave.Position);
         wave.Position = 0;
         using var pcm = WavePcmReader.Open(wave);
         using var result = new MemoryStream();
@@ -146,6 +149,7 @@ public sealed class ReleaseFeatureTests
         Assert.Equal(new byte[] { 3, 0, 251, 255 }, result.ToArray());
         wave.SetLength(55);
         wave.Position = 0;
+        Assert.Null(WavePcmReader.DurationSeconds(wave));
         Assert.Throws<InvalidDataException>(() => WavePcmReader.Open(wave));
     }
 }

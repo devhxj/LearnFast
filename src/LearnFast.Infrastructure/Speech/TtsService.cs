@@ -67,12 +67,20 @@ public sealed partial class TtsService : ITtsService, IDisposable
     }
 
     public string CacheDirectory => _cacheDirectory;
+    /// <summary>数据清理只认本服务实际写出的 SHA-256 音频文件名，保留同目录的其他文件。</summary>
+    internal static bool IsCacheFile(string name) =>
+        name.EndsWith(".audio", StringComparison.Ordinal) && name.Length == 64 + ".audio".Length &&
+        name.AsSpan(0, 64).IndexOfAnyExcept("0123456789abcdef") < 0;
     public int CacheHits => Volatile.Read(ref _cacheHits);
     public int CacheMisses => Volatile.Read(ref _cacheMisses);
 
-    public string ComputeCacheKey(string text, string voice, double speed)
+    public const double MinSpeed = 0.5;
+    public const double MaxSpeed = 2.0;
+
+    public string ComputeCacheKey(string text, string voice, double speed) => ComputeCacheKey(_configProvider(), text, voice, speed);
+
+    private static string ComputeCacheKey(EnhancerProviderCardPayload cfg, string text, string voice, double speed)
     {
-        var cfg = _configProvider();
         var canonical = $"wav|{cfg.Endpoint}|{cfg.LocalModelDir}|{cfg.ProviderType.ToLowerInvariant()}|{cfg.Model ?? "default"}|{voice}|{speed.ToString("F2", CultureInfo.InvariantCulture)}|{text}";
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
@@ -94,9 +102,10 @@ public sealed partial class TtsService : ITtsService, IDisposable
             throw new TtsUnavailableException("empty_text", "无可朗读文本。");
         }
 
-        var clampedSpeed = Math.Clamp(speed, 0.5, 2.0);
+        if (!double.IsFinite(speed)) throw new ArgumentOutOfRangeException(nameof(speed));
+        var clampedSpeed = Math.Round(Math.Clamp(speed, MinSpeed, MaxSpeed), 2);
         var effectiveVoice = string.IsNullOrWhiteSpace(voice) ? (cfg.Voice ?? "zh_default") : voice;
-        var key = ComputeCacheKey(text.Trim(), effectiveVoice, clampedSpeed);
+        var key = ComputeCacheKey(cfg, text.Trim(), effectiveVoice, clampedSpeed);
         var cachePath = Path.Combine(_cacheDirectory, $"{key}.audio");
 
         if (File.Exists(cachePath))

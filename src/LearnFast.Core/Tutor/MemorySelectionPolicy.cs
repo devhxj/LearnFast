@@ -14,6 +14,9 @@ public static partial class MemorySelectionPolicy
 {
     public const int DefaultMaxChars = 1800;
 
+    public static bool IsKnownLayer(string? layer) => layer is LearnFastDomainConstants.MemoryLayers.Preference
+        or LearnFastDomainConstants.MemoryLayers.CourseNote or LearnFastDomainConstants.MemoryLayers.ShortTermFocus;
+
     /// <summary>按确定性优先级与预算筛选本回合应注入提示词的记忆记录，并输出原因代码。</summary>
     public static MemorySelectionPreviewPayload Select(
         IReadOnlyList<MemoryEntryPayload> entries,

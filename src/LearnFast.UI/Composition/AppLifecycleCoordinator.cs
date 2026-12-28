@@ -5,7 +5,7 @@ using LearnFast.Core.Abstractions;
 namespace LearnFast.App.Composition;
 
 /// <summary>
-/// 跨平台应用生命周期与低内存协调器：切后台时自动落盘未交卷模拟考草稿并暂停做熟任务，低内存时清理可重建预览缓存。
+/// 跨平台应用生命周期与低内存协调器：切后台时自动落盘未交卷模拟考草稿并暂停课程生成任务，低内存时清理可重建预览缓存。
 /// </summary>
 public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
 {
@@ -59,8 +59,7 @@ public sealed class AppLifecycleCoordinator : IAppLifecycleCoordinator
         {
             void PauseCook()
             {
-                cook.IsPaused = true;
-                cook.PauseReason = AppStrings.Get("lifecycle.paused_background");
+                cook.PauseForBackground(AppStrings.Get("lifecycle.paused_background"));
             }
 
             if (_uiDispatcher is not null)

@@ -49,7 +49,7 @@ public enum UiIconKind
 /// 彻底摆脱呆板黑框，以柔和水彩晕染光晕 + 轻盈彩墨笔触 + 朝气红日青峰与小猫头鹰书童为视觉核心，
 /// 全部基于 AwAUI.Svg 原生矢量与渐变原语生成（零 filter/mask/text，100% NativeAOT 兼容）。
 /// </summary>
-public static class WatercolorIllustrations
+public static partial class WatercolorIllustrations
 {
     private const int MaxCacheEntries = 256;
     private static readonly ConcurrentDictionary<string, SvgDocument> DocumentCache = new(StringComparer.Ordinal);
@@ -58,6 +58,7 @@ public static class WatercolorIllustrations
     public static void ClearCaches()
     {
         DocumentCache.Clear();
+        ClearFilmCache();
         WatercolorAtmosphereBackdrop.ClearCaches();
     }
 
@@ -108,34 +109,17 @@ public static class WatercolorIllustrations
     /// <summary>渲染柔和无黑框的水彩课本风格「单位圆与三角尺」教学插画（淡彩纸晕 + 明快红绿蓝向量 + 金星）。</summary>
     public static Node UnitCircleArt(ThemePalette p, double angleDegrees = 35.0, int widthPx = 280, int heightPx = 204)
     {
-        var snappedAngle = Math.Round(angleDegrees / 5.0) * 5.0;
-        var key = $"wc_uc_v2|{p.ModeId}|{snappedAngle.ToString("F0", CultureInfo.InvariantCulture)}";
-        var doc = GetOrParse(key, () => BuildWoodcutUnitCircleSvg(p, snappedAngle));
+        var doc = UnitCircleDocument(p, angleDegrees);
         return doc is not null
             ? new Svg(doc) { Width = widthPx, Height = heightPx }
             : new Div { Style = $"width: {widthPx}px; height: {heightPx}px; border-radius: 14px; background-color: {p.Paper};" };
     }
 
-    /// <summary>焦点只解析当前动画的图元或显式内置对象。旧课件缺少关联时仍展示旁白。</summary>
-    public static Node? FilmFrameArt(ThemePalette p, ContentBlockPayload block, FilmFrameState frame,
-        int widthPx = 280, int heightPx = 204)
+    private static SvgDocument? UnitCircleDocument(ThemePalette p, double angleDegrees)
     {
-        if (block.Scenes is not { Count: > 0 } scenes || (uint)frame.SceneIndex >= scenes.Count) return null;
-        var scene = scenes[frame.SceneIndex];
-        if (LessonContent.ResolveDiagram(block) is { } spec && spec.Primitives.Any(part => part.PartId == scene.Focus))
-        {
-            // 数学坐标的旋转方向与 SVG 的 y 轴方向相反。
-            var markup = DiagramSerializer.RenderToSvg(spec, BuiltinWatercolorObjects.ToCorePalette(p.ModeId),
-                scene.Focus, frame with { RotationDeg = -frame.RotationDeg });
-            return SvgDocument.TryParse(markup, out var doc, out _) && doc is not null
-                ? new Svg(doc) { Width = widthPx, Height = heightPx } : null;
-        }
-        if (block.Kind != LearnFastDomainConstants.AssetSourceKinds.Builtin || block.Variant != "unit_circle") return null;
-        var angle = scenes.Take(frame.SceneIndex + 1).LastOrDefault(s => s.Action == LearnFastDomainConstants.FilmActions.Spin)?.RotationDegrees ?? 0;
-        if (scene.Action == LearnFastDomainConstants.FilmActions.Spin && frame.SceneLocalFrame < frame.SceneTotalFrames - 1)
-            angle = frame.RotationDeg;
-        var scale = frame.Scale * (1.0 + 0.04 * frame.GlowIntensity);
-        return UnitCircleArt(p, angle, (int)Math.Round(widthPx * scale), (int)Math.Round(heightPx * scale));
+        var snappedAngle = Math.Round(angleDegrees / 5.0) * 5.0;
+        var key = $"wc_uc_v2|{p.ModeId}|{snappedAngle.ToString("F0", CultureInfo.InvariantCulture)}";
+        return GetOrParse(key, () => BuildWoodcutUnitCircleSvg(p, snappedAngle));
     }
 
     /// <summary>渲染无黑框圆融水彩晕染课本封面插画（晴空水彩晕 + 单位圆 + 朝阳 + 青山）。</summary>

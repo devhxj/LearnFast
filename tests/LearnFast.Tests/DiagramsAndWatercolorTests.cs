@@ -1,4 +1,5 @@
 using LearnFast.Core.Diagrams;
+using LearnFast.Contracts.Course;
 using LearnFast.Core.Validation;
 using LearnFast.Core.Watercolor;
 using Xunit;
@@ -41,6 +42,52 @@ public sealed class DiagramsAndWatercolorTests
         var deepResult = SvgProfileValidator.Validate($"<svg>{deepOpen}{deepClose}</svg>");
         Assert.False(deepResult.IsValid);
         Assert.Contains(deepResult.Issues, i => i.Code == "max_depth");
+    }
+
+    [Fact]
+    public void BoundsParametersAndAsymptotesAreHandledByTheSamePlotDefinition()
+    {
+        var old = new ContentBlockPayload { Type = "function_plot", Expression = "1/x", XMin = -2, XMax = 2 };
+        var reciprocal = FunctionPlot.Create(old)!.Draw()!;
+        var parts = reciprocal.Primitives.OfType<PolylinePrimitive>().ToList();
+        Assert.Equal(2, parts.Count);
+        Assert.NotEqual(parts[0].PartId, parts[1].PartId);
+        Assert.Equal(parts[0].SelectionId, parts[1].SelectionId);
+        Assert.Equal([parts[0].SelectionId!], DiagramSelection.Select(reciprocal, [parts[0].Points[0], parts[1].Points[0]], 1));
+        Assert.All(parts[0].Points, point => Assert.True(point.X < 0));
+        Assert.All(parts[1].Points, point => Assert.True(point.X > 0));
+        var adjustable = new ContentBlockPayload
+        {
+            Type = "function_plot", Expressions = ["a*x", "x^2"], XRange = [-1, 1], YRange = [-3, 3],
+            Parameters = [new("a", -2, 2, 1, 0.1)]
+        };
+        var plot = FunctionPlot.Create(adjustable)!;
+        var first = plot.Draw()!.Primitives.OfType<PolylinePrimitive>().First();
+        var inverted = plot.Draw(new Dictionary<string, double> { ["a"] = -1 })!.Primitives.OfType<PolylinePrimitive>().First();
+        Assert.Equal(-first.Points[0].Y, inverted.Points[0].Y, 8);
+        Assert.Null(plot.Draw(new Dictionary<string, double> { ["a"] = 3 }));
+        Assert.Null(FunctionPlot.Create(adjustable with { XMin = 0 }));
+        Assert.Null(FunctionPlot.Create(adjustable with { YRange = [1, 1] }));
+        Assert.Null(FunctionPlot.Create(adjustable with { Parameters = [new("x", 0, 1, 0, 0.1)] }));
+        Assert.Null(FunctionPlot.Create(adjustable with { Parameters = [new("a", 0, 1, 0, 0)] }));
+        Assert.Null(FunctionPlot.Create(adjustable with { Parameters = [] }));
+        Assert.Null(FunctionPlot.Create(adjustable with { Parameters = [new("a", 0, 2, 1, double.Epsilon)] }));
+        Assert.True(SvgProfileValidator.Validate(DiagramSerializer.RenderToSvg(plot.Draw()!, WatercolorPalette.WarmPaper)).IsValid);
+    }
+
+    [Fact]
+    public void DiagramPicksOnlyNamedPartsOnTheStrokeOrInsideTheLoop()
+    {
+        var spec = new DiagramSpec("test",
+        [
+            new CirclePrimitive(0, 0, 4) { PartId = "center" },
+            new CirclePrimitive(0, 0, 7),
+            new LinePrimitive(15, 5, 15, 25) { PartId = "line" }
+        ]);
+        Assert.Equal(["line"], DiagramSelection.Select(spec, [(15, 8)], 1));
+        Assert.Empty(DiagramSelection.Select(spec, [(8, 0)], 1));
+        Assert.Equal(["center"], DiagramSelection.Select(spec, [(-10, -10), (10, -10), (10, 10), (-10, 10), (-10, -10)], 1));
+        Assert.Empty(DiagramSelection.Select(spec, [(-10, -10), (10, -10), (10, 10), (-10, 10)], 1));
     }
 
     [Fact]

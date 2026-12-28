@@ -8,6 +8,13 @@ namespace LearnFast.App.UI.Styles;
 /// </summary>
 public static class UiDesignTokens
 {
+    /// <summary>正文行高仅影响段落和提示框。CSS 数字固定用小数点，保留旧配置中的有效自定义数值。</summary>
+    public static readonly IReadOnlyList<double> ReadingHeights = [1.4, LearnFast.Contracts.App.UiThemePayload.DefaultLineHeight, 1.9, 2.2];
+    public static double ResolveReadingHeight(double height) => double.IsFinite(height)
+        ? Math.Clamp(height, ReadingHeights[0], ReadingHeights[^1]) : LearnFast.Contracts.App.UiThemePayload.DefaultLineHeight;
+    public static string ReadingLineHeight(double height) =>
+        ResolveReadingHeight(height).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
     public const int SpaceXs = 4;
     public const int SpaceSm = 8;
     public const int SpaceMd = 12;

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LearnFast.Contracts.Course;
 
 namespace LearnFast.Contracts.Learning;
 
@@ -10,6 +11,8 @@ public sealed record ProgressPayload
     public Dictionary<string, ConceptStatePayload> ConceptStates { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, TopicMasteryPayload> TopicMastery { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, MistakeEntryPayload> MistakeBook { get; init; } = new(StringComparer.Ordinal);
+    /// <summary>按主题保留最近的有效首答，供重启后的自适应选题使用。格式错误和自由浏览不写入。</summary>
+    public Dictionary<string, PracticeHistoryPayload> PracticeHistory { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> DailyStudySeconds { get; init; } = new(StringComparer.Ordinal);
     public string? LastTopicId { get; init; }
     public string? LastLessonId { get; init; }
@@ -20,6 +23,9 @@ public sealed record ProgressPayload
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
+
+/// <summary>最近题号按最早到最新排列，只保留小窗口，不存用户答案。</summary>
+public sealed record PracticeHistoryPayload(IReadOnlyList<string> ExerciseIds, bool LastCorrect, int LastDifficulty);
 
 /// <summary>分步引导学习下单个概念的掌握进度。</summary>
 public sealed record ConceptStatePayload
@@ -47,6 +53,8 @@ public sealed record MistakeEntryPayload
     public int StageIndex { get; init; }
     public int WrongCount { get; init; }
     public DateTimeOffset NextDueUtc { get; init; }
+    /// <summary>允许重练课堂问答、模板变体或已移出题库的旧版考题，不依赖显示文字反查题目。</summary>
+    public ExercisePayload? Question { get; init; }
 }
 
 /// <summary>单门课 FSRS-6 卡片调度快照（<c>reviews.json</c>）。</summary>
@@ -56,6 +64,10 @@ public sealed record ReviewsSnapshotPayload
     public Dictionary<string, FsrsCardStatePayload> Cards { get; init; } = new(StringComparer.Ordinal);
     public int NewCardsStudiedToday { get; init; }
     public string? LastNewCardLocalDate { get; init; }
+    /// <summary>本课自动队列的每日新卡上限。零表示只复习，缺省沿用调度器默认值。</summary>
+    public int? DailyNewCardLimit { get; init; }
+    /// <summary>用本课日志拟合的 FSRS-6 w[20]。只随学习记录迁移，恢复默认值时清除。</summary>
+    public double? PersonalDecay { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
@@ -97,6 +109,10 @@ public sealed record ExamInstancePayload
     public string Status { get; init; } = "in_progress";
     public int RemainingSeconds { get; init; }
     public IReadOnlyList<string> QuestionIds { get; init; } = [];
+    /// <summary>开考时冻结本卷的题面与评分依据。旧草稿未写入快照，沿用当前题库。</summary>
+    public Dictionary<string, ExercisePayload>? QuestionSnapshot { get; init; }
+    /// <summary>当前题目的稳定标识。旧草稿没有该字段，恢复到第一题。</summary>
+    public string? CurrentQuestionId { get; init; }
     public Dictionary<string, int> QuestionPoints { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ExamResultPayload> Results { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> DraftAnswers { get; init; } = new(StringComparer.Ordinal);
@@ -116,7 +132,19 @@ public sealed record DailyPlanPayload(
     string LocalDate,
     int BudgetMinutes,
     int PlannedMinutes,
-    IReadOnlyList<DailyPlanItemPayload> Items);
+    IReadOnlyList<DailyPlanItemPayload> Items)
+{
+    /// <summary>跨课程的实际学习记录。计划时长只表示已安排的任务，不代表完成度。</summary>
+    public LibraryStudySummary Study { get; init; } = new(0, 0, null);
+    /// <summary>所有仍在倒计时的考试。即使课程没有分到今日预算，也会列在这里。</summary>
+    public IReadOnlyList<ExamCountdownPayload> Exams { get; init; } = [];
+}
+
+/// <summary>当日课内学习秒数、连续学习天数及累计正确率。尚无正式作答时正确率为空。</summary>
+public sealed record LibraryStudySummary(long SecondsToday, int CurrentStreakDays, double? AccuracyRatio);
+
+/// <summary>按本地日历计算考试剩余天数，0 表示今天。</summary>
+public sealed record ExamCountdownPayload(string CourseId, string Title, string LocalDate, int DaysLeft);
 
 /// <summary>今日清单中的单个行动项。</summary>
 public sealed record DailyPlanItemPayload(
@@ -126,7 +154,11 @@ public sealed record DailyPlanItemPayload(
     string Title,
     int EstimatedMinutes,
     double PriorityScore,
-    string Reason);
+    string Reason)
+{
+    /// <summary>复习和重练条数。展示文案由界面依据 Kind 和数据本地化。</summary>
+    public int? Count { get; init; }
+}
 
 /// <summary>错题本单条展示项（二期 M2.3，按 1/3/7/16/35 天阶段重现）。</summary>
 public sealed record MistakeBookViewItemPayload(
@@ -162,4 +194,10 @@ public sealed record OpenEndedGradePayload(
     bool UsedJudgeTieBreak,
     bool SelfGraded,
     IReadOnlyList<double> GraderScores,
-    string Feedback);
+    string Feedback)
+{
+    /// <summary>自评原始满分。旧记录无此值时只能显示归一化得分。</summary>
+    public double? MaxPoints { get; init; }
+    /// <summary>分歧裁判的原始点评。界面按当前语言添加角色名。</summary>
+    public string? JudgeFeedback { get; init; }
+}

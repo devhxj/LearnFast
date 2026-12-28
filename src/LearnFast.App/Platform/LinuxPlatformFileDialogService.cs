@@ -6,13 +6,19 @@ namespace LearnFast.App.Platform;
 /// <summary>Linux 使用系统 Zenity 选择文件。路径通过标准输出返回，显示文本和文件名均不经 shell。</summary>
 public sealed class LinuxPlatformFileDialogService : IPlatformFileDialogService
 {
+    public bool SupportsDirectorySelection => true;
+
+    public Task<string?> PickDirectoryAsync(string title, CancellationToken cancellationToken = default) =>
+        SelectAsync(title, [], null, cancellationToken, directory: true);
+
     public Task<string?> PickOpenFileAsync(string title, IReadOnlyList<string> allowedExtensions, CancellationToken cancellationToken = default) =>
         SelectAsync(title, allowedExtensions, null, cancellationToken);
 
     public Task<string?> PickSaveFileAsync(string title, string defaultFileName, string extension, CancellationToken cancellationToken = default) =>
         SelectAsync(title, [extension], Path.GetFileName(defaultFileName), cancellationToken);
 
-    private static async Task<string?> SelectAsync(string title, IReadOnlyList<string> extensions, string? saveName, CancellationToken ct)
+    private static async Task<string?> SelectAsync(string title, IReadOnlyList<string> extensions, string? saveName, CancellationToken ct,
+        bool directory = false)
     {
         ct.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo("/usr/bin/zenity")
@@ -20,6 +26,7 @@ public sealed class LinuxPlatformFileDialogService : IPlatformFileDialogService
             UseShellExecute = false, RedirectStandardOutput = true,
             ArgumentList = { "--file-selection", $"--title={title}" }
         };
+        if (directory) info.ArgumentList.Add("--directory");
         var patterns = extensions.Select(e => e.TrimStart('*', '.')).Where(e => e.Length > 0)
             .SelectMany(e => new[] { "*." + e.ToLowerInvariant(), "*." + e.ToUpperInvariant() }).Distinct();
         var filter = string.Join(' ', patterns);

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using LearnFast.Agent.Runners;
+using LearnFast.App.State;
 using LearnFast.Contracts;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
@@ -22,6 +23,59 @@ namespace LearnFast.IntegrationTests;
 
 public sealed class CookPipelineG7Tests
 {
+    [Theory]
+    [InlineData(true, 429, 2, LearnFastDomainConstants.RunEndReasons.RateLimited)]
+    [InlineData(false, 429, 2, LearnFastDomainConstants.RunEndReasons.RateLimited)]
+    [InlineData(true, 503, 1, LearnFastDomainConstants.RunEndReasons.Failed)]
+    [InlineData(false, 503, 1, LearnFastDomainConstants.RunEndReasons.Failed)]
+    [InlineData(true, 0, 1, LearnFastDomainConstants.RunEndReasons.Failed)]
+    [InlineData(false, 0, 1, LearnFastDomainConstants.RunEndReasons.Failed)]
+    [InlineData(true, 402, 1, LearnFastDomainConstants.RunEndReasons.Paused)]
+    [InlineData(false, 402, 1, LearnFastDomainConstants.RunEndReasons.Paused)]
+    [InlineData(true, 429, 1, LearnFastDomainConstants.RunEndReasons.RateLimited, true)]
+    [InlineData(false, 429, 1, LearnFastDomainConstants.RunEndReasons.RateLimited, true)]
+    public async Task RateLimitUsesTypedResponseAndPersistsReplayableStop(bool tools, int status, int calls, string reason,
+        bool waitExceedsDeadline = false)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var dir = Directory.CreateTempSubdirectory("learnfast-typed-retry-");
+        try
+        {
+            var repo = new FileSystemCourseRepository(dir.FullName);
+            var (_, _, source, _) = BuiltinSampleCourseFactory.Create();
+            var retrieval = new HybridRetrievalService(repo, new DisabledEmbeddingClient(), new EmbeddingRequestOptions(),
+                new RerankService(new RerankConfigPayload { Mode = "disabled" }));
+            Exception error = status switch
+            {
+                402 => new LlmFatalStopException("insufficient_quota", "余额不足", HttpStatusCode.TooManyRequests),
+                429 when waitExceedsDeadline => new LlmRateLimitException("busy", TimeSpan.FromHours(1)),
+                429 => new HttpRequestException("busy", null, HttpStatusCode.TooManyRequests),
+                0 => new HttpRequestException("敏感响应：连接失败"),
+                _ => new HttpRequestException("敏感响应：第 429 页出现限流字样", null, HttpStatusCode.ServiceUnavailable)
+            };
+            var fake = new FakeChatClient([FakeChatTurn.Throw(error), FakeChatTurn.Throw(error)]);
+            var runner = new CookOrchestrator(repo, retrieval, new CookPipelineRoleRunner(() => fake,
+                new CourseValidator(new GradingEngine())), new GradingEngine());
+            var result = await runner.RunAsync(new CookPipelineRequest
+            {
+                CourseId = "course", RunId = "run", Sources = [source], MaxRateLimitRetries = 1,
+                RateLimitBackoff = TimeSpan.Zero, CapabilitiesProvider = () => new CapabilityProfile { SupportsTools = tools }
+            }, ct);
+            Assert.Equal(reason, result.EndReason);
+            Assert.Equal(calls, fake.CallCount);
+            var runDir = Path.Combine(repo.GetCourseDirectory("course"), "runs", "run");
+            var events = await File.ReadAllLinesAsync(Path.Combine(runDir, "events.jsonl"), ct);
+            var panel = new CookPanelState();
+            Assert.Equal(events.Length, panel.ReplayEventsJsonl(events));
+            Assert.True(panel.CanResume);
+            Assert.Equal(reason, panel.EndReason);
+            var usage = (await AtomicJsonStore.ReadAsync(Path.Combine(runDir, "usage.json"), ContractsJsonContext.Default.CookUsageSummaryPayload, ct)).Value!;
+            Assert.Equal(calls, usage.ByRole["planner"].Calls);
+            Assert.DoesNotContain("敏感响应", await File.ReadAllTextAsync(Path.Combine(runDir, "run.json"), ct));
+        }
+        finally { CookPipelineG7Tests.DeleteDirectoryForce(dir); }
+    }
+
     [Fact]
     public void BuiltinSampleCoursePassesCourseValidatorWithZeroIssues()
     {
@@ -66,7 +120,7 @@ public sealed class CookPipelineG7Tests
                 new RerankService(new RerankConfigPayload { Mode = "disabled" }));
 
             // 工具模式 + 首次故意提交未授权引用，验证宿主校验拒绝并触发自纠。
-            var fakeClient = new ScriptedCookFakeChatClient("cit_s01_p1", "s01", seedText, injectInvalidFirstDraft: true);
+            var fakeClient = new ScriptedCookFakeChatClient(injectInvalidFirstDraft: true);
             var roleRunner = new CookPipelineRoleRunner(() => fakeClient, validator);
             var orchestrator = new CookOrchestrator(repo, retrieval, roleRunner, grading, git);
             var caps = new CapabilityProfile { SupportsTools = true, ContextWindowTokens = 16_384 };
@@ -84,7 +138,8 @@ public sealed class CookPipelineG7Tests
 
             Assert.Equal("awaiting_outline_approval", paused.EndReason);
             Assert.NotNull(paused.Outline);
-            Assert.Equal(2, paused.Outline.Topics.Count);
+            var topicCount = CourseScaleProfile.Compact.Topics.Min;
+            Assert.Equal(topicCount, paused.Outline.Topics.Count);
 
             // 2. 确认大纲后继续运行：规划命中 ReuseKey 直接跳过；全部主题 ready；生成 Git 快照。
             var done = await orchestrator.RunAsync(new CookPipelineRequest
@@ -98,7 +153,7 @@ public sealed class CookPipelineG7Tests
             }, TestContext.Current.CancellationToken);
 
             Assert.Equal(LearnFastDomainConstants.RunEndReasons.Completed, done.EndReason);
-            Assert.Equal(2, done.TopicsReady);
+            Assert.Equal(topicCount, done.TopicsReady);
             Assert.True(done.ReusedUnitsSkipped >= 1); // 规划单元复用跳过
             Assert.False(string.IsNullOrWhiteSpace(done.GitCommitSha));
             Assert.True(git.HasRepository(repo.GetCourseDirectory("c_g7")));
@@ -127,7 +182,7 @@ public sealed class CookPipelineG7Tests
             }, TestContext.Current.CancellationToken);
             Assert.Equal(LearnFastDomainConstants.RunEndReasons.Completed, rerun.EndReason);
             Assert.Equal(callsBefore, fakeClient.TotalCalls);
-            Assert.True(rerun.ReusedUnitsSkipped >= 7); // plan + 2*(lesson+exercises+cards)
+            Assert.Equal(1 + 3 * topicCount, rerun.ReusedUnitsSkipped);
 
             var restored = (await AtomicJsonStore.ReadAsync(usagePath, ContractsJsonContext.Default.CookUsageSummaryPayload, TestContext.Current.CancellationToken)).Value;
             Assert.NotNull(restored);
@@ -138,7 +193,7 @@ public sealed class CookPipelineG7Tests
             Assert.True(restored.HasUnknownPriceUsage);
 
             // 4. 无工具调用模型回退路径（SupportsTools = false）。
-            var noToolClient = new ScriptedCookFakeChatClient("cit_s01_p1", "s01", seedText);
+            var noToolClient = new ScriptedCookFakeChatClient(injectInvalidFirstDraft: true);
             var noToolRunner = new CookPipelineRoleRunner(() => noToolClient, validator);
             var noToolOrch = new CookOrchestrator(repo, retrieval, noToolRunner, grading);
             var noToolResult = await noToolOrch.RunAsync(new CookPipelineRequest
@@ -150,7 +205,7 @@ public sealed class CookPipelineG7Tests
                 OutlineApproved = true
             }, TestContext.Current.CancellationToken);
             Assert.Equal(LearnFastDomainConstants.RunEndReasons.Completed, noToolResult.EndReason);
-            Assert.Equal(2, noToolResult.TopicsReady);
+            Assert.Equal(topicCount, noToolResult.TopicsReady);
         }
         finally
         {
@@ -194,7 +249,7 @@ public sealed class CookPipelineG7Tests
                 Pages = [new SourcePagePayload { PageNumber = 1, Status = LearnFastDomainConstants.SourcePageStatuses.Confirmed, Text = "参考角" }]
             };
             var retrieval = new HybridRetrievalService(repo, new DisabledEmbeddingClient(), new EmbeddingRequestOptions(), new RerankService(new RerankConfigPayload { Mode = "disabled" }));
-            var fake429 = new ScriptedCookFakeChatClient("cit_s01_p1", "s01", "参考角", injectRateLimitAtCall: 1);
+            var fake429 = new ScriptedCookFakeChatClient(injectRateLimitAtCall: 1);
             var orch = new CookOrchestrator(repo, retrieval, new CookPipelineRoleRunner(() => fake429, new CourseValidator(new GradingEngine())), new GradingEngine());
 
             var result = await orch.RunAsync(new CookPipelineRequest
@@ -213,6 +268,38 @@ public sealed class CookPipelineG7Tests
         {
             if (dir.Exists) dir.Delete(recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData(429, """{"error":{"code":"insufficient_quota","message":"private"}}""", true)]
+    [InlineData(429, """{"error":{"type":"insufficient_balance","message":"private"}}""", true)]
+    [InlineData(400, """{"error":{"code":"insufficient_quota","message":"private reasoning"}}""", true)]
+    [InlineData(429, """{"error":{"code":"busy","message":"private insufficient_quota"}}""", false)]
+    [InlineData(429, "private 502 gateway error", false)]
+    [InlineData(503, """{"message":"private insufficient_quota 429"}""", false)]
+    public async Task HttpFailureUsesStructuredQuotaFieldsAndNeverEchoesResponse(int status, string body, bool fatal)
+    {
+        var calls = 0;
+        using var http = new HttpClient(new StubHttpHandler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) };
+        }));
+        using var client = new StandardChatCompletionClient(() => new LlmProviderConfigPayload
+        {
+            ProviderKey = "quota", Endpoint = "https://api.example.com", Protocol = "chat_completions",
+            ApiKey = "test", Model = "test-model", ReasoningEffort = "high"
+        }, pacer: new ProviderRequestPacer(TimeSpan.Zero), httpClient: http);
+
+        var error = await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.GetResponseAsync(
+            [new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, "hello")],
+            cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(1, calls);
+        Assert.Equal((HttpStatusCode)status, error.StatusCode);
+        Assert.DoesNotContain("private", error.Message);
+        if (fatal) Assert.IsType<LlmFatalStopException>(error);
+        else if (status == 429) Assert.IsType<LlmRateLimitException>(error);
+        else Assert.IsType<HttpRequestException>(error);
     }
 
     [Fact]

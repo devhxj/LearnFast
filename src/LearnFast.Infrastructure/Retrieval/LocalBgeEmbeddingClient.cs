@@ -369,6 +369,7 @@ public sealed class HybridEmbeddingClient : IEmbeddingClient, IDisposable
         if (string.Equals(options.ProviderType, "online", StringComparison.OrdinalIgnoreCase))
         {
             return options.OnlineConsent
+                && !string.IsNullOrWhiteSpace(options.Model)
                 && !string.IsNullOrWhiteSpace(options.Endpoint)
                 && !string.IsNullOrWhiteSpace(options.ApiKey)
                 && LlmEndpoint.TryValidatePublicHttpsUri(options.Endpoint, out _);
@@ -391,7 +392,13 @@ public sealed class HybridEmbeddingClient : IEmbeddingClient, IDisposable
 
         if (string.Equals(options.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
         {
-            return await _local.EmbedAsync(inputs, options, cancellationToken).ConfigureAwait(false);
+            try { return await _local.EmbedAsync(inputs, options, cancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OnnxRuntimeException
+                or InvalidOperationException or ArgumentException or InvalidDataException or DllNotFoundException)
+            {
+                // 目录存在不代表权重完整或本机支持该推理后端。保留词法检索，显式模型测试报告失败。
+                return null;
+            }
         }
 
         if (string.Equals(options.ProviderType, "online", StringComparison.OrdinalIgnoreCase))
@@ -444,9 +451,13 @@ public sealed class HybridEmbeddingClient : IEmbeddingClient, IDisposable
                 return null;
             }
 
-            var ordered = parsed.Data.OrderBy(d => d.Index).Select(d => d.Embedding).ToList();
+            if (parsed.Data.Count != inputs.Count) return null;
+            var sorted = parsed.Data.OrderBy(d => d.Index).ToArray();
+            // 不能把重复或缺失编号的向量配给相邻的原文。
+            if (sorted.Where((item, index) => item.Index != index).Any()) return null;
+            var ordered = sorted.Select(d => d.Embedding).ToList();
             var dim = ordered[0].Length;
-            if (dim == 0 || ordered.Any(v => v.Length != dim))
+            if (dim == 0 || ordered.Any(v => v.Length != dim || !v.All(float.IsFinite)))
             {
                 return null;
             }

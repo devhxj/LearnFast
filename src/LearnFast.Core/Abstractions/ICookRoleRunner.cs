@@ -4,6 +4,13 @@ using LearnFast.Core.Capabilities;
 
 namespace LearnFast.Core.Abstractions;
 
+/// <summary>供应商明确返回了额度、认证等不可重试错误时优先采用其语义，即使同样使用 HTTP 429。</summary>
+public interface IModelRequestFailure
+{
+    bool IsRateLimit { get; }
+    TimeSpan? RetryAfter => null;
+}
+
 /// <summary>
 /// 单个代理角色（规划、写课、写练、审题、裁判）的执行契约，供 Infrastructure 编排层解耦调用 Agent 层。
 /// </summary>

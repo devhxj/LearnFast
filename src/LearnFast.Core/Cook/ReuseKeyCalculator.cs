@@ -1,14 +1,16 @@
 using System.Security.Cryptography;
 using System.Text;
-using LearnFast.Contracts;
+using System.Text.Json;
 using LearnFast.Contracts.Ingest;
+using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Capabilities;
+using LearnFast.Core.Chunking;
 using LearnFast.Core.Security;
 
 namespace LearnFast.Core.Cook;
 
 /// <summary>
-/// 做熟单元确定性复用键（<c>ReuseKey</c>）与提示安全围栏工具。
+/// 课程生成单元确定性复用键（<c>ReuseKey</c>）与提示安全围栏工具。
 /// </summary>
 /// <remarks>
 /// 复用键严格遵循 04 定义：<c>SHA-256(algorithm_version | prompt_version | role | model_version_digest | reasoning_effort | capability_flags | sorted_input_hashes)</c>。
@@ -17,7 +19,7 @@ namespace LearnFast.Core.Cook;
 public static class ReuseKeyCalculator
 {
     public const string CurrentAlgorithmVersion = "m1.4-a1";
-    public const string CurrentPromptVersion = "0.1.0-p2";
+    public const string CurrentPromptVersion = "0.1.0-p5";
 
     public static string Compute(
         string algorithmVersion,
@@ -32,6 +34,7 @@ public static class ReuseKeyCalculator
         ArgumentNullException.ThrowIfNull(inputHashes);
 
         var capFlags = $"tools={(capabilities.SupportsTools ? 1 : 0)},so={(capabilities.SupportsStructuredOutput ? 1 : 0)},emb={(capabilities.EmbeddingAvailable ? 1 : 0)},rr={(capabilities.RerankAvailable ? 1 : 0)},vis={(capabilities.VisionAvailable ? 1 : 0)},img={(capabilities.ImageGenerationAvailable ? 1 : 0)},ctx={capabilities.ContextWindowTokens}";
+        if (capabilities.SupportsTools && capabilities.LocalOcrAvailable) capFlags += ",ocr=1";
         var sortedInputs = string.Join(',', inputHashes.OrderBy(h => h, StringComparer.Ordinal));
         var canonical = string.Join('|',
             algorithmVersion,
@@ -51,13 +54,28 @@ public static class ReuseKeyCalculator
         return $"sha256:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))}";
     }
 
-    public static IReadOnlyList<string> CollectConfirmedSourceHashes(IReadOnlyList<SourceManifestPayload> sources) =>
-        sources
-            .SelectMany(s => s.Pages
-                .Where(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed)
-                .Select(p => $"{s.SourceId}:p{p.PageNumber}:{s.RawSha256}:{ComputeTextSha256(LearnFast.Core.Chunking.DocumentChunker.BuildConfirmedPageText(p))}"))
-            .OrderBy(h => h, StringComparer.Ordinal)
-            .ToList();
+    /// <summary>复用键的输入会被排序。显式编码人工调整的阅读顺序及时间区间，原顺序普通页兼容旧键。</summary>
+    public static IReadOnlyList<string> CollectConfirmedSourceHashes(IReadOnlyList<SourceManifestPayload> sources)
+    {
+        var hashes = new List<string>();
+        foreach (var source in sources)
+        {
+            var pages = SourceEvidence.ConfirmedPages(source).ToArray();
+            var reordered = !pages.Select(e => e.Page.PageNumber).SequenceEqual(pages.Select(e => e.Page.PageNumber).Order());
+            for (var index = 0; index < pages.Length; index++)
+            {
+                var evidence = pages[index];
+                var position = reordered ? $":order{index}" : string.Empty;
+                var location = evidence.Locator.Kind == "page" ? string.Empty :
+                    ":" + ComputeTextSha256(JsonSerializer.Serialize(evidence.Locator, ContractsJsonContext.Default.SourceLocatorPayload));
+                var subtitle = source.CompanionSubtitle is { } file ? $":{file.Sha256}" : string.Empty;
+                var purpose = source.IsExamPaper ? ":exam" : string.Empty;
+                hashes.Add($"{source.SourceId}:p{evidence.Page.PageNumber}{position}{location}{purpose}:{source.RawSha256}{subtitle}:{ComputeTextSha256(evidence.Text)}");
+            }
+        }
+        hashes.Sort(StringComparer.Ordinal);
+        return hashes;
+    }
 
     /// <summary>将不可信外部资料正文包裹在随机编号围栏内，委托 <see cref="PromptFenceBuilder"/> 统一执行防注入转义。</summary>
     public static string WrapUntrustedSourceFence(string label, string content, string? nonce = null) =>

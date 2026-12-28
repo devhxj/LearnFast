@@ -49,6 +49,9 @@ public static class DiagramBudgets
 public abstract record DiagramPrimitive
 {
     public string? PartId { get; init; }
+    /// <summary>同一曲线绕过极点后的各段需要不同的 SVG id，但点选、圈选和旁问都以整条曲线为单位。</summary>
+    public string? SelectionGroup { get; init; }
+    public string? SelectionId => SelectionGroup ?? PartId;
     public string? Label { get; init; }
     public string StrokeToken { get; init; } = "ink";
     public string? FillToken { get; init; }
@@ -303,14 +306,14 @@ public static class DiagramSerializer
         var lookup = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var p in spec.Primitives)
         {
-            if (!string.IsNullOrEmpty(p.PartId))
+            if (!string.IsNullOrEmpty(p.SelectionId))
             {
-                lookup.TryAdd(p.PartId, p.Label ?? p.PartId);
+                lookup.TryAdd(p.SelectionId, p.Label ?? p.SelectionId);
             }
         }
 
         var descriptions = new List<string>();
-        foreach (var id in selectedPartIds)
+        foreach (var id in selectedPartIds.Distinct(StringComparer.Ordinal))
         {
             if (lookup.TryGetValue(id, out var label))
             {

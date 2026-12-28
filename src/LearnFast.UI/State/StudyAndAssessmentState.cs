@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using LearnFast.App.UI.Localization;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Learning;
@@ -42,20 +43,18 @@ public static class BuiltinWatercolorObjects
             ? WatercolorPalette.PineInk
             : WatercolorPalette.WarmPaper;
 
+    public static readonly DiagramSpec UnitCircle = new("单位圆与参考角",
+    [
+        new AxisPrimitive(ShowGrid: true, Step: 25) { PartId = "axes", Label = "坐标轴", StrokeToken = "muted_ink", StrokeWidth = 0.8 },
+        new CirclePrimitive(0, 0, 30) { PartId = "unit_circle", Label = "单位圆", StrokeToken = "indigo", FillToken = "card", StrokeWidth = 1.6, Opacity = 0.9 },
+        new ArrowPrimitive(0, 0, -26, -15) { PartId = "ray", Label = "终边", StrokeToken = "cinnabar", StrokeWidth = 1.8 },
+        new LinePrimitive(-26, -15, -26, 0) { PartId = "sin_proj", Label = "正弦投影", StrokeToken = "moss", StrokeWidth = 1.4 }
+    ]);
+
     public static string RenderUnitCircleSvg(string themeMode)
     {
         var key = string.Equals(themeMode, "pine_ink", StringComparison.OrdinalIgnoreCase) ? "pine_ink" : "warm_paper";
-        return UnitCircleCache.GetOrAdd(key, static mode =>
-        {
-            var spec = new DiagramSpec("单位圆与参考角",
-            [
-                new AxisPrimitive(ShowGrid: true, Step: 25) { PartId = "axes", Label = "坐标轴", StrokeToken = "muted_ink", StrokeWidth = 0.8 },
-                new CirclePrimitive(0, 0, 30) { PartId = "unit_circle", Label = "单位圆", StrokeToken = "indigo", FillToken = "card", StrokeWidth = 1.6, Opacity = 0.9 },
-                new ArrowPrimitive(0, 0, -26, -15) { PartId = "ray", Label = "终边", StrokeToken = "cinnabar", StrokeWidth = 1.8 },
-                new LinePrimitive(-26, -15, -26, 0) { PartId = "sin_proj", Label = "正弦投影", StrokeToken = "moss", StrokeWidth = 1.4 }
-            ]);
-            return DiagramSerializer.RenderToSvg(spec, ToCorePalette(mode));
-        });
+        return UnitCircleCache.GetOrAdd(key, static mode => DiagramSerializer.RenderToSvg(UnitCircle, ToCorePalette(mode)));
     }
 
     public static string RenderFunctionPlotSvg(string expr, double xMin, double xMax, string themeMode)
@@ -67,27 +66,10 @@ public static class BuiltinWatercolorObjects
             return cached;
         }
 
-        var pts = MathExpressionEngine.SampleCurve(expr, "x", xMin, xMax, sampleCount: 41);
-        var mapped = new List<(double X, double Y)>();
-        var yMax = pts.Count > 0 ? Math.Max(1.0, pts.Max(p => Math.Abs(p.Y))) : 1.0;
-
-        foreach (var (x, y) in pts)
-        {
-            var nx = Math.Clamp(-45.0 + (x - xMin) / Math.Max(1e-6, xMax - xMin) * 90.0, -48.0, 48.0);
-            var ny = Math.Clamp(-y / yMax * 35.0, -48.0, 48.0);
-            mapped.Add((nx, ny));
-        }
-
-        var prims = new List<DiagramPrimitive>
-        {
-            new AxisPrimitive(ShowGrid: true, Step: 25) { PartId = "plot_axes", Label = "函数坐标轴", StrokeToken = "muted_ink", StrokeWidth = 0.7 }
-        };
-        if (mapped.Count >= 2)
-        {
-            prims.Add(new PolylinePrimitive(mapped) { PartId = "plot_curve", Label = expr, StrokeToken = "indigo", StrokeWidth = 1.6 });
-        }
-
-        var svg = DiagramSerializer.RenderToSvg(new DiagramSpec($"函数图 {expr}", prims), ToCorePalette(mode));
+        var spec = FunctionPlot.Create(new() { Type = LearnFastDomainConstants.BlockTypes.FunctionPlot,
+            Expression = expr, XMin = xMin, XMax = xMax })?.Draw();
+        if (spec is null) return string.Empty;
+        var svg = DiagramSerializer.RenderToSvg(spec, ToCorePalette(mode));
         if (FunctionPlotCache.Count >= MaxCachedPlots)
         {
             FunctionPlotCache.Clear();
@@ -97,12 +79,14 @@ public static class BuiltinWatercolorObjects
         return svg;
     }
 
-    public static (bool Ok, string Content) TryRenderMermaidOrFallback(string mermaidSource)
+    public static (bool Ok, string Content) TryRenderMermaidOrFallback(string mermaidSource, bool dark = false)
     {
         try
         {
-            var svg = MermaidRenderer.RenderSvg(mermaidSource);
-            return !string.IsNullOrWhiteSpace(svg) && svg.Contains("<svg", StringComparison.OrdinalIgnoreCase)
+            if (!LessonContent.ValidMermaid(mermaidSource) || MermaidRenderer.DetectDiagramType(mermaidSource) == MermaidDiagramType.Unknown)
+                return (false, mermaidSource);
+            var svg = MermaidRenderer.RenderSvg(mermaidSource, new MermaidRenderOptions { IsDark = dark });
+            return SvgProfileValidator.ValidateRenderedChart(svg).IsValid && AwAUI.Svg.SvgDocument.TryParse(svg, out _, out _)
                 ? (true, svg)
                 : (false, mermaidSource);
         }
@@ -128,10 +112,29 @@ public sealed class ExerciseCardState
     }
 
     public ExercisePayload Exercise { get; }
-    public string InputText { get; set; } = string.Empty;
+    public long EditorRevision { get; private set; }
+    public string InputText
+    {
+        get;
+        set
+        {
+            if (value == field) return;
+            field = value;
+            EditorRevision++;
+            // 改写答案使上一条反馈失效，但不会抹除已用次数或已查看的提示。
+            LastResult = null;
+        }
+    } = string.Empty;
     public Dictionary<string, string> RubricInputs { get; } = new(StringComparer.Ordinal);
     public bool AwaitingGrade { get; set; }
     public RubricMethod GradingMethod { get; set; }
+
+    public void UpdateRubricInput(string criterionId, string value)
+    {
+        if (RubricInputs.GetValueOrDefault(criterionId) == value) return;
+        RubricInputs[criterionId] = value;
+        LastResult = null;
+    }
 
     /// <summary>要求逐项给分，空白或超出量程的分值不能按零分提交。</summary>
     public Dictionary<string, double>? ReadSelfAssessment()
@@ -156,6 +159,20 @@ public sealed class ExerciseCardState
 
     public int AttemptsUsed { get; private set; }
     public int RevealedHintCount { get; private set; }
+    public bool HasTutorHint { get; private set; }
+    public bool Assisted => RevealedHintCount > 0 || ShowSolution || HasTutorHint;
+    public void UseTutorHint() => HasTutorHint = true;
+    private bool _firstAttemptConsumed;
+    // 揭示提示会提前消耗概念检查。只有当时那一张题卡仍可记录一次带提示的提交，重开课次不会恢复此资格。
+    internal bool AssistedCheckStarted { get; set; }
+
+    /// <summary>只允许消费本题首次有效的即时反馈，防止重复的按钮事件或迟到回调重复计分。</summary>
+    internal bool TakeFirstAttempt(GradingResult result)
+    {
+        if (_firstAttemptConsumed || AttemptsUsed != 1 || !ReferenceEquals(result, LastResult)
+            || result.Outcome == LearnFastDomainConstants.GradingOutcomes.FormatError) return false;
+        return _firstAttemptConsumed = true;
+    }
     public bool ShowSolution { get; private set; }
     public GradingResult? LastResult { get; private set; }
 
@@ -169,15 +186,15 @@ public sealed class ExerciseCardState
         if (Exercise.Type == LearnFastDomainConstants.ExerciseTypes.Numeric)
         {
             return GradingEngine.TryParseNumericWithUnit(InputText, out var val, out var unit)
-                ? $"已识别数值：{val:G6}{(unit is null ? "" : " " + unit)}"
-                : "暂未识别为有效数值（支持小数、分数、百分数与科学计数）。";
+                ? AppStrings.Format("exercise.parsed_number", val, unit ?? string.Empty).TrimEnd()
+                : DiagnosticLocalizer.Format("invalid_number");
         }
 
         if (Exercise.Type == LearnFastDomainConstants.ExerciseTypes.Expression)
         {
-            return MathExpressionEngine.TryParse(InputText, out _, out var err)
-                ? "表达式语法有效。"
-                : $"语法提示：{err}";
+            return MathExpressionEngine.TryParse(InputText, out _, out _)
+                ? AppStrings.Get("exercise.valid_expression")
+                : DiagnosticLocalizer.Format("invalid_expression");
         }
 
         return string.Empty;
@@ -186,7 +203,7 @@ public sealed class ExerciseCardState
     public GradingResult Submit(string response)
     {
         InputText = response;
-        var res = _grading.Grade(Exercise, response, usedHint: RevealedHintCount > 0);
+        var res = _grading.Grade(Exercise, response, usedHint: Assisted);
         LastResult = res;
         // FormatError 属于格式未识别，绝不扣尝试次数。
         if (res.Outcome != LearnFastDomainConstants.GradingOutcomes.FormatError)
@@ -226,20 +243,83 @@ public sealed class StudyPageState
         }
     }
 
-    public CourseManifestPayload Manifest { get; }
-    public TopicFilePayload Topic { get; }
-    public LessonPayload Lesson { get; }
-    public StudyWalkMode Mode { get; set; } = StudyWalkMode.Guided;
+    public CourseManifestPayload Manifest { get; private set; }
+    public TopicFilePayload Topic { get; private set; }
+    public LessonPayload Lesson { get; private set; }
+
+    /// <summary>同一课次刷新时，仅保留位置、内容均没变化的课堂问答，避免旧答案解锁改过的新题。</summary>
+    internal void RefreshLesson(CourseManifestPayload manifest, TopicFilePayload topic, LessonPayload lesson)
+    {
+        _films.Clear();
+        var oldSteps = Lesson.Steps;
+        var answers = _answers;
+        var previewed = _previewed;
+        _answers = new(ReferenceEqualityComparer.Instance);
+        _previewed = new(ReferenceEqualityComparer.Instance);
+        for (var s = 0; s < Math.Min(oldSteps.Count, lesson.Steps.Count) && (answers.Count != 0 || previewed.Count != 0); ++s)
+        {
+            for (var b = 0; b < Math.Min(oldSteps[s].Count, lesson.Steps[s].Count); ++b)
+            {
+                var original = oldSteps[s][b];
+                var updated = lesson.Steps[s][b];
+                var answer = answers.GetValueOrDefault(original);
+                var seen = previewed.Contains(original);
+                if ((answer is null && !seen) || !CourseWorkspace.SameContent(original, updated,
+                    Contracts.Serialization.ContractsJsonContext.Default.ContentBlockPayload)) continue;
+                if (answer is not null) _answers[updated] = answer;
+                if (seen) _previewed.Add(updated);
+            }
+        }
+        Manifest = manifest;
+        Topic = topic;
+        Lesson = lesson;
+        CurrentStepIndex = Math.Min(CurrentStepIndex, Math.Max(0, lesson.Steps.Count - 1));
+        if (ActiveCitation is null) ActiveCitationId = null;
+    }
+    public StudyWalkMode Mode
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            // 自由浏览中已经看到的反馈不能解锁分步问答，也不能当作独立首答。
+            if (value == StudyWalkMode.Guided) _answers.Clear();
+            field = value;
+            ModeRevision++;
+        }
+    } = StudyWalkMode.Guided;
+    public int ModeRevision { get; private set; }
     public int CurrentStepIndex { get; private set; }
-    private readonly Dictionary<ContentBlockPayload, GradingResult> _answers = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<ContentBlockPayload, GradingResult> _answers = new(ReferenceEqualityComparer.Instance);
+    private HashSet<ContentBlockPayload> _previewed = new(ReferenceEqualityComparer.Instance);
     public bool AskAnsweredInCurrentStep => CurrentBlocks.Where(b => LessonContent.TryCreateQuestion(b, out _)).All(_answers.ContainsKey);
     public string? ActiveCitationId { get; set; }
-    public bool FilmStepPageMode { get; set; }
-    public int FilmGlobalFrame { get; set; }
+    private readonly Dictionary<ContentBlockPayload, FilmPlayback> _films = new(ReferenceEqualityComparer.Instance);
+    private FilmPlayback? CurrentFilm => VisibleBlocks.FirstOrDefault(b => b.Type == LearnFastDomainConstants.BlockTypes.Film)
+        is { } block ? Playback(block) : null;
+    public int FilmGlobalFrame
+    {
+        get => CurrentFilm?.Frame ?? 0;
+        set => CurrentFilm?.Seek(value);
+    }
     public ConceptStatePayload ConceptState { get; private set; } = new();
 
     public IReadOnlyList<ContentBlockPayload> CurrentBlocks =>
         Lesson.Steps.Count > 0 ? Lesson.Steps[Math.Clamp(CurrentStepIndex, 0, Lesson.Steps.Count - 1)] : [];
+
+    /// <summary>渲染、朗读和动画使用同一可见范围。遇到本步第一道未回答的问题便停止，不提前展示后文。</summary>
+    public IReadOnlyList<ContentBlockPayload> VisibleBlocks
+    {
+        get
+        {
+            var blocks = CurrentBlocks;
+            if (Mode != StudyWalkMode.Guided) return blocks;
+            for (var i = 0; i < blocks.Count; ++i)
+                if (!_answers.ContainsKey(blocks[i]) && LessonContent.TryCreateQuestion(blocks[i], out _))
+                    return blocks.Take(i + 1).ToArray();
+            return blocks;
+        }
+    }
 
     public bool CurrentStepHasBlockingAsk =>
         Mode == StudyWalkMode.Guided
@@ -251,14 +331,33 @@ public sealed class StudyPageState
 
     public GradingResult? AnswerFor(ContentBlockPayload block) => _answers.GetValueOrDefault(block);
 
-    public void AnswerAsk(ContentBlockPayload block, int index)
+    /// <summary>非引导模式可以直接查看选项答案，查看记录不会解锁切回引导模式后的检查。</summary>
+    public void PreviewAnswer(ContentBlockPayload block)
     {
-        if (!CurrentBlocks.Any(b => ReferenceEquals(b, block)) || !LessonContent.TryCreateQuestion(block, out var question)) return;
+        if (Mode == StudyWalkMode.Guided || !LessonContent.TryCreateQuestion(block, out _)) return;
+        _previewed.Add(block);
+    }
+
+    public string? PreviewedAnswer(ContentBlockPayload block) =>
+        Mode != StudyWalkMode.Guided && _previewed.Contains(block) && LessonContent.TryCreateQuestion(block, out var question)
+            ? question.Options![question.Answer!.Value.GetInt32()] : null;
+
+    /// <summary>自由浏览只在页面显示反馈。分步模式只把第一次有效提交交给工作区记录掌握度与错题。</summary>
+    public (ExercisePayload Question, GradingResult Result)? AnswerAsk(ContentBlockPayload block, int index)
+    {
+        if (Mode == StudyWalkMode.Reading || !VisibleBlocks.Any(b => ReferenceEquals(b, block))
+            || !LessonContent.TryCreateQuestion(block, out var question)) return null;
         var result = new GradingEngine().Grade(question, index.ToString(CultureInfo.InvariantCulture));
-        if (result.Outcome == LearnFastDomainConstants.GradingOutcomes.FormatError) return;
-        var id = $"{Lesson.Id}:ask:{CurrentStepIndex}:{Array.FindIndex(CurrentBlocks.ToArray(), b => ReferenceEquals(b, block))}";
-        if (!_answers.ContainsKey(block)) RecordConceptCheck(id, result.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct);
+        if (result.Outcome == LearnFastDomainConstants.GradingOutcomes.FormatError) return null;
         _answers[block] = result;
+        if (Mode == StudyWalkMode.Free) _previewed.Add(block);
+        if (Mode != StudyWalkMode.Guided || _previewed.Contains(block)) return null;
+        var position = 0;
+        while (!ReferenceEquals(CurrentBlocks[position], block)) position++;
+        var id = FormattableString.Invariant($"{Lesson.Id}:ask:{CurrentStepIndex}:{position}");
+        if (ConceptState.UsedExerciseIds.Contains(id)) return null;
+        RecordConceptCheck(id, result.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct);
+        return (question with { TopicId = Topic.TopicId, Id = id }, result);
     }
 
     public bool TryNextStep()
@@ -274,8 +373,18 @@ public sealed class StudyPageState
         }
 
         CurrentStepIndex++;
-        FilmGlobalFrame = 0;
+        _films.Clear();
         return true;
+    }
+
+    /// <summary>从库内检索打开课内片段只进入自由浏览，不可借跳转记为分步学习或掌握。</summary>
+    public void BrowseStep(int index)
+    {
+        if (index < 0 || index >= Lesson.Steps.Count) return;
+        Mode = StudyWalkMode.Free;
+        CurrentStepIndex = index;
+        ActiveCitationId = null;
+        _films.Clear();
     }
 
     public bool TryPrevStep()
@@ -286,291 +395,38 @@ public sealed class StudyPageState
         }
 
         CurrentStepIndex--;
-        FilmGlobalFrame = 0;
+        _films.Clear();
         return true;
     }
 
-    public void RecordConceptCheck(string exerciseId, bool firstTryIndependentCorrect) =>
-        ConceptState = ConceptMasteryTracker.RecordCheck(ConceptState, exerciseId, firstTryIndependentCorrect);
-
-    public int FilmLength(ContentBlockPayload block) =>
-        WatercolorFilmClock.GetTotalFrames(Scenes(block), Manifest.Language);
-
-    private static FilmSceneSpec[] Scenes(ContentBlockPayload block) => (block.Scenes ?? [])
-        .Select(s => new FilmSceneSpec(s.Title, s.Focus, s.Caption, s.Action ?? LearnFastDomainConstants.FilmActions.Still, RotationDegrees: s.RotationDegrees))
-        .ToArray();
-
-    public FilmFrameState EvaluateFilmFrame(ContentBlockPayload filmBlock, bool reducedMotion = false)
+    public bool RecordConceptCheck(string exerciseId, bool firstTryIndependentCorrect)
     {
-        var specs = Scenes(filmBlock);
-        return specs.Length == 0
-            ? new FilmFrameState(0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0)
-            : WatercolorFilmClock.Evaluate(specs, FilmGlobalFrame, Manifest.Language, reducedMotion);
-    }
-}
-
-/// <summary>FSRS-6 复习会话状态机（支持翻转、1–4 评分、Z 撤销与自由复习）。</summary>
-public sealed class ReviewSessionState
-{
-    private readonly IFsrsScheduler _scheduler;
-    private readonly List<FsrsCardStatePayload> _queue = [];
-    private readonly Stack<ReviewLogEntryPayload> _undoStack = new();
-
-    public ReviewSessionState(
-        IReadOnlyDictionary<string, CardPayload> cardCatalog,
-        ReviewsSnapshotPayload snapshot,
-        IFsrsScheduler scheduler)
-    {
-        CardCatalog = cardCatalog;
-        Snapshot = snapshot;
-        _scheduler = scheduler;
+        if (Mode != StudyWalkMode.Guided) return false;
+        var before = ConceptState;
+        ConceptState = ConceptMasteryTracker.RecordCheck(before, exerciseId, firstTryIndependentCorrect);
+        return !ReferenceEquals(ConceptState, before);
     }
 
-    public IReadOnlyDictionary<string, CardPayload> CardCatalog { get; }
-    public ReviewsSnapshotPayload Snapshot { get; private set; }
-    public bool ShowingBack { get; private set; }
-    public int RemainingCount => _queue.Count;
-    public FsrsCardStatePayload? CurrentState => _queue.Count > 0 ? _queue[0] : null;
-    public CardPayload? CurrentCard => CurrentState is { } s && CardCatalog.TryGetValue(s.CardId, out var c) ? c : null;
-    public bool CanUndo => _undoStack.Count > 0;
-
-    public void LoadDailyQueue(DateTimeOffset utcNow, string localDate, int dailyNewLimit = 20)
+    public void SkipCheck()
     {
-        _queue.Clear();
-        _queue.AddRange(_scheduler.BuildDailyQueue(Snapshot, utcNow, localDate, dailyNewLimit));
-        ShowingBack = false;
+        if (Mode == StudyWalkMode.Guided) ConceptState = ConceptMasteryTracker.Skip(ConceptState);
     }
 
-    public void StartFreeReview(int maxCount)
+    public FilmPlayback Playback(ContentBlockPayload block)
     {
-        _queue.Clear();
-        _queue.AddRange(Snapshot.Cards.Values.OrderBy(c => c.CardId, StringComparer.Ordinal).Take(Math.Max(1, maxCount)));
-        ShowingBack = false;
+        if (!_films.TryGetValue(block, out var playback)) _films[block] = playback = new(block, Manifest.Language);
+        return playback;
     }
 
-    public void Flip() => ShowingBack = !ShowingBack;
-
-    public ReviewLogEntryPayload? RateCurrent(int rating, DateTimeOffset utcNow)
+    /// <summary>仅推进可见的动画块。不同动画的暂停、逐幕和进度互相独立。</summary>
+    public void AdvanceFilms(int frames)
     {
-        if (_queue.Count == 0)
-        {
-            return null;
-        }
-
-        var current = _queue[0];
-        var (next, log) = _scheduler.Review(current, rating, utcNow, $"rev-{Guid.NewGuid():N}");
-        _undoStack.Push(log);
-
-        var updatedCards = new Dictionary<string, FsrsCardStatePayload>(Snapshot.Cards, StringComparer.Ordinal)
-        {
-            [current.CardId] = next
-        };
-        Snapshot = Snapshot with { Cards = updatedCards };
-        _queue.RemoveAt(0);
-        ShowingBack = false;
-        return log;
+        if (Mode == StudyWalkMode.Reading) return;
+        foreach (var block in VisibleBlocks)
+            if (block.Type == LearnFastDomainConstants.BlockTypes.Film) Playback(block).Advance(frames);
     }
 
-    public ReviewLogEntryPayload? UndoLast(DateTimeOffset utcNow)
-    {
-        if (_undoStack.Count == 0)
-        {
-            return null;
-        }
-
-        var last = _undoStack.Pop();
-        var (restored, undoLog) = Fsrs6Scheduler.Undo(last, utcNow, $"undo-{Guid.NewGuid():N}");
-        var updatedCards = new Dictionary<string, FsrsCardStatePayload>(Snapshot.Cards, StringComparer.Ordinal)
-        {
-            [restored.CardId] = restored
-        };
-        Snapshot = Snapshot with { Cards = updatedCards };
-        _queue.Insert(0, restored);
-        ShowingBack = false;
-        return undoLog;
-    }
-}
-
-/// <summary>模拟考逐题报告项。</summary>
-public sealed record ExamQuestionReport(string ExerciseId, string TopicId, string Outcome, double Score, double MaxScore);
-
-/// <summary>模拟考总报告。</summary>
-public sealed record ExamReportSummary(
-    double TotalScore,
-    double MaxScore,
-    IReadOnlyDictionary<string, double> TopicScoreRatios,
-    IReadOnlyList<ExamQuestionReport> Items);
-
-/// <summary>模拟考会话状态机：组卷排除 disputed、实时草稿与续考、交卷报告与练薄弱点。</summary>
-public sealed class ExamSessionState
-{
-    public ExamInstancePayload Instance { get; private set; }
-    public IReadOnlyDictionary<string, ExercisePayload> Exercises { get; }
-    public ExamReportSummary? Report { get; private set; }
-
-    public ExamSessionState(ExamInstancePayload instance, IReadOnlyDictionary<string, ExercisePayload> exercises)
-    {
-        Instance = instance;
-        Exercises = exercises;
-    }
-
-    public static ExamSessionState CreateFromTemplate(
-        string examId,
-        string courseId,
-        ExamTemplatePayload template,
-        IReadOnlyList<ExercisePayload> pool,
-        int seed = 42)
-    {
-        // 严禁把 disputed（有分歧未裁决）题目放入模拟考。
-        var eligible = pool.Where(e => e.Review.Status != "disputed").ToList();
-        var rng = new Random(seed);
-        var chosenIds = new List<string>();
-        var points = new Dictionary<string, int>(StringComparer.Ordinal);
-        var dict = new Dictionary<string, ExercisePayload>(StringComparer.Ordinal);
-
-        foreach (var section in template.Sections)
-        {
-            var picked = eligible
-                .Where(e => section.TopicIds.Contains(e.TopicId, StringComparer.Ordinal) && !dict.ContainsKey(e.Id))
-                .OrderBy(_ => rng.Next())
-                .Take(section.QuestionCount)
-                .ToList();
-            foreach (var ex in picked)
-            {
-                dict[ex.Id] = ex;
-                chosenIds.Add(ex.Id);
-                points[ex.Id] = Math.Max(1, section.PointsPerQuestion);
-            }
-        }
-
-        var instance = new ExamInstancePayload
-        {
-            ExamId = examId,
-            CourseId = courseId,
-            Seed = seed,
-            Status = "in_progress",
-            RemainingSeconds = Math.Max(60, template.DurationMinutes * 60),
-            QuestionPoints = points,
-            QuestionIds = chosenIds
-        };
-
-        return new ExamSessionState(instance, dict);
-    }
-
-    public void SetDraftAnswer(string exerciseId, string answer)
-    {
-        if (Instance.Status != "in_progress") return;
-        var drafts = new Dictionary<string, string>(Instance.DraftAnswers, StringComparer.Ordinal)
-        {
-            [exerciseId] = answer
-        };
-        Instance = Instance with { DraftAnswers = drafts };
-    }
-
-    public void TickSeconds(int elapsedSeconds) =>
-        Instance = Instance with { RemainingSeconds = Math.Max(0, Instance.RemainingSeconds - Math.Max(0, elapsedSeconds)) };
-
-    public void ToggleMark(string exerciseId)
-    {
-        var marked = Instance.FlaggedQuestionIds.ToList();
-        if (!marked.Remove(exerciseId))
-        {
-            marked.Add(exerciseId);
-        }
-
-        Instance = Instance with { FlaggedQuestionIds = marked };
-    }
-
-    /// <summary>交卷先冻结作答。未完成评分的开放题在重开后继续自评，不按错题写入进度。</summary>
-    public IReadOnlyList<string> PendingRubrics => Instance.QuestionIds.Where(id =>
-        !Instance.Results.ContainsKey(id) && Exercises.TryGetValue(id, out var item)
-        && item.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded
-        && !string.IsNullOrWhiteSpace(Instance.DraftAnswers.GetValueOrDefault(id))).ToList();
-
-    public Dictionary<string, ExerciseCardState> AssessmentCards { get; } = new(StringComparer.Ordinal);
-
-    public bool BeginAssessment()
-    {
-        if (PendingRubrics.Count == 0) return false;
-        Instance = Instance with { Status = "grading" };
-        return true;
-    }
-
-    public void ScoreRubric(string id, OpenEndedGradePayload assessment)
-    {
-        if (Instance.Status != "grading" || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
-        var grade = GradingEngine.FromRubric(assessment);
-        var max = Math.Max(1, Instance.QuestionPoints.GetValueOrDefault(id, 1));
-        Instance = Instance with { Results = new(Instance.Results, StringComparer.Ordinal)
-            { [id] = new(Exercises[id].TopicId, grade.Outcome, grade.Score * max) } };
-    }
-
-    public ExamReportSummary Submit(IGradingEngine grading)
-    {
-        if (PendingRubrics.Count > 0) throw new InvalidOperationException(nameof(PendingRubrics));
-        var items = new List<ExamQuestionReport>(Instance.QuestionIds.Count);
-        var topicEarned = new Dictionary<string, double>(StringComparer.Ordinal);
-        var topicPossible = new Dictionary<string, double>(StringComparer.Ordinal);
-
-        foreach (var id in Instance.QuestionIds)
-        {
-            var max = Math.Max(1, Instance.QuestionPoints.GetValueOrDefault(id, 1));
-            if (!Instance.Results.TryGetValue(id, out var result))
-            {
-                if (!Exercises.TryGetValue(id, out var ex)) continue;
-                var grade = grading.Grade(ex, Instance.DraftAnswers.GetValueOrDefault(id, ""));
-                result = new ExamResultPayload(ex.TopicId, grade.Outcome, grade.Score * max);
-            }
-            var topic = result.TopicId;
-            items.Add(new ExamQuestionReport(id, topic, result.Outcome, result.Earned, max));
-            topicEarned[topic] = topicEarned.GetValueOrDefault(topic) + result.Earned;
-            topicPossible[topic] = topicPossible.GetValueOrDefault(topic) + max;
-        }
-
-        var ratios = topicPossible.ToDictionary(
-            kv => kv.Key,
-            kv => kv.Value > 0 ? topicEarned[kv.Key] / kv.Value : 0.0,
-            StringComparer.Ordinal);
-
-        var totalEarned = items.Sum(i => i.Score);
-        var totalMax = items.Sum(i => i.MaxScore);
-        Instance = Instance with { Status = "submitted", TotalScore = totalEarned, TopicScores = ratios,
-            Results = items.ToDictionary(i => i.ExerciseId, i => new ExamResultPayload(i.TopicId, i.Outcome, i.Score)) };
-        Report = new ExamReportSummary(totalEarned, totalMax, ratios, items);
-        return Report;
-    }
-
-    public IReadOnlyList<ExercisePayload> GetWeakestTopicExercises(int maxCount = 5)
-    {
-        if (Report is null)
-        {
-            return [];
-        }
-
-        var weakTopicIds = Report.TopicScoreRatios
-            .OrderBy(kv => kv.Value)
-            .Select(kv => kv.Key)
-            .Take(2)
-            .ToHashSet(StringComparer.Ordinal);
-
-        return Exercises.Values
-            .Where(e => weakTopicIds.Contains(e.TopicId))
-            .Take(maxCount)
-            .ToList();
-    }
-
-    public IReadOnlyList<ExercisePayload> GetWrongExercises()
-    {
-        if (Report is null)
-        {
-            return [];
-        }
-
-        var wrongIds = Report.Items
-            .Where(i => i.Outcome != LearnFastDomainConstants.GradingOutcomes.Correct)
-            .Select(i => i.ExerciseId)
-            .ToHashSet(StringComparer.Ordinal);
-
-        return Exercises.Values.Where(e => wrongIds.Contains(e.Id)).ToList();
-    }
+    public int FilmLength(ContentBlockPayload block) => Playback(block).TotalFrames;
+    public FilmFrameState EvaluateFilmFrame(ContentBlockPayload filmBlock, bool reducedMotion = false) =>
+        Playback(filmBlock).Evaluate(reducedMotion);
 }

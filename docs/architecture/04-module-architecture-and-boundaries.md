@@ -4,14 +4,14 @@
 
 ## 工程结构与依赖
 
-当前解决方案包含七个产品工程和两个测试工程。Linux 平台验证与分发命令见 [v0.1.0 验证记录](../verification/linux-0.1.0.md)。
+当前解决方案包含七个产品工程和两个测试工程。Linux 平台验证与分发命令见 [v0.1.0 验证记录](../verification/linux-0.1.0.md)和[开发版复测](../verification/linux-development-2026-12-28.md)。
 
 ```
 LearnFast.slnx
 src/
   LearnFast.Contracts/        跨层的请求、结果、事件载荷和领域常量
   LearnFast.Core/             服务接口与纯领域逻辑：判分、FSRS、表达式等价、课程校验器、SVG 子集校验、切片器
-  LearnFast.Infrastructure/   文件、SQLite、Git、模型客户端、读取、OCR、检索、后台任务、做熟运行的编排
+  LearnFast.Infrastructure/   文件、SQLite、Git、模型客户端、读取、OCR、检索、后台任务、课程生成任务的编排
   LearnFast.Agent/            MAF Harness 工厂、工具注册表、各角色的运行器、工作流定义
   LearnFast.UI/               组合根、界面状态、页面与组件、事件分发
   LearnFast.App/              桌面窗口、平台文件选择与自检
@@ -45,13 +45,13 @@ src/
     App/                模型、向量、重排、OCR、语音、主题与全局预算配置载荷
     Course/             课程清单、主题文件、内容块、绘图原语、题型与引用定位载荷
     Ingest/             资料清单、资料页、识别框、子进程 IPC 帧载荷
-    Cook/               做熟运行、检查点摘要、预算账本、审批请求载荷
+    Cook/               课程生成任务、检查点摘要、预算账本、审批请求载荷
     Learning/           学习进度、FSRS 状态、模拟考实例与今日计划载荷
     Events/             进程内事件总线频道与强类型事件载荷
     Serialization/      ContractsJsonContext（源生成 snake_case 序列化上下文）
     LearnFastDomainConstants.cs
   LearnFast.Core/
-    Abstractions/       跨层服务接口（仓储、读取、检索、做熟、代理运行器、语音、审批）
+    Abstractions/       跨层服务接口（仓储、读取、检索、课程生成、代理运行器、语音、审批）
     Capabilities/       CapabilityProfile 能力汇总与降级决策
     Validation/         CourseValidator（含答案自检）、DiagramValidator、SvgProfileValidator
     Grading/            五态判分器、文本归一化、数值与单位换算、数学表达式 AST 与采样引擎
@@ -61,6 +61,7 @@ src/
     Security/           路径白名单、联网地址来源闸门、三期平台危险动作分类器
   LearnFast.Infrastructure/
     Persistence/        原子 JSON 读写、AES-256-GCM 加密配置、平台安全存储桥接、课程包仓储
+    LocalModels/        固定的权重清单、来源、续传、离线导入与完整性检查
     Git/                LibGit2Sharp 快照提交、差异读取与二期三方合并撤销
     Sqlite/             index.sqlite 管理、sqlite-vec 向量表、FTS5 与纯托管倒排回退
     Llm/                LlmEndpoint、五协议流式客户端、AotJson、供应商运行态记忆、FakeChatClient
@@ -69,7 +70,7 @@ src/
     Speech/             桌面 16 kHz 采集、sherpa-onnx 流式/离线识别、TTS 分派与 tts-cache 管理
     Cook/               CookOrchestrator、ReuseKey 计算、预算账本、工具审批协调器
   LearnFast.Agent/
-    Harness/            HarnessAgentFactory（精简做熟与二期改课配置）、MafChatClientAdapter、上下文 75% 裁剪器
+    Harness/            HarnessAgentFactory（精简课程生成与二期改课配置）、MafChatClientAdapter、上下文 75% 裁剪器
     Tools/              ToolRegistry、只读检索/翻页/OCR 工具、submit_* 草稿提交工具、二期改课工具
     Runners/            规划、写作（课/练）、审题、裁判角色运行器及无工具单次提交回退器
     Workflows/          MAF Workflows 阶段编排、大纲人工确认暂停点与 JSON 检查点桥接
@@ -96,8 +97,9 @@ Infrastructure 与 Agent 通过 `LearnFast.Core/Abstractions` 中的接口协作
 | `ICapabilityProfileProvider` | Infrastructure | 汇总当前配置与本地模型就绪态，产出不可变 `CapabilityProfile` 快照 |
 | `ICourseRepository` | Infrastructure | 课程清单、主题文件、资料状态、进度、复习与考试的原子读写及 `schema_version` 守卫 |
 | `IIngestService` | Infrastructure | 调度 `--ingest-worker` 子进程完成抽取与 OCR，维护确认状态与原始字节哈希 |
+| `ISourcePageOcr` | Infrastructure | 只读复核已保存的页图或选区。不提供确认、替换和保存入口 |
 | `IRetrievalService` | Infrastructure | 按课程或跨课程执行词法/向量混合检索与可选重排，返回带定位片段 |
-| `ICookOrchestrator` | Infrastructure | 驱动整次做熟生命周期、并发槽位（收尾优先）、预算账本、复用键跳过与定稿提交 |
+| `ICookOrchestrator` | Infrastructure | 驱动整次课程生成生命周期、并发槽位（收尾优先）、预算账本、复用键跳过与定稿提交 |
 | `ICookRoleRunner` | Agent | 执行规划、写课、写练、审题、裁判单次角色任务（工具模式或无工具回退） |
 | `IGradingEngine` | Core | 纯函数判分与标准答案自检，永不抛异常，返回五态结论与诊断码 |
 | `IFsrsScheduler` | Core | 纯函数 FSRS-6 状态转移、当日队列构建与单步撤销计算（显式传入 `utcNow`） |
@@ -114,11 +116,13 @@ Infrastructure 与 Agent 通过 `LearnFast.Core/Abstractions` 中的接口协作
 |---|---|
 | `--desktop`（默认） | 正常启动桌面窗口。`AwAuiDesktopApplication` 读取窗口设置，创建 `DesktopAppRuntime` |
 | `--ingest-worker` | 进入无窗口读取与 OCR 子进程模式，只读写 `stdin`/`stdout` JSON-Lines 与指定暂存目录 |
-| `--smoke-test` | 无窗口离线自检：依次验证原生库加载、源生成 JSON 往返、SQLite/sqlite-vec 读写、内置示例课校验、`AwAUI.Headless` 首帧渲染，全部通过以退出码 `0` 结束（供 CI 与安装包后置校验调用） |
+| `--smoke-test` | 主程序执行七项离线自检，覆盖契约、公式与图表、MAF、无头渲染、示例课和课程生成。独立语音进程用同名参数检查原生接口 |
+| `--speech-test` | 加载另装权重，对内置测试句执行合成、流式识别和整段转写 |
 | `--software` | 强制启用软件光栅渲染后端，用于无 GPU 虚拟机与显卡驱动故障排查 |
-| `--devtools` | 开启界面调试检查器与事件总线实时监控面板（仅开发与排错使用） |
+| `--trace-frames` | 课程库加载后记录已绘制的页面标识和课程数，切页时再记录 |
+| `--trace-timings` | 输出后端、单调时钟、滚动标志，以及构建、样式、布局、绘制、光栅化与总用时。单位毫秒，不记录正文 |
 
-新增服务时在 `DesktopAppRuntime` 这个组合根里核对依赖、后台任务的启动顺序和释放顺序。`CoordinatedAppInitializationService` 在切换数据目录前先停掉后台服务，初始化完成后再启动。入口文件名沿用 novelist，便于两边对照。
+新增服务时在 `DesktopAppRuntime` 这个组合根里核对依赖、后台任务的启动顺序和释放顺序。桌面入口先锁定配置目录，再解析并锁定数据目录。加载课程前先恢复被中断的清除操作。迁移或清空时暂停旧工作区的写入，提交后由 `DesktopWorkspaceHost` 在同一窗口重建组合根与页面。迁移保留旧数据，配置指针原子替换前取消仍使用旧目录。
 
 ## 文本模型与请求地址
 
@@ -130,22 +134,22 @@ Infrastructure 与 Agent 通过 `LearnFast.Core/Abstractions` 中的接口协作
 | 五种协议的非流式与流式客户端 | `StandardChatCompletionClient.*`、`NativeStream` | 不变 |
 | 请求体直接写 UTF-8 字节 | `AotJson` | 增加视觉、生图、语音接口的编码 |
 | 模型配置的加密保存 | `FileSystemLlmConfigurationService` | 增加增强模型的配置 |
-| 模型配置摘要 | `ModelVersion` | 摘要字段加入做熟用到的能力开关 |
+| 模型配置摘要 | `ModelVersion` | 摘要字段加入生成课程所用的能力开关 |
 | 工具调用检测 | `StandardChatCompletionClient.Probe` | 不变 |
-| 模型选择 | `ModelSelection` | 做熟和导师可以各自选模型 |
+| 模型选择 | `ModelSelection` | 课程生成和导师可以各自选模型 |
 
 - 协议由用户选择，域名不参与判断。只填主机和端口时，各协议自动补默认前缀。
 - 每次请求之前和之后核对模型配置与凭据，发生变化就停止发送。
 - 同一供应商键的请求起点错开至少 2 秒。
 - 密钥只以密文落盘。密钥摘要只在运行中的任务内比较，不写入进度、日志或事件。
-- 新添加的模型默认只能对话。做熟需要工具调用，用户在设置里检测或手动开启。
+- 新添加的模型默认只能对话。生成课程需要工具调用，用户在设置里检测或手动开启。
 - 客户端层按供应商键在进程内记忆两类运行态信息：必须原样回传的签名推理内容，以及该服务端已拒绝过的参数，避免重复失败。
 - 模型单价来源依次为：用户填写、供应商目录、带核对日期的内置价格表。查不到单价时记为未知，不记为 0。
 - 五种协议客户端沿用 novelist；[V10](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证) 需重点核实 OpenAI 带推理的工具调用必须走 Responses 接口的行为。
 
 ## 模型能力协商
 
-`CapabilityProfile`（Core）汇总当前可用的能力。做熟运行启动时读取一次，运行中发生变化则暂停并提示。
+`CapabilityProfile`（Core）汇总当前可用的能力。开始生成课程时读取一次，运行中发生变化则暂停并提示。
 
 | 能力 | 来源 | 决定什么 |
 |---|---|---|
@@ -154,6 +158,7 @@ Infrastructure 与 Agent 通过 `LearnFast.Core/Abstractions` 中的接口协作
 | 上下文窗口 | 模型配置 | 证据包大小、资料切分粒度 |
 | 嵌入可用 | 向量检索配置 | 混合检索还是纯词法检索 |
 | 重排可用 | 检索重排配置 | 检索结果是否重排 |
+| 本地 OCR 可用 | 发行包的识别引擎及只读服务 | 有工具通道且有可复核页图时，作者可核对已读取的确认文字 |
 | 视觉理解可用 | 增强模型配置 | 照片里的公式、手写、图示是否自动转写 |
 | 生图可用 | 增强模型配置 | 水彩素材用矢量还是位图 |
 | 语音合成可用 | 语音合成配置 | 朗读是否可用，用本地还是在线 |
@@ -161,7 +166,7 @@ Infrastructure 与 Agent 通过 `LearnFast.Core/Abstractions` 中的接口协作
 
 每一项增强模型都是一张独立的供应商卡片：地址、密钥、模型、开关和同意说明。接口按 OpenAI 兼容协议设计：视觉走多模态消息，生图走 `images/generations`，语音识别走 `audio/transcriptions`，语音合成走 `audio/speech`。各供应商的差异放在预设数据里，不写进代码。各供应商对这些接口的兼容程度列入 [M0 清单](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证)。
 
-## 做熟流水线
+## 课程生成流程
 
 ### 阶段
 
@@ -203,7 +208,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 ```
 
 - 工具全部由宿主提供。文件写入和审批留在 LearnFast。
-- 做熟的四个角色都关闭 Harness 自带的技能发现、网页搜索、文件记忆、待办、计划模式和自动审批。原因有两条：资料之外的内容无法溯源，网页搜索还会把资料发出去；MAF 官方示例也说明默认配置在首轮有额外的提示词和工具 schema 开销。
+- 负责生成课程的四个角色都关闭 Harness 自带的技能发现、网页搜索、文件记忆、待办、计划模式和自动审批。原因有两条：资料之外的内容无法溯源，网页搜索还会把资料发出去；MAF 官方示例也说明默认配置在首轮有额外的提示词和工具 schema 开销。
 - 二期的增量改课是另一套配置：开启计划模式和待办，文件访问限定在课程包目录内，覆盖已有内容走审批协调器。
 
 ### IChatClient 的适配
@@ -221,9 +226,9 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 | 工具 | 作用 | 谁能用 | 是否写入 |
 |---|---|---|---|
-| `search_sources` | 混合检索本课资料，返回片段和定位 | 规划、写作、审题、裁判 | 否 |
-| `read_page` | 读取指定资料页的文本 | 同上 | 否 |
-| `ocr_page`、`ocr_region` | 对指定页或区域重新 OCR | 写作 | 否 |
+| `search_sources` | 检索本课已确认资料，返回片段、定位与引用 | 规划、写作、裁判 | 否 |
+| `read_page` | 读取指定确认页的文本 | 规划、写作、裁判 | 否 |
+| `ocr_page`、`ocr_region` | 在本地复核本角色已读的确认文字，沿用原引用 | 讲解、习题、闪卡作者 | 否 |
 | `read_course` | 读取已定稿的课程内容 | 增量改课、导师 | 否 |
 | `submit_outline` | 提交主题地图 | 规划 | 写草稿 |
 | `submit_lesson`、`submit_exercises`、`submit_cards` | 提交写作结果 | 写作 | 写草稿 |
@@ -234,6 +239,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 - 注册表只缓存工具的名称、说明和参数结构。执行时按名称创建工具，并绑定本次课程、运行和审批的上下文。
 - 工具白名单由运行器约束。禁止联网，禁止写入课程包以外的路径，禁止递归委派。
 - 提交类工具的参数用源生成的 JSON 上下文序列化。
+- `CookSourceReader` 按运行建立确认页索引。各角色独立登记读到的证据，共享一个本地 OCR 执行名额。只有逐字包含在确认正文中的整段识别结果才能放入随机围栏并交回模型。失败不返回原图、差异或路径，取消信号向外传播。独立审题只提供 `submit_answer`，无工具通道时也不附资料。
 
 ### 宿主校验与修复循环
 
@@ -272,14 +278,14 @@ new HarnessAgent(client, new HarnessAgentOptions
 - 每个单元的结果带一个确定性复用键，按以下字段规范化拼接后计算 `SHA-256`：
   `ReuseKey = SHA-256(algorithm_version | prompt_version | role | model_version_digest | reasoning_effort | capability_flags | sorted_input_hashes)`
   其中规划单元的输入哈希取全部已确认资料页的确认指纹；写作单元取大纲中该主题条目哈希与关联证据片段哈希；审题单元取题目规范化指纹。上游任何一项变化只触发受影响单元重算，其余单元直接沿用。
-- 同一门课同时只允许一个做熟运行。
+- 同一门课同时只允许一个课程生成任务。
 
 ### 并发、预算与事件
 
 - **并发与调度。** 写作按主题并发，上限默认 3，可调；审题按题并发。**收尾工作（审题、裁判、修复）优先占位**，排在启动新主题写作之前，已通过校验与复核的主题先标为「可先学」。同一供应商键的请求起点错开。
 - **限流与失败停机。** 短暂的 429 在阈值与任务期限内退避重试；超过阈值，或遇到额度用完、余额不足、密钥缺失、断网时，整次运行暂停等待续跑，不逐单元空重试。
 - **预算。** 每个运行实例有轮次上限和单次输出上限。整个运行有 Token 与金额上限，另可设可选的全局每日金额上限；失败和取消的调用同样记账，未知单价记为未知而非 0。到顶时暂停并发出事件。
-- **事件。** 工作流的 `WorkflowEvent` 流和各运行实例的流式更新合成为做熟事件，经进程内事件总线分发，频道见 [05 · 事件与审批](05-data-contracts-and-engineering-standards.md#事件与审批)。同一运行内的代理事件按序号递增，并行的主题用 `RunKey` 区分。事件日志写到 `runs/<runId>/events.jsonl`，用来重放做熟面板和排错。
+- **事件。** 工作流的 `WorkflowEvent` 流和各运行实例的流式更新合成为课程生成事件，经进程内事件总线分发，频道见 [05 · 事件与审批](05-data-contracts-and-engineering-standards.md#事件与审批)。同一运行内的代理事件按序号递增，并行的主题用 `RunKey` 区分。事件日志写到 `runs/<runId>/events.jsonl`，用来重放课程生成进度页和排错。
 
 ## 检索：嵌入与重排
 
@@ -299,10 +305,11 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 | 用途 | 本地 | 在线 |
 |---|---|---|
-| 嵌入 | BGE Small zh v1.5，INT8，512 维，`[CLS]` 池化，序列上限 512，查询加指令前缀。完整包自带权重和词表 | OpenAI 兼容的 embeddings 接口，填端点、密钥和模型 |
-| 重排 | BGE Reranker Base，INT8。第一次使用时从 ModelScope 下载，校验 SHA-256，复用 ONNX 会话 | Cohere 格式与百炼兼容接口，需要单独同意 |
+| 嵌入 | BGE Small zh v1.5，INT8，512 维，`[CLS]` 池化，序列上限 512，查询加指令前缀。权重与词表另装 | OpenAI 兼容的 embeddings 接口，需单独同意 |
+| 重排 | BGE Reranker Base，INT8。显式安装，复用 ONNX 会话 | Cohere 格式与百炼兼容接口，需要单独同意 |
 
 - `HybridEmbeddingClient` 按 `provider_type` 在本地与在线之间分派。
+- `LocalModelPackage` 固定下载源和摘要。BGE、Zipformer 与 SenseVoice 使用 ModelScope 固定修订，Silero 与 Kokoro 使用 sherpa-onnx 的 GitHub 附件。仅用户发起安装或导入时写入数据目录，普通检索不触发下载。见[本地模型报告](../verification/local-models-report.md)。
 - 推理用 ONNX Runtime，分词用 `Microsoft.ML.Tokenizers`。
 - 逻辑处理器超过 12 个时，内置嵌入模型的算子线程数限制为 6。应用关闭时先停后台工作，再释放模型。
 
@@ -335,7 +342,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 | 场景 | 检索范围 | 用途 |
 |---|---|---|
-| 做熟的规划与写作 | 已确认的资料页 | 组证据包，供写作时引用 |
+| 课程规划与写作 | 已确认的资料页 | 组证据包，供写作时引用 |
 | 审题与裁判 | 已确认的资料页 | 独立解题时查资料，裁决时找依据 |
 | 导师对话 | 资料页加课程内容 | 回答并带引用 |
 | 全局搜索 | 当前课程或全部课程 | 找片段 |
@@ -346,13 +353,13 @@ new HarnessAgent(client, new HarnessAgentOptions
 
 | 格式 | 读取方式 | 依赖 | AOT 风险 |
 |---|---|---|---|
-| PDF | PDFium 渲染页图，抽取文本层与文字坐标并重排阅读顺序、分栏、表格，去除重复页眉页脚 | 原生库，封装包待选定 | 待验证 |
+| PDF | PDFium 抽取文字和坐标，重排阅读顺序并处理重复页眉页脚。按页渲染与释放像素缓冲，缺少文字层时接入本地 OCR | `bblanchon.PDFium.Linux 162.0.8230` | Linux x64 已验证，见 [200 页对照](../verification/linux-development-2026-12-28.md#资料课程与本地模型) |
 | PPTX、DOCX | 受限 ZIP 读取加自写容错 XML 解析（禁 DTD 与实体展开，不依赖 Open XML SDK） | 无 | 无 |
 | JPEG、PNG、WebP | 解码成 BGR24 交给 OCR | `Sdcb.SimdCodecs` 或 `AwAUI.Imaging` | 无 |
 | 字幕 | 解析 `.srt` 与 `.vtt` | 自写 | 无 |
 | 网页 | 抓取后受限解析抽取正文，不执行脚本、不加载外部资源 | 自写 | 无 |
 
-- **进程隔离（默认方案，待 V7 验证）。** PDFium 与 OCR 属原生或重计算解析，遇到损坏文件时不应拖垮主进程。默认以同可执行文件的 `--ingest-worker` 子模式通过 stdio JSON-Lines 通信：**子进程只负责读取与 OCR，主进程独占写入课程包和 SQLite**。
+- **进程隔离。** Linux 桌面使用同一可执行文件的 `--ingest-worker` 子模式，通过标准输入输出传输 JSON-Lines。子进程只读取原件快照、执行 OCR 并写暂存图。主进程独占课程包和 SQLite 写入。无头测试也可注入进程内执行器。
 - **待 OCR 标记。** 扫描页无法抽取文本或本地 OCR 引擎不可用时，标记为 `pending_ocr`（「待 OCR」），不静默跳过。
 
 ### 子进程通信协议（`--ingest-worker`）
@@ -360,19 +367,19 @@ new HarnessAgent(client, new HarnessAgentOptions
 - **通道约定。** 父子进程经 UTF-8 无 BOM 的 `stdin`/`stdout` 传输单行 JSON 帧；`stderr` 仅用于输出诊断日志，不混入业务载荷。
 - **消息帧种类。** 请求帧含 `hello`（版本与模型目录握手）、`ingest_source`（解析整份资料）、`ocr_region`（重识别单页或局部框）、`cancel`（取消指定 `job_id`）；响应帧含 `progress`（单调不回退的页进度）、`result`（抽取的页结构与暂存图相对路径）、`error`（结构化错误码与可恢复标记）。
 - **暂存目录沙箱。** 页图与图示裁剪图只允许写入主进程为本次任务分配的 `runs/tmp-ingest/<jobId>/` 目录；主进程校验文件大小、图像头与路径合法性后，再原子移入 `Courses/<courseId>/sources/<sourceId>/` 并更新 `source.json`。
-- **超时与崩溃恢复。** 单页解析设硬超时；若子进程非 0 退出、管道意外断开或单页超时，主进程立即清理该 `jobId` 暂存目录，将当前文件或故障页标记为 `failed` / `pending_ocr`，并按需拉起新子进程继续后续任务，桌面主进程状态不受污染。
+- **超时与崩溃恢复。** 桌面从启动到首个有效进度、相邻进度以及最后一页到结果的等待默认各限两分钟。只有当前任务、总页数不变且页码前进的进度才能续期。图片的第 0 页表示开始解码。子进程崩溃或超时时清理暂存目录，下一份资料使用新进程。用户取消优先于故障记录，不提交迟到结果。进程内执行器也逐条消费响应，在下一次写出时检查取消，不能强制中断正在执行的原生调用。两种执行方式均向调用方传播进度回调自身的异常，避免误报为资料读取失败。
 
 ### OCR 链路
 
 ```
-页图 → 整页方向校正 → 拍照件做文档展平 → 版面分析 → 文字行 OCR → 表格结构转 HTML
-                                                  └→ 公式区和图示区：标记出来，留给读取检查或视觉模型
+页图 → 方向检测和校正 → 照片模式可展平 → 文字行 OCR → 文档或照片模式做版面与表格识别
+                                                    └→ 公式区和图示区供用户校对
 ```
 
 | 项 | 约定 |
 |---|---|
-| 包 | `Sdcb.SimdPaddleOCR` 3.0.0，以及 `Models.ChineseV6Small`、`Models.DocLayoutV4`、`Models.TableStructure`、`Models.DocumentOrientation`、`Models.DocumentUnwarping` |
-| 模型档位 | 默认 Small。Tiny 的字符错误率偏高，只给内存紧张的机器。Medium 在有 GPU 时可选 |
+| 包 | `Sdcb.SimdPaddleOCR` 3.0.0，以及 ChineseV6Tiny、ChineseV6Small、ChineseV6Medium、DocLayoutV4、TableStructure、DocumentOrientation、DocumentUnwarping |
+| 模型档位 | 默认 Small，可选 Tiny 或 Medium。新配置只应用于后续读取和主动重识别，不改变既有页图和校对坐标 |
 | GPU | `OcrBackend.Auto`。有可用的 Vulkan 或 Metal 设备就用，否则留在 CPU。注：`Sdcb.SimdPaddleOCR 3.0.0` 包描述注明 Vulkan/Metal GPU 后端为 `.NET 10 only`，`.NET 11` 下默认按 CPU 路径规划（待实机验证） |
 | 线程 | OCR 是计算密集任务，放进单独的工作队列，不与界面线程和嵌入推理抢核 |
 | 纠错 | OCR 结果连同课程主题交给文本模型纠错。只改字词，不改行数和顺序。改动在读取检查里高亮 |
@@ -416,7 +423,7 @@ new HarnessAgent(client, new HarnessAgentOptions
 - 上限沿用 `SvgParseOptions` 的默认值：输入长度、嵌套深度、元素数、属性数和路径段数。
 - 文字不画在 SVG 里。旁白和标签由播放器用文本组件叠加，保证字体一致并可以本地化。
 - 水彩效果靠多层半透明色块和径向渐变，不依赖滤镜。
-- 校验不通过的 SVG 不落盘，退回内置素材，并在做熟面板里提示。
+- 校验不通过的 SVG 不落盘，退回内置素材，并在课程生成进度页提示。
 
 ### 水彩动画播放器
 
@@ -500,17 +507,23 @@ new HarnessAgent(client, new HarnessAgentOptions
 ## 版本历史
 
 - 用 LibGit2Sharp 管理每门课的本地历史，仓库在课程包目录下的 `.git`。
-- 每次定稿和每次增量改课各提交一次。提交信息写明改动的来源：做熟、增量改课或手动编辑。
+- 每次定稿和每次增量改课各提交一次。提交信息写明改动的来源：课程生成、增量改课或手动编辑。
 - 历史只读浏览，逐块显示差异。回滚生成一次新的提交，不改写历史。
 - 二期增量改课的自动修改支持按内容哈希做三方合并撤销：用户后续修改不冲突则保留，冲突处以用户为准并提示；撤销中途中断时下次启动回滚到底。用户手动进度不进入变更历史。
 - 导出 `.lfpack` 时不带 `.git`。
 
 ## Linux 桌面边界
 
+- `LinuxRendering` 在 AwAUI 初始化前设置 X11 软件帧的提交方式。AwAUI.X11 0.3.27–0.3.28 下默认禁用单缓冲的 MIT-SHM，避免服务端读帧时缓冲已被复用。无 DRI3 的纯 X11 主动选择软件模式。Wayland 保留原生渲染，`WaylandTextInputRegistration` 在窗口获得焦点前完成输入对象注册，使首次点入文本框就可组字。上游修复后分别复测连续画面和首次组字，再移除临时处理。
+- Linux 主窗口选择软件后端后，[SoftwareRasterPolicy](../../src/LearnFast.App/Platform/SoftwareRasterPolicy.cs) 按实际帧缓冲面积计算绘制线程上限。每 4 MiB RGBA 像素分配一个线程，向上取整，最多使用 8 个线程和三分之二的逻辑核。计算结果不超过 4 时保持或恢复 AwAUI 自动调度。显式线程设置与 GPU 路径不受影响。
+- `MainPage` 在实际布局后的帧末调用 [ScrollFrameSync](../../src/LearnFast.UI/UI/Styles/ScrollFrameSync.cs)，仅在滚动容器集合变化时更新订阅。水平和垂直偏移直接触发一次合并的布局回调，使纯合成帧也能应用位移。页面卸载时释放订阅。
+- `DesktopWorkspaceHost` 在 Linux 关闭实时背景模糊，实际渲染后端决定软件模式。[WatercolorAtmosphereBackdrop](../../src/LearnFast.UI/UI/Illustrations/WatercolorAtmosphereBackdrop.Paper.cs) 按窗口比例缓存长边 512 像素的纸面。GPU 用最近邻采样，软件模式由同一底图生成至多 128 条横向色带。只对部分有动效的复合渐变和细枝预绘透明位图，按显示缩放重建，最高 2 倍。缓存随组件释放。整页过渡仅平移，课内步骤和卡片使用局部过渡。
+- 课程库、课程会话、Git 差异与生成前的资料准备在后台执行，界面只接收当前操作的结果。进度和导师回复合并刷新，可见区域之外的资料行按需挂载。
+- `BuildVisualCapabilities` 只解析已保存的视觉与生图授权，页面重建不探测本地语音和向量目录。课程及导师任务在此基础上补齐完整能力快照。
 - 默认使用 XDG 配置与数据目录。配置加密所用密钥由 `LinuxSecretServiceKeyProvider` 经 libsecret 存取，钥匙串故障时不写明文密钥。文件选择使用 Zenity。
 - `DesktopSchoolBrowser` 检查学校站点与解析地址，仅向 `xdg-open` 传递 HTTPS 站点根地址。登录、跳转和下载由系统浏览器负责，选中文件按 `LmsMaterialReader` 的格式与 64 MiB 限制复制到本次读取目录。
 - `DesktopAudio` 通过 ALSA 录放音。压缩媒体由系统 FFmpeg 从管道解码。宿主只从安装目录启动 `speech/LearnFast.SpeechWorker`，语音与检索各自加载独立版本的 ONNX Runtime。
-- `DesktopAppRuntime` 把 `FormulaView.CanRender` 注入课程校验器，学习页与制课共享 Arc RaTeX 排版。旧课包公式可回退为文本。减少动效时水彩时钟使用本幕最后一帧，保留图形的目标角度。
+- `DesktopAppRuntime` 把 `FormulaView.CanRender` 注入课程校验器，学习页与课程生成流程共享 Arc RaTeX 排版。旧课包公式可回退为文本。减少动效时水彩时钟使用本幕最后一帧，保留图形的目标角度。
 
 ## NativeAOT 发布
 
@@ -533,7 +546,7 @@ Linux 主归档含两个 NativeAOT 程序、对应运行库和内置 OCR 模型�
 |---|---|---|
 | `LearnFast.Tests` | 判分、表达式等价、FSRS 对拍、课程校验器、SVG 子集校验、切片器、请求地址与 JSON 编码 | 无 |
 | `LearnFast.IntegrationTests` | 文件、SQLite、Git、检查点与续跑、预算、审批、读取、检索，以及模拟模型驱动的全流程 | `FakeChatClient`、假嵌入、假重排、假生图、假语音合成 |
-| 无头界面测试 | `AwAUI.Headless` 渲染学习页、做熟面板和读取检查，核对中文显示、空态和失败反馈。水彩动画的关键帧做基准图比对 | 回放录制的做熟事件 |
+| 无头界面测试 | `AwAUI.Headless` 渲染学习页、课程生成进度页和读取检查，核对中文显示、空态和失败反馈。水彩动画的关键帧做基准图比对 | 回放录制的课程生成事件 |
 
 - `FakeChatClient` 是脚本化的 `IChatClient`，按角色返回预置的真实工具调用序列和提交内容，并支持配置延迟以测流式竞态。设置环境变量 `LEARNFAST_FAKE_AI=1` 后，整个应用在演示和自检时都使用它。
 - 基线回归：关掉全部增强模型和向量模型，只用 `FakeChatClient` 跑通一期全部功能，见 [G7](06-verification-roadmap-and-acceptance-gates.md#验收闸门)。

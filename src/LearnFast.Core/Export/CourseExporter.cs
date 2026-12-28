@@ -1,7 +1,10 @@
 using System.Text;
+using System.Text.Json;
+using LearnFast.Contracts.Serialization;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Learning;
+using LearnFast.Core.Scheduling;
 
 namespace LearnFast.Core.Export;
 
@@ -221,7 +224,10 @@ public static class CourseExporter
     {
         ArgumentNullException.ThrowIfNull(cards);
         var sb = new StringBuilder();
-        sb.Append("front,back,topic_id,refs\r\n");
+        var rich = cards.Any(c => c.Cloze is not null || c.FrontMedia?.Latex is not null || c.BackMedia?.Latex is not null);
+        sb.Append("front,back,topic_id,refs");
+        if (rich) sb.Append(",cloze_json,front_latex,back_latex");
+        sb.Append("\r\n");
         foreach (var card in cards)
         {
             sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.Front)));
@@ -231,6 +237,13 @@ public static class CourseExporter
             sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.TopicId)));
             sb.Append(',');
             sb.Append(EscapeCsvField(NeutralizeSpreadsheetFormula(string.Join(';', card.Refs))));
+            if (rich)
+            {
+                var parts = card.Cloze is null ? "" : JsonSerializer.Serialize(card.Cloze, ContractsJsonContext.Default.IReadOnlyListClozePartPayload);
+                sb.Append(',').Append(EscapeCsvField(parts));
+                sb.Append(',').Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.FrontMedia?.Latex ?? "")));
+                sb.Append(',').Append(EscapeCsvField(NeutralizeSpreadsheetFormula(card.BackMedia?.Latex ?? "")));
+            }
             sb.Append("\r\n");
         }
 
@@ -245,21 +258,43 @@ public static class CourseExporter
         sb.Append("#separator:tab\n#html:false\n#tags column:3\n");
         foreach (var card in cards)
         {
-            var front = SanitizeTsvField(card.Front);
+            var front = NeutralizeSpreadsheetFormula(SanitizeTsvField(FlashcardContent.Text(card, back: false)));
             if (front.StartsWith('#'))
             {
                 front = "\\" + front;
             }
 
-            var back = SanitizeTsvField(card.Back);
-            var tag = SanitizeTsvField(card.TopicId);
+            var back = NeutralizeSpreadsheetFormula(SanitizeTsvField(FlashcardContent.Text(card, back: true)));
+            var tag = NeutralizeSpreadsheetFormula(SanitizeTsvField(card.TopicId));
             sb.Append(front).Append('\t').Append(back).Append('\t').Append(tag).Append('\n');
         }
 
         return sb.ToString();
     }
 
-    /// <summary>解析导出的 RFC 4180 闪卡 CSV 为强类型卡片列表。</summary>
+    /// <summary>读取 Anki 的 UTF-8 纯文本制表符交换格式，忽略指令行。只把前两列作为文本，不加载媒体或解释 HTML。</summary>
+    public static IReadOnlyList<CardPayload> ImportFlashcardsAnkiTsv(string text, string defaultTopicId = "t01")
+    {
+        var result = new List<CardPayload>();
+        using var reader = new StringReader(text.TrimStart('\uFEFF'));
+        while (reader.ReadLine() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
+            var fields = line.Split('\t', 4);
+            if (fields.Length < 2) throw new InvalidDataException("TSV · front, back");
+            var front = fields[0].StartsWith("\\#", StringComparison.Ordinal) ? fields[0][1..] : fields[0];
+            result.Add(new()
+            {
+                Id = $"imp_k_{result.Count + 1:0000}", Front = UnescapeSpreadsheetNeutralization(front),
+                Back = UnescapeSpreadsheetNeutralization(fields[1]),
+                TopicId = fields.Length > 2 && !string.IsNullOrWhiteSpace(fields[2])
+                    ? UnescapeSpreadsheetNeutralization(fields[2].Trim()) : defaultTopicId
+            });
+        }
+        return result;
+    }
+
+    /// <summary>解析导出的 RFC 4180 闪卡 CSV。扩展列需有对应表头，不能把其他软件的任意附加列当成协议数据。</summary>
     public static IReadOnlyList<CardPayload> ImportFlashcardsCsv(string csvText, string defaultTopicId = "t01")
     {
         if (string.IsNullOrWhiteSpace(csvText))
@@ -267,11 +302,16 @@ public static class CourseExporter
             return [];
         }
 
-        var rows = ParseCsvRows(csvText);
+        var rows = ParseCsvRows(csvText.TrimStart('\uFEFF'));
         var cards = new List<CardPayload>();
         var startRow = rows.Count > 0 && rows[0].Count >= 2 && string.Equals(rows[0][0], "front", StringComparison.OrdinalIgnoreCase)
             ? 1
             : 0;
+        var cloze = Column("cloze_json");
+        var frontLatex = Column("front_latex");
+        var backLatex = Column("back_latex");
+
+        int Column(string name) => startRow == 0 ? -1 : rows[0].FindIndex(s => s.Equals(name, StringComparison.OrdinalIgnoreCase));
 
         for (var i = startRow; i < rows.Count; i++)
         {
@@ -281,15 +321,21 @@ public static class CourseExporter
                 continue;
             }
 
-            var topicId = row.Count >= 3 && !string.IsNullOrWhiteSpace(row[2]) ? row[2].Trim() : defaultTopicId;
+            var topicId = row.Count >= 3 && !string.IsNullOrWhiteSpace(row[2]) ? UnescapeSpreadsheetNeutralization(row[2].Trim()) : defaultTopicId;
             var refs = row.Count >= 4 && !string.IsNullOrWhiteSpace(row[3])
-                ? row[3].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                ? UnescapeSpreadsheetNeutralization(row[3]).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 : [];
+            string? Field(int index) => index >= 0 && index < row.Count && row[index].Length > 0 ? row[index] : null;
+            CardMediaPayload? Formula(int index) => Field(index) is { } value ? new(UnescapeSpreadsheetNeutralization(value)) : null;
+            var parts = Field(cloze) is { } json
+                ? JsonSerializer.Deserialize(json, ContractsJsonContext.Default.IReadOnlyListClozePartPayload) : null;
+            if (parts?.Any(p => p?.Text is null) == true) throw new InvalidDataException("CSV · cloze_json");
             cards.Add(new CardPayload
             {
                 Id = $"imp_k_{i:0000}",
                 Front = UnescapeSpreadsheetNeutralization(row[0]),
                 Back = UnescapeSpreadsheetNeutralization(row[1]),
+                Cloze = parts, FrontMedia = Formula(frontLatex), BackMedia = Formula(backLatex),
                 TopicId = topicId,
                 Refs = refs
             });
@@ -413,6 +459,7 @@ public static class CourseExporter
             }
         }
 
+        if (inQuotes) throw new InvalidDataException("CSV · 缺少结束引号。");
         if (field.Length > 0 || row.Count > 0)
         {
             row.Add(field.ToString());

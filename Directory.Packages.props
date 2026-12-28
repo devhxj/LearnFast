@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
+    <AwAUIVersion>0.3.28</AwAUIVersion>
+    <AwAArcVersion>0.3.11</AwAArcVersion>
     <WebViewVersion>1.0.4443.33</WebViewVersion>
     <SherpaVersion>2.0.4</SherpaVersion>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
@@ -7,21 +9,21 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- UI 与渲染（精确锁定 0.3.27 / 0.3.11 事实基线） -->
-    <PackageVersion Include="AwAUI" Version="0.3.27" />
-    <PackageVersion Include="AwAUI.Desktop.App" Version="0.3.27" />
-    <PackageVersion Include="AwAUI.Android.App" Version="0.3.27" />
-    <PackageVersion Include="AwAUI.Headless" Version="0.3.27" />
-    <PackageVersion Include="AwAUI.Svg" Version="0.3.27" />
-    <PackageVersion Include="AwAUI.Arc.Core" Version="0.3.11" />
-    <PackageVersion Include="AwAUI.Arc.StreamMark" Version="0.3.11" />
-    <PackageVersion Include="AwAUI.Arc.StreamMark.Mermaid" Version="0.3.11" />
-    <PackageVersion Include="AwAUI.Arc.StreamMark.RaTeX" Version="0.3.11" />
+    <!-- UI 宿主、布局、渲染、本地化与测试后端须使用同一批次。Arc 独立发布。 -->
+    <PackageVersion Include="AwAUI" Version="$(AwAUIVersion)" />
+    <PackageVersion Include="AwAUI.Desktop.App" Version="$(AwAUIVersion)" />
+    <PackageVersion Include="AwAUI.Android.App" Version="$(AwAUIVersion)" />
+    <PackageVersion Include="AwAUI.Headless" Version="$(AwAUIVersion)" />
+    <PackageVersion Include="AwAUI.Svg" Version="$(AwAUIVersion)" />
+    <PackageVersion Include="AwAUI.Arc.Core" Version="$(AwAArcVersion)" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark" Version="$(AwAArcVersion)" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark.Mermaid" Version="$(AwAArcVersion)" />
+    <PackageVersion Include="AwAUI.Arc.StreamMark.RaTeX" Version="$(AwAArcVersion)" />
     <PackageVersion Include="RaTeX" Version="1.0.0" />
 
     <!-- 中央传递版本锁定。运行库与测试宿主共享同一依赖图，避免调试和发布带入不同版本。 -->
-    <PackageVersion Include="AwAUI.Localization" Version="0.3.27" />
-    <PackageVersion Include="AwAUI.Localization.Json" Version="0.3.27" />
+    <PackageVersion Include="AwAUI.Localization" Version="$(AwAUIVersion)" />
+    <PackageVersion Include="AwAUI.Localization.Json" Version="$(AwAUIVersion)" />
     <PackageVersion Include="Microsoft.ApplicationInsights" Version="3.2.0" />
     <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
@@ -67,7 +69,13 @@
     <PackageVersion Include="bblanchon.PDFium.Android" Version="162.0.8230" />
     <PackageVersion Include="Sdcb.SimdCodecs" Version="2.1.0" />
     <PackageVersion Include="Sdcb.SimdPaddleOCR" Version="3.0.0" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny" Version="1.0.1" />
     <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Small" Version="1.0.0" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Medium" Version="1.0.0" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.DocumentOrientation" Version="1.0.0" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.DocLayoutV4" Version="1.0.0" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.TableStructure" Version="1.0.1" />
+    <PackageVersion Include="Sdcb.SimdPaddleOCR.Models.DocumentUnwarping" Version="1.0.1" />
 
     <!-- MAF 代理与工作流（1.29.0） -->
     <PackageVersion Include="Microsoft.Agents.AI" Version="1.29.0" />

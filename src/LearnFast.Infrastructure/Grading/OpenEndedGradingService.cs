@@ -69,6 +69,7 @@ public sealed class OpenEndedGradingService
         var sorted = scores.OrderBy(s => s).ToList();
         var finalScore = (sorted[(sorted.Count - 1) / 2] + sorted[sorted.Count / 2]) / 2;
         var usedJudge = false;
+        string? judgeFeedback = null;
 
         if (useMultiGrader && (sorted[^1] - sorted[0]) > DisagreementSpreadThreshold)
         {
@@ -85,7 +86,7 @@ public sealed class OpenEndedGradingService
             finalScore = Math.Clamp(jScore, 0.0, 1.0);
             if (!string.IsNullOrWhiteSpace(jFb))
             {
-                feedbackParts.Add($"裁判：{jFb}");
+                judgeFeedback = jFb;
             }
         }
 
@@ -95,7 +96,7 @@ public sealed class OpenEndedGradingService
             usedJudge,
             SelfGraded: false,
             scores,
-            feedbackParts.Count > 0 ? string.Join("；", feedbackParts.Distinct(StringComparer.Ordinal)) : "已完成评分。");
+            string.Join("\n", feedbackParts.Distinct(StringComparer.Ordinal))) { JudgeFeedback = judgeFeedback };
     }
 
     public static OpenEndedGradePayload CreateSelfGraded(ExercisePayload exercise, IReadOnlyDictionary<string, double> criterionScores)
@@ -116,7 +117,8 @@ public sealed class OpenEndedGradingService
             false,
             true,
             [ratio],
-            $"自评得分：{earned.ToString("F1", CultureInfo.InvariantCulture)} / {maxTotal.ToString("F1", CultureInfo.InvariantCulture)}");
+            $"自评得分：{earned.ToString("F1", CultureInfo.InvariantCulture)} / {maxTotal.ToString("F1", CultureInfo.InvariantCulture)}")
+        { MaxPoints = maxTotal };
     }
 
     private static (double Score, string Feedback) ParseRubricScore(string? raw)

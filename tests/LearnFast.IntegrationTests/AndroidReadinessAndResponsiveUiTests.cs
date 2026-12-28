@@ -160,7 +160,8 @@ public sealed class AndroidReadinessAndResponsiveUiTests
             }
         ]);
 
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = $"LearnFast {profileName}", Size = new Size(width, height) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
@@ -203,7 +204,8 @@ public sealed class AndroidReadinessAndResponsiveUiTests
     [Fact]
     public void MainPage_UpdateViewport_DynamicallySwitchesFromPhoneToTabletAndStripsTouchShortcutHints()
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "Rotate Test", Size = new Size(390, 844) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
@@ -264,7 +266,8 @@ public sealed class AndroidReadinessAndResponsiveUiTests
                 DraftAnswers = new() { [topic.Exercises[0].Id] = "0" }
             };
             var examState = new ExamSessionState(examInstance, topic.Exercises.ToDictionary(e => e.Id, StringComparer.Ordinal));
-            var cookState = new CookPanelState { IsRunning = true };
+            var cookState = new CookPanelState();
+            cookState.Begin("write");
 
             var page = new MainPage
             {

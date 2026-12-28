@@ -4,6 +4,7 @@ using System.Text.Json;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Exercises;
 using LearnFast.Core.Watercolor;
 
 namespace LearnFast.Core.Validation;
@@ -12,25 +13,35 @@ namespace LearnFast.Core.Validation;
 public sealed record CourseScaleLimits(int MinExercises = 1, int MaxExercises = 40, int MinCards = 1, int MaxCards = 40, int MaxBlockChars = 8_000)
 {
     public static CourseScaleLimits Default { get; } = new();
+    /// <summary>现有课程允许只有题、只有卡或仅有讲义。导入和增量编辑仍执行上限及其余校验。</summary>
+    public static CourseScaleLimits Existing { get; } = Default with { MinExercises = 0, MinCards = 0 };
 }
 
 /// <summary>
 /// 宿主课程包校验器（不变量 2、3、4 的核心执行点）：在任何 <c>submit_*</c> 落盘前执行。
 /// </summary>
-public sealed class CourseValidator : ICourseValidator
+public sealed partial class CourseValidator : ICourseValidator
 {
     private readonly IGradingEngine _grading;
     private readonly CourseScaleLimits _limits;
 
     private readonly Func<string, bool>? _formulaCheck;
 
-    public CourseValidator(IGradingEngine grading, CourseScaleLimits? limits = null, Func<string, bool>? formulaCheck = null)
+    private readonly Func<string, bool>? _mermaidCheck;
+
+    public CourseValidator(IGradingEngine grading, CourseScaleLimits? limits = null, Func<string, bool>? formulaCheck = null,
+        Func<string, bool>? mermaidCheck = null)
     {
         ArgumentNullException.ThrowIfNull(grading);
         _grading = grading;
         _formulaCheck = formulaCheck;
+        _mermaidCheck = mermaidCheck;
         _limits = limits ?? CourseScaleLimits.Default;
     }
+
+    /// <summary>已有课程可以缺少题目或卡片，但导入、改课和新课使用同一套平台渲染能力与答案自检。</summary>
+    public CourseValidator ForExistingCourses() => _limits == CourseScaleLimits.Existing ? this
+        : new(_grading, CourseScaleLimits.Existing, _formulaCheck, _mermaidCheck);
 
     /// <summary>同一课程逐主题验收时使用。只有通过整体验收的主题才占用课次、题目和闪卡编号。</summary>
     /// <remarks>在串行装配阶段使用，不能在并行草稿或不同课程之间复用。</remarks>
@@ -48,10 +59,22 @@ public sealed class CourseValidator : ICourseValidator
         IReadOnlySet<string>? existingExerciseFingerprints = null) =>
         ValidateNextTopic(manifest, topic, allowedEvidenceCitationIds, null, existingExerciseFingerprints);
 
+    /// <inheritdoc />
+    public CourseValidationResult ValidateDraft(CourseManifestPayload manifest, TopicFilePayload draft,
+        IReadOnlySet<string> allowedEvidenceCitationIds, DraftPart part, CourseScaleProfile? scale) =>
+        ValidateContent(manifest, draft, allowedEvidenceCitationIds, null, null, false, scale, part);
+
     /// <summary>附带已验收主题的编号集合，防止跨主题复习记录或答题记录串用。</summary>
     public CourseValidationResult ValidateNextTopic(
         CourseManifestPayload manifest, TopicFilePayload topic, IReadOnlySet<string> allowedEvidenceCitationIds,
-        CourseIds? accepted, IReadOnlySet<string>? existingExerciseFingerprints = null, bool preserveUnknownBlocks = false)
+        CourseIds? accepted, IReadOnlySet<string>? existingExerciseFingerprints = null, bool preserveUnknownBlocks = false,
+        CourseScaleProfile? scale = null) =>
+        ValidateContent(manifest, topic, allowedEvidenceCitationIds, accepted, existingExerciseFingerprints, preserveUnknownBlocks, scale, null);
+
+    private CourseValidationResult ValidateContent(
+        CourseManifestPayload manifest, TopicFilePayload topic, IReadOnlySet<string> allowedEvidenceCitationIds,
+        CourseIds? accepted, IReadOnlySet<string>? existingExerciseFingerprints, bool preserveUnknownBlocks,
+        CourseScaleProfile? scale, DraftPart? part)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(topic);
@@ -64,16 +87,24 @@ public sealed class CourseValidator : ICourseValidator
             issues.Add(new CourseValidationIssue("$.topic_id", "missing_topic_id", "主题编号不能为空。"));
         }
 
-        if (topic.Exercises.Count < _limits.MinExercises || topic.Exercises.Count > _limits.MaxExercises)
-        {
-            issues.Add(new CourseValidationIssue("$.exercises", "exercise_count_out_of_range",
-                $"主题题量 {topic.Exercises.Count} 超出范围 [{_limits.MinExercises}, {_limits.MaxExercises}]。"));
-        }
+        if (!IsReadableTopic(topic) || manifest.Citations is null)
+            return new(false, [new("$", "invalid_topic_structure", "课、题、卡及其子项必须是有效的数组和对象。")]);
 
-        if (topic.Cards.Count < _limits.MinCards || topic.Cards.Count > _limits.MaxCards)
+        var exercises = scale?.Exercises ?? new CountRange(_limits.MinExercises, _limits.MaxExercises);
+        var cards = scale?.Cards ?? new CountRange(_limits.MinCards, _limits.MaxCards);
+        if (part is null or DraftPart.Exercises && !exercises.Contains(topic.Exercises.Count))
+            issues.Add(new("$.exercises", "exercise_count_out_of_range", $"每主题须提交 {exercises} 道题。"));
+        if (part is null or DraftPart.Cards && !cards.Contains(topic.Cards.Count))
+            issues.Add(new("$.cards", "card_count_out_of_range", $"每主题须提交 {cards} 张卡。"));
+        if (part is null or DraftPart.Lesson && scale is not null)
         {
-            issues.Add(new CourseValidationIssue("$.cards", "card_count_out_of_range",
-                $"主题卡量 {topic.Cards.Count} 超出范围 [{_limits.MinCards}, {_limits.MaxCards}]。"));
+            if (!scale.Lessons.Contains(topic.Lessons.Count))
+                issues.Add(new("$.lessons", "lesson_count_out_of_range", $"每主题须提交 {scale.Lessons} 课。"));
+            var blocks = topic.Lessons.SelectMany(l => l.Steps).SelectMany(step => step).ToList();
+            if (!scale.Blocks.Contains(blocks.Count))
+                issues.Add(new("$.lessons", "block_count_out_of_range", $"每主题合计须提交 {scale.Blocks} 个内容块。"));
+            if (blocks.Count(LessonContent.IsVisual) < scale.MinVisuals)
+                issues.Add(new("$.lessons", "too_few_visuals", $"每主题至少需要 {scale.MinVisuals} 个可视化块。"));
         }
 
         // 1. 课与内容块校验
@@ -82,6 +113,8 @@ public sealed class CourseValidator : ICourseValidator
         {
             var lesson = topic.Lessons[l];
             var lPath = $"$.lessons[{l}]";
+            if ((scale is not null || part is not null) && (lesson.Steps.Count == 0 || lesson.Steps.Any(s => s.Count == 0)))
+                issues.Add(new(lPath, "empty_lesson", "课与步骤均须含有内容。"));
             if (string.IsNullOrWhiteSpace(lesson.Id) || string.IsNullOrWhiteSpace(lesson.Title))
             {
                 issues.Add(new CourseValidationIssue(lPath, "missing_lesson_meta", "课编号与标题不能为空。"));
@@ -101,8 +134,28 @@ public sealed class CourseValidator : ICourseValidator
                 var step = lesson.Steps[s];
                 for (var b = 0; b < step.Count; b++)
                 {
-                    if (preserveUnknownBlocks && !LearnFastDomainConstants.BlockTypes.IsKnown(step[b].Type)) continue;
-                    ValidateBlock(manifest, step[b], $"{lPath}.steps[{s}][{b}]", allowedEvidenceCitationIds, _limits.MaxBlockChars, issues);
+                    var block = step[b];
+                    var path = $"{lPath}.steps[{s}][{b}]";
+                    if (!LearnFastDomainConstants.BlockTypes.IsKnown(block.Type))
+                    {
+                        if (!preserveUnknownBlocks)
+                            issues.Add(new(path, "unknown_block_type", "无法生成未支持的内容块。"));
+                        continue;
+                    }
+                    if (part is not null || scale is not null)
+                    {
+                        if ((block.Type == LearnFastDomainConstants.BlockTypes.Heading && string.IsNullOrWhiteSpace(block.Text))
+                            || (block.Type is LearnFastDomainConstants.BlockTypes.Text or LearnFastDomainConstants.BlockTypes.Callout
+                                && string.IsNullOrWhiteSpace(block.Markdown)))
+                            issues.Add(new(path, "empty_block", "教学内容不能为空。"));
+                        if (block.Type == LearnFastDomainConstants.BlockTypes.Film && (!LessonContent.IsVisual(block)
+                            || block.Scenes?.Any(scene => string.IsNullOrWhiteSpace(scene.Focus) || string.IsNullOrWhiteSpace(scene.Caption)
+                                || (scene.Action is not null && !LearnFastDomainConstants.FilmActions.IsKnown(scene.Action))) == true))
+                            issues.Add(new(path, "invalid_film", "动画须提供可绘制的图形、焦点、旁白和受支持的动作。"));
+                        if (block.Type == LearnFastDomainConstants.BlockTypes.Diagram && !LessonContent.IsVisual(block))
+                            issues.Add(new(path, "unknown_diagram", "图示须选用支持的内置图形、封闭原语或受限 SVG。"));
+                    }
+                    ValidateBlock(manifest, block, path, allowedEvidenceCitationIds, _limits.MaxBlockChars, issues);
                 }
             }
         }
@@ -116,6 +169,8 @@ public sealed class CourseValidator : ICourseValidator
         {
             var ex = topic.Exercises[i];
             var ePath = $"$.exercises[{i}]";
+            if (ex.TopicId != topic.TopicId)
+                issues.Add(new(ePath, "topic_mismatch", "练习的主题编号与当前主题不符。"));
 
             if (string.IsNullOrWhiteSpace(ex.Id) || string.IsNullOrWhiteSpace(ex.Prompt))
             {
@@ -172,12 +227,30 @@ public sealed class CourseValidator : ICourseValidator
             }
         }
 
+        if (topic.Templates.Count > _limits.MaxExercises)
+            issues.Add(new("$.templates", "template_count_out_of_range", "参数化模板数量超出单主题练习上限。"));
+        else
+        {
+            var templates = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < topic.Templates.Count; ++i)
+            {
+                var template = topic.Templates[i];
+                // 旧包没有模板出处，新版本也可能声明本机未知的模板类型。导入时可原样保留，练习时仍须重新校验。
+                if (preserveUnknownBlocks && !ExerciseTemplateEngine.CanOffer(template)) continue;
+                if (template.TopicId != topic.TopicId || !templates.Add(template.Id)
+                    || CreateVariant(manifest, template, template.DefaultSeed, allowedEvidenceCitationIds) is null)
+                    issues.Add(new($"$.templates[{i}]", "invalid_template", "练习模板须有唯一编号、当前主题证据和可判定的标准答案。"));
+            }
+        }
+
         // 3. 闪卡校验
         var seenCardIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < topic.Cards.Count; i++)
         {
             var card = topic.Cards[i];
             var cPath = $"$.cards[{i}]";
+            if (card.TopicId != topic.TopicId)
+                issues.Add(new(cPath, "topic_mismatch", "闪卡的主题编号与当前主题不符。"));
             if (string.IsNullOrWhiteSpace(card.Id) || string.IsNullOrWhiteSpace(card.Front) || string.IsNullOrWhiteSpace(card.Back))
             {
                 issues.Add(new CourseValidationIssue(cPath, "missing_card_field", "闪卡编号、正面与背面均不能为空。"));
@@ -187,12 +260,37 @@ public sealed class CourseValidator : ICourseValidator
                 issues.Add(new CourseValidationIssue(cPath, "duplicate_card_id", $"闪卡编号重复：{card.Id}。"));
             }
 
-            if (ContainsEmoji(card.Front) || ContainsEmoji(card.Back))
+            if (ContainsEmoji(card.Front) || ContainsEmoji(card.Back) || card.Cloze?.Any(part => ContainsEmoji(part.Text)) == true)
             {
                 issues.Add(new CourseValidationIssue(cPath, "forbidden_emoji", "闪卡内容不允许包含表情符号。"));
             }
 
             ValidateRefs(manifest, card.Refs, $"{cPath}.refs", allowedEvidenceCitationIds, issues);
+            if (card.Front.Length + (long)card.Back.Length + (card.Cloze?.Sum(part => (long)part.Text.Length) ?? 0) > _limits.MaxBlockChars)
+                issues.Add(new(cPath, "card_too_long", "闪卡文字超出单块预算。"));
+            if (card.Cloze is { } cloze && (!cloze.Any(part => part.Hidden) ||
+                cloze.Any(part => part.Text.Length == 0 || part.Hidden && string.IsNullOrWhiteSpace(part.Text))))
+                issues.Add(new(cPath, "invalid_cloze", "填空句必须包含有效的待揭示片段。"));
+            CheckMedia(card.FrontMedia, "front_media");
+            CheckMedia(card.BackMedia, "back_media");
+
+            void CheckMedia(CardMediaPayload? media, string side)
+            {
+                if (media?.Latex is { } latex && !ValidFormula(latex))
+                    issues.Add(new($"{cPath}.{side}.latex", "invalid_formula", "闪卡公式超出预算或无法排版。"));
+                if (media?.ImageRef is { } image && !card.Refs.Contains(image, StringComparer.Ordinal))
+                    issues.Add(new($"{cPath}.{side}.image_ref", "unauthorized_citation", "闪卡图示必须来自本卡的引用。"));
+            }
+        }
+
+        // 课、题、卡分别提交，只有装配时才拥有完整的跨单元引用集合。
+        if (part is null && scale is not null)
+        {
+            foreach (var lesson in topic.Lessons)
+            {
+                if (lesson.ExerciseIds.Any(id => !seenExerciseIds.Contains(id)) || lesson.CardIds.Any(id => !seenCardIds.Contains(id)))
+                    issues.Add(new("$.lessons", "missing_lesson_item", "课次引用的题目或卡片不在该主题内。"));
+            }
         }
 
         if (issues.Count == 0 && accepted is not null)
@@ -202,6 +300,15 @@ public sealed class CourseValidator : ICourseValidator
             accepted.Cards.UnionWith(seenCardIds);
         }
         return new CourseValidationResult(issues.Count == 0, issues);
+    }
+
+    /// <summary>每个种子均需再次通过练习草稿的证据、内容和答案自检，默认种子成功不能保证其他取值可解。</summary>
+    public ExercisePayload? CreateVariant(CourseManifestPayload manifest, ExerciseTemplatePayload template, int seed,
+        IReadOnlySet<string> allowedEvidenceCitationIds)
+    {
+        if (!ExerciseTemplateEngine.TryInstantiate(template, seed, out var question)) return null;
+        var draft = new TopicFilePayload { TopicId = template.TopicId, Exercises = [question] };
+        return ValidateDraft(manifest, draft, allowedEvidenceCitationIds, DraftPart.Exercises, null).IsValid ? question : null;
     }
 
     public static string ComputeExerciseFingerprint(ExercisePayload exercise)
@@ -219,14 +326,15 @@ public sealed class CourseValidator : ICourseValidator
         int maxBlockChars,
         List<CourseValidationIssue> issues)
     {
-        var textLength = (block.Markdown?.Length ?? 0) + (block.Text?.Length ?? 0) + (block.Prompt?.Length ?? 0);
+        var textLength = (long)(block.Markdown?.Length ?? 0) + (block.Text?.Length ?? 0) + (block.Prompt?.Length ?? 0)
+            + (block.Caption?.Length ?? 0);
         if (textLength > maxBlockChars)
         {
             issues.Add(new CourseValidationIssue(path, "block_too_long", $"内容块文本长度 {textLength} 超过预算 {maxBlockChars}。"));
         }
 
         if (ContainsEmoji(block.Text) || ContainsEmoji(block.Markdown) || ContainsEmoji(block.Title)
-            || ContainsEmoji(block.Prompt)
+            || ContainsEmoji(block.Prompt) || ContainsEmoji(block.Caption)
             || (block.Options is not null && block.Options.Any(ContainsEmoji))
             || (block.Scenes is not null && block.Scenes.Any(s => ContainsEmoji(s.Title) || ContainsEmoji(s.Caption))))
         {
@@ -234,7 +342,7 @@ public sealed class CourseValidator : ICourseValidator
         }
 
         // 标题块可不强制引用，其余教学块均必须带可验证引用。
-        if (block.Type != LearnFastDomainConstants.BlockTypes.Heading)
+        if (block.Type != LearnFastDomainConstants.BlockTypes.Heading || block.Refs is not { Count: 0 })
         {
             ValidateRefs(manifest, block.Refs, $"{path}.refs", allowedEvidenceCitationIds, issues);
         }
@@ -244,7 +352,7 @@ public sealed class CourseValidator : ICourseValidator
             issues.Add(new CourseValidationIssue($"{path}.latex", "missing_formula", "公式块缺少 LaTeX 内容。"));
         }
         else if (block.Type == LearnFastDomainConstants.BlockTypes.Formula && block.Latex is { } latex
-            && (latex.Length > maxBlockChars || _formulaCheck?.Invoke(latex) == false))
+            && !ValidFormula(latex))
         {
             issues.Add(new CourseValidationIssue(path, "invalid_formula", "公式超出预算或无法排版。"));
         }
@@ -256,6 +364,12 @@ public sealed class CourseValidator : ICourseValidator
         if (block.Type == LearnFastDomainConstants.BlockTypes.Diagram && block.Kind == LearnFastDomainConstants.AssetSourceKinds.Primitives
             && LessonContent.ResolveDiagram(block) is null)
             issues.Add(new CourseValidationIssue(path, "invalid_primitives", "绘图原语的类型、坐标或预算无效。"));
+        if (block.Type == LearnFastDomainConstants.BlockTypes.Diagram && block.Kind == LearnFastDomainConstants.AssetSourceKinds.Image
+            && LessonContent.PictureReference(block) is null)
+            issues.Add(new(path, "invalid_image_ref", "资料图片必须使用本块的引用编号。"));
+        if (block.Type == LearnFastDomainConstants.BlockTypes.Diagram && block.Kind == LearnFastDomainConstants.AssetSourceKinds.Mermaid
+            && (!LessonContent.ValidMermaid(block.Mermaid) || _mermaidCheck?.Invoke(block.Mermaid!) == false))
+            issues.Add(new(path, "invalid_mermaid", "图表源码不受支持、超出预算或无法在本地渲染。"));
 
         if (block.Type == LearnFastDomainConstants.BlockTypes.Film)
         {
@@ -290,13 +404,13 @@ public sealed class CourseValidator : ICourseValidator
     }
 
     private static void ValidateRefs(
-        CourseManifestPayload manifest,
-        IReadOnlyList<string> refs,
+        CourseManifestPayload? manifest,
+        IReadOnlyList<string>? refs,
         string path,
         IReadOnlySet<string> allowedEvidenceCitationIds,
         List<CourseValidationIssue> issues)
     {
-        if (refs.Count == 0)
+        if (refs is not { Count: > 0 })
         {
             issues.Add(new CourseValidationIssue(path, "missing_citation", "内容必须至少包含一条可溯源引用。"));
             return;
@@ -304,13 +418,15 @@ public sealed class CourseValidator : ICourseValidator
 
         foreach (var id in refs)
         {
-            if (!allowedEvidenceCitationIds.Contains(id))
+            if (string.IsNullOrWhiteSpace(id) || !allowedEvidenceCitationIds.Contains(id))
             {
                 issues.Add(new CourseValidationIssue(path, "unauthorized_citation", $"引用 {id} 不在本次运行已检索确认的证据集合内。"));
                 continue;
             }
 
-            if (!manifest.Citations.TryGetValue(id, out var citation))
+            // 规划尚未装配清单，只能引用本轮实际读取的编号。引用位置与摘录由宿主在装配时补齐。
+            if (manifest is null) continue;
+            if (!manifest.Citations.TryGetValue(id, out var citation) || citation is null)
             {
                 issues.Add(new CourseValidationIssue(path, "unknown_citation", $"课程清单 citations 中缺少引用 {id}。"));
                 continue;

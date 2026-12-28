@@ -7,303 +7,92 @@ using LearnFast.App.UI.Styles;
 namespace LearnFast.App.UI.Illustrations;
 
 /// <summary>
-/// 全屏博物馆级「中国现代水印木刻 × 水彩留白」活画卷背景组件：
-/// 以手工雕塑感曲线、层次水彩渗化与大片空灵留白营造引人沉思与无限遐想的艺术氛围：
-/// - 暖纸晴岚（WarmPaper · 晴空桦林·湖心晨思）：清透天青水彩天幕与阴刻细密林梢 + 柔光木刻白日晕
-///   + 雕塑感卷云与翩跹掠空的飞鸟群 + 极左/极右纤秀渐细白桦林梢与秋金叶簇 + 底部淡烟水波、黛墨孤岛、婀娜水草荷花与上浮蒲公英微光絮；
-/// - 松墨月岚（PineInk · 雪夜钟楼·疏枝暖灯）：深靛水墨笔触夜幕 + 左侧苍劲渐细覆雪梅桦枝桠 + 右侧优雅穹顶钟楼与温暖呼吸的鹅黄钟面/书房窗火 + 漫飘细雪星尘。
-/// 全层由 AwA.Arc 合成器动效实时驱动（零布局重排），并严格守护 (1000, 650) 明暗像素测试契约。
+/// 为暖纸和松墨主题绘制全屏背景。静态纸面按窗口比例缓存，桦林、湖面或雪夜钟楼分层绘制。
 /// </summary>
+/// <remarks>仅 SVG 装饰层由 Arc 驱动。背景不参与命中测试，切换动效等级时保留静态画面。</remarks>
 public sealed partial class WatercolorAtmosphereBackdrop : Component
 {
-    private static readonly ConcurrentDictionary<string, SvgDocument> WashCache = new(StringComparer.Ordinal);
+    // 内置插画用自身的静态工厂作键。显示尺寸由 SVG 的 viewBox 决定，换页不必重复解析。
+    private static readonly ConcurrentDictionary<Func<string>, SvgDocument> WashCache = new();
 
     public required ThemePalette Palette { get; init; }
     public ArcMotionLevel MotionLevel { get; init; } = ArcMotionLevel.Full;
+    /// <summary>软件光栅化使用同一纸面取样生成纵向色带，独立于用户选择的动效等级。</summary>
+    public bool SoftwareMode { get; init; }
 
     public static void ClearCaches() => WashCache.Clear();
 
     protected override Node Build()
     {
-        var p = Palette;
-        return p.IsDark ? BuildWinterNightTowerCanvas() : BuildBirchLakeDaylightCanvas();
-    }
-
-    /// <summary>暖纸晴岚：水印木刻「晴空桦林 · 湖心晨思」6 层活画卷。</summary>
-    private Node BuildBirchLakeDaylightCanvas()
-    {
-        var skyCrownDoc = GetOrParse("art_day_sky_v4", BuildDaySkyCrownSvg);
-        var cloudsBirdsDoc = GetOrParse("art_day_birds_v4", BuildDayCloudsAndBirdsSvg);
-        var leftBirchesDoc = GetOrParse("art_day_birch_l_v4", BuildLeftBirchGroveSvg);
-        var rightBirchesDoc = GetOrParse("art_day_birch_r_v4", BuildRightBirchGroveSvg);
-        var lakeIslandDoc = GetOrParse("art_day_lake_v4", BuildLakeIslandBotanicalSvg);
-        var sporesDoc = GetOrParse("art_day_spores_v4", BuildFloatingSeedsLightSvg);
-
-        var backdrop = new Div
-        {
-            Style = "position: absolute; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; z-index: 0;"
-        };
-
-        // 1. 顶部水天青碧色带、柔和点染白日与阴刻林梢剪影
-        if (skyCrownDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; top: 0; left: 0; width: 100%; height: 220px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.AmbientBreathe,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(skyCrownDoc) { Width = 1440, Height = 220 }
-                    }
-                }
-            });
-        }
-
-        // 2. 晴空雕塑感流云与翩跹掠空的自由鸟群
-        if (cloudsBirdsDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; top: 34px; left: 6%; width: 88%; height: 240px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.BirdGlide,
-                        AmplitudePx = 18f,
-                        PeriodSeconds = 16.5,
-                        PhaseOffset = 0.4,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(cloudsBirdsDoc) { Width = 1180, Height = 240 }
-                    }
-                }
-            });
-        }
-
-        // 3. 左侧自然收束的修长白桦林梢与暖金秋叶（贴近左缘，保留居中阅读区极致通透）
-        if (leftBirchesDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; top: 18px; left: -14px; width: 186px; height: 780px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.TreeSway,
-                        AmplitudePx = 4.2f,
-                        PeriodSeconds = 9.4,
-                        PhaseOffset = 0.0,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(leftBirchesDoc) { Width = 186, Height = 780 }
-                    }
-                }
-            });
-        }
-
-        // 4. 右侧遥相呼应的纤秀双桦（收束极右缘，绝不遮挡内容且远离 1000,650 采样区）
-        if (rightBirchesDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; top: 28px; right: -12px; width: 156px; height: 700px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.TreeSway,
-                        AmplitudePx = 3.6f,
-                        PeriodSeconds = 10.8,
-                        PhaseOffset = 2.0,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(rightBirchesDoc) { Width = 156, Height = 700 }
-                    }
-                }
-            });
-        }
-
-        // 5. 底部淡蓝水烟、黛墨湖心孤岛、婀娜水草与柔和荷莲（右侧羽化淡入留白）
-        if (lakeIslandDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; left: 0; bottom: -4px; width: 1200px; height: 290px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.CloudDrift,
-                        AmplitudePx = 4.5f,
-                        PeriodSeconds = 16.0,
-                        PhaseOffset = 1.4,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(lakeIslandDoc) { Width = 1200, Height = 290 }
-                    }
-                }
-            });
-        }
-
-        // 6. 岛畔轻盈升腾的白色蒲公英光絮群（星火般激发遐想）
-        if (sporesDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; left: 16%; bottom: 44px; width: 680px; height: 290px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.SporeRise,
-                        AmplitudePx = 7.5f,
-                        PeriodSeconds = 7.6,
-                        PhaseOffset = 0.8,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(sporesDoc) { Width = 680, Height = 290 }
-                    }
-                }
-            });
-        }
-
+        var backdrop = BuildPaper();
+        if (Palette.IsDark) AddWinterNight(backdrop);
+        else AddBirchLake(backdrop);
         return backdrop;
     }
 
-    /// <summary>松墨月岚：「雪夜书院钟楼 · 疏枝暖灯」5 层活画卷。</summary>
-    private Node BuildWinterNightTowerCanvas()
+    private void AddBirchLake(Div backdrop)
     {
-        var nightSkyDoc = GetOrParse("art_night_sky_v4", BuildNightSkyWashSvg);
-        var snowBranchDoc = GetOrParse("art_night_branch_v4", BuildSnowyBranchLeftSvg);
-        var clockTowerDoc = GetOrParse("art_night_tower_v4", BuildClockTowerSilhouetteSvg);
-        var towerGlowDoc = GetOrParse("art_night_glow_v4", BuildClockTowerLanternGlowSvg);
-        var snowMotesDoc = GetOrParse("art_night_snow_v4", BuildNightSnowfallSvg);
-
-        var backdrop = new Div
-        {
-            Style = "position: absolute; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; overflow: hidden; z-index: 0;"
-        };
-
-        // 1. 深靛水墨横扫夜云与朦胧月华
-        if (nightSkyDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; top: 0; left: 0; width: 100%; height: 340px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.CloudDrift,
-                        AmplitudePx = 8f,
-                        PeriodSeconds = 18.0,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(nightSkyDoc) { Width = 1440, Height = 340 }
-                    }
-                }
-            });
-        }
-
-        // 2. 左侧苍劲多叉覆雪古枝水墨剪影
-        if (snowBranchDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; top: 10px; left: -12px; width: 340px; height: 540px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.TreeSway,
-                        AmplitudePx = 3.6f,
-                        PeriodSeconds = 11.4,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(snowBranchDoc) { Width = 340, Height = 540 }
-                    }
-                }
-            });
-        }
-
-        // 3. 右侧优雅穹顶学府钟楼与雪檐（钟面立于开阔夜空高度，在所有页面皆清晰可赏）
-        if (clockTowerDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; right: 8px; bottom: -4px; width: 380px; height: 640px; pointer-events: none;",
-                Children = { new Svg(clockTowerDoc) { Width = 380, Height = 640 } }
-            });
-        }
-
-        // 4. 钟楼金色表盘与书院温暖窗火（AwA.Arc 呼吸微光）
-        if (towerGlowDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; right: 8px; bottom: -4px; width: 380px; height: 640px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.AmbientBreathe,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(towerGlowDoc) { Width = 380, Height = 640 }
-                    }
-                }
-            });
-        }
-
-        // 5. 夜空漫舞的细雪与遥远星辰
-        if (snowMotesDoc is not null)
-        {
-            backdrop.Children.Add(new Div
-            {
-                Style = "position: absolute; top: 20px; left: 6%; width: 88%; height: 700px; pointer-events: none;",
-                Children =
-                {
-                    new ArcLivingFloat
-                    {
-                        MotionLevel = MotionLevel,
-                        Mode = LivingFloatMode.SporeRise,
-                        AmplitudePx = 6f,
-                        PeriodSeconds = 9.2,
-                        PhaseOffset = 1.1,
-                        Style = "width: 100%; height: 100%;",
-                        Child = new Svg(snowMotesDoc) { Width = 1180, Height = 700 }
-                    }
-                }
-            });
-        }
-
-        return backdrop;
+        // 把日晕和天空分开，呼吸时只合成发光区域。飞鸟、湖面和草籽的 viewBox 裁去透明外沿，
+        // 锚点补回裁去的留白，避免在移动和改变透明度时为空白区域创建离屏层。
+        AddLayer(backdrop, BuildDaySkyCrownSvg, "top:0; left:0;");
+        AddLayer(backdrop, BuildDaySunSvg, "top:0; left:222px;", LivingFloatMode.AmbientBreathe);
+        AddLayer(backdrop, BuildDayCloudsAndBirdsSvg, "top:74px; left:6%; margin-left:230px;",
+            LivingFloatMode.BirdGlide, 18, 16.5, .4);
+        AddLayer(backdrop, BuildLeftBirchGroveSvg, "top:18px; left:-14px;",
+            LivingFloatMode.TreeSway, 4.2f, 9.4, cachePixels: true);
+        AddLayer(backdrop, BuildRightBirchGroveSvg, "top:28px; right:-12px;",
+            LivingFloatMode.TreeSway, 3.6f, 10.8, 2, cachePixels: true);
+        AddLayer(backdrop, BuildLakeIslandBotanicalSvg, "left:0; bottom:-4px;",
+            LivingFloatMode.CloudDrift, 4.5f, 16, 1.4, cachePixels: true);
+        AddLayer(backdrop, BuildFloatingSeedsLightSvg, "left:16%; margin-left:180px; bottom:154px;",
+            LivingFloatMode.SporeRise, 7.5f, 7.6, .8);
     }
 
-    private static SvgDocument? GetOrParse(string key, Func<string> factory)
+    private void AddWinterNight(Div backdrop)
     {
-        if (WashCache.TryGetValue(key, out var cached))
+        AddLayer(backdrop, BuildNightSkyWashSvg, "top:0; left:0;", LivingFloatMode.CloudDrift, 8, 18, cachePixels: true);
+        AddLayer(backdrop, BuildSnowyBranchLeftSvg, "top:10px; left:-12px;",
+            LivingFloatMode.TreeSway, 3.6f, 11.4, cachePixels: true);
+        const string tower = "right:8px; bottom:-4px;";
+        AddLayer(backdrop, BuildClockTowerSilhouetteSvg, tower);
+        AddLayer(backdrop, BuildClockTowerLanternGlowSvg, tower, LivingFloatMode.AmbientBreathe);
+        AddLayer(backdrop, BuildNightSnowfallSvg, "top:20px; left:6%;", LivingFloatMode.SporeRise, 6, 9.2, 1.1);
+    }
+
+    /// <summary>同一张插画的定位、绘制和可选动效分开处理。禁止动效时仍保留静态插画。</summary>
+    private void AddLayer(Div backdrop, Func<string> factory, string anchor, LivingFloatMode? motion = null,
+        float amplitude = 0, double period = 0, double phase = 0, bool cachePixels = false)
+    {
+        if (!WashCache.TryGetValue(factory, out var doc))
         {
-            return cached;
+            if (!SvgDocument.TryParse(factory(), out doc, out _) || doc is null) return;
+            WashCache[factory] = doc;
         }
 
-        if (!SvgDocument.TryParse(factory(), out var doc, out _) || doc is null)
+        var width = doc.ViewBox.Width;
+        var height = doc.ViewBox.Height;
+        var animate = motion.HasValue && MotionLevel != ArcMotionLevel.Off;
+        Node layer = animate && cachePixels
+            ? CachedIllustration(factory, doc)
+            : new Svg(doc) { Width = width, Height = height };
+        if (animate)
         {
-            return null;
+            layer = new ArcLivingFloat
+            {
+                MotionLevel = MotionLevel, Mode = motion.GetValueOrDefault(), AmplitudePx = amplitude,
+                PeriodSeconds = period, PhaseOffset = phase, Style = "width:100%; height:100%;", Child = layer
+            };
         }
 
-        WashCache[key] = doc;
-        return doc;
+        backdrop.Children.Add(new Div
+        {
+            Style = FormattableString.Invariant($"position:absolute; {anchor} width:{width}px; height:{height}px; pointer-events:none;"),
+            Children = { layer }
+        });
     }
 
     /// <summary>
-    /// 暖纸顶部：水印木刻青碧天幕 + 柔和散点白日晕 + 舒展不对称阴刻细密林梢与远岸微黄小坡（告别机械鱼骨直线）。
+    /// 暖纸顶部的天空色带、远岸与林梢。
     /// </summary>
     private static string BuildDaySkyCrownSvg() =>
         """
@@ -315,12 +104,6 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
               <stop offset="76%" stop-color="#BCE3E0" stop-opacity="0.06"/>
               <stop offset="100%" stop-color="#FAF7EE" stop-opacity="0"/>
             </linearGradient>
-            <radialGradient id="whiteSun4" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
-              <stop offset="42%" stop-color="#FFFDF5" stop-opacity="0.58"/>
-              <stop offset="76%" stop-color="#E7F6F5" stop-opacity="0.18"/>
-              <stop offset="100%" stop-color="#FFFDF5" stop-opacity="0"/>
-            </radialGradient>
             <linearGradient id="farBank4" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stop-color="#C9DD78" stop-opacity="0.34"/>
               <stop offset="55%" stop-color="#76C2B0" stop-opacity="0.24"/>
@@ -328,12 +111,6 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
             </linearGradient>
           </defs>
           <rect x="0" y="0" width="1440" height="205" fill="url(#skyBand4)"/>
-          <circle cx="276" cy="54" r="52" fill="url(#whiteSun4)"/>
-          <circle cx="276" cy="54" r="15" fill="#FFFFFF" opacity="0.68"/>
-          <g fill="#FFFFFF" opacity="0.54">
-            <circle cx="248" cy="40" r="2"/><circle cx="302" cy="36" r="1.8"/><circle cx="308" cy="64" r="2.2"/>
-            <circle cx="254" cy="74" r="1.6"/><circle cx="288" cy="28" r="1.5"/>
-          </g>
           <path d="M24 134 Q78 100 138 118 Q182 94 236 124 Q276 116 318 134 Z" fill="url(#farBank4)"/>
           <path d="M326 134 Q358 112 396 124 Q426 114 456 134 Z" fill="#FFFFFF" opacity="0.26"/>
           <g stroke="#FFFFFF" stroke-linecap="round" fill="none" opacity="0.46">
@@ -343,7 +120,7 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
             <path d="M1088 130 Q1094 74 1082 18 M1085 40 Q1060 28 1046 14 M1086 48 Q1112 34 1126 18 M1088 74 Q1058 62 1042 46 M1088 78 Q1118 64 1134 48 M1088 104 Q1064 94 1052 82 M1088 108 Q1114 96 1126 84" stroke-width="1.5"/>
             <path d="M1176 130 Q1170 84 1182 32 M1178 56 Q1156 44 1144 32 M1178 62 Q1200 48 1212 36 M1176 88 Q1154 76 1142 66 M1176 92 Q1198 80 1210 68" stroke-width="1.3"/>
           </g>
-          <g fill="#FFFFFF" opacity="0.34">
+          <g fill="#FFFFFF" fill-opacity="0.34">
             <circle cx="1044" cy="24" r="9"/><circle cx="1056" cy="18" r="6"/><circle cx="1126" cy="28" r="7"/>
             <circle cx="534" cy="24" r="5"/><circle cx="684" cy="18" r="6"/>
           </g>
@@ -352,13 +129,34 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
         </svg>
         """;
 
+    /// <summary>日晕、日轮和周围的光点共用一个呼吸动画。</summary>
+    private static string BuildDaySunSvg() =>
+        """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="222 0 108 108">
+          <defs>
+            <radialGradient id="whiteSun4" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+              <stop offset="42%" stop-color="#FFFDF5" stop-opacity="0.58"/>
+              <stop offset="76%" stop-color="#E7F6F5" stop-opacity="0.18"/>
+              <stop offset="100%" stop-color="#FFFDF5" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <circle cx="276" cy="54" r="52" fill="url(#whiteSun4)"/>
+          <circle cx="276" cy="54" r="15" fill="#FFFFFF" opacity="0.68"/>
+          <g fill="#FFFFFF" fill-opacity="0.54">
+            <circle cx="248" cy="40" r="2"/><circle cx="302" cy="36" r="1.8"/><circle cx="308" cy="64" r="2.2"/>
+            <circle cx="254" cy="74" r="1.6"/><circle cx="288" cy="28" r="1.5"/>
+          </g>
+        </svg>
+        """;
+
     /// <summary>
-    /// 暖纸中上空：手工雕塑感卷云（致敬图二水平层次云带）与 16 只大小错落、舒展掠空的飞鸟群。
+    /// 暖纸中上方的云带和飞鸟。
     /// </summary>
     private static string BuildDayCloudsAndBirdsSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 240">
-          <g fill="#FFFFFF" opacity="0.68">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="230 40 790 116">
+          <g fill="#FFFFFF" fill-opacity="0.68">
             <path d="M642 84 C642 74 654 68 666 71 C672 60 692 58 702 68 C714 66 726 72 726 84 Z"/>
             <path d="M770 108 C770 98 784 92 798 96 C806 82 830 80 844 92 C858 88 874 96 876 108 Z"/>
             <path d="M518 134 C518 126 530 121 544 124 C554 114 574 114 584 123 C596 121 610 126 610 134 Z"/>
@@ -366,7 +164,7 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
             <path d="M236 114 C236 107 248 102 260 105 C268 96 286 96 294 105 C304 103 314 108 314 114 Z"/>
             <path d="M366 150 C366 144 378 140 390 143 C398 135 416 135 424 143 C434 141 444 145 444 150 Z"/>
           </g>
-          <g fill="#214E62" opacity="0.34">
+          <g fill="#214E62" fill-opacity="0.34">
             <path d="M342 96 Q349 87 356 94 Q363 86 371 93 Q363 91 356 97 Q349 92 342 96 Z"/>
             <path d="M378 86 Q384 78 390 84 Q396 77 403 83 Q396 82 390 87 Q384 82 378 86 Z"/>
             <path d="M412 106 Q419 98 426 104 Q433 97 441 103 Q433 101 426 107 Q419 102 412 106 Z"/>
@@ -401,7 +199,7 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
               <path d="M32 146 Q14 118 8 82 M35 104 Q56 78 66 44 M86 128 Q62 96 54 58 M88 86 Q116 62 126 28 M120 218 Q98 186 92 152 M122 174 Q148 144 158 112 M124 134 Q108 106 106 76" stroke-width="1.2"/>
             </g>
           </g>
-          <g fill="#D7A73B" opacity="0.38">
+          <g fill="#D7A73B" fill-opacity="0.38">
             <path d="M16 92 Q24 84 28 92 Q22 98 16 92 Z"/><path d="M28 68 Q38 60 42 70 Q34 76 28 68 Z"/>
             <path d="M44 46 Q56 40 58 50 Q50 56 44 46 Z"/><path d="M62 72 Q72 64 76 74 Q68 80 62 72 Z"/>
             <path d="M74 36 Q86 28 90 38 Q80 44 74 36 Z"/><path d="M96 54 Q108 46 112 56 Q102 62 96 54 Z"/>
@@ -409,13 +207,13 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
             <path d="M148 112 Q160 104 164 114 Q154 120 148 112 Z"/><path d="M104 128 Q116 120 120 130 Q110 136 104 128 Z"/>
             <path d="M52 116 Q62 108 66 118 Q58 124 52 116 Z"/><path d="M22 132 Q32 124 36 134 Q28 140 22 132 Z"/>
           </g>
-          <g fill="#458F79" opacity="0.20">
+          <g fill="#458F79" fill-opacity="0.20">
             <path d="M12 114 Q28 98 48 112 Q30 124 12 114 Z"/>
             <path d="M76 76 Q98 60 118 76 Q98 88 76 76 Z"/>
             <path d="M118 128 Q138 112 158 126 Q138 138 118 128 Z"/>
             <path d="M44 232 Q66 218 86 232 Q64 244 44 232 Z"/>
           </g>
-          <g fill="#C6553A" opacity="0.22">
+          <g fill="#C6553A" fill-opacity="0.22">
             <path d="M6 742 Q22 708 42 732 Q58 704 80 738 Q98 720 118 748 Q134 736 150 762 L6 778 Z"/>
           </g>
         </svg>
@@ -430,12 +228,12 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
             <path d="M134 698 C138 520 132 340 136 184 C138 130 142 84 144 48 L146 48 C144 86 142 130 140 186 C138 342 144 520 141 698 Z" fill="#FAF8F0" stroke="#244858" stroke-width="1.1"/>
             <path d="M114 176 Q88 144 80 108 M116 122 Q138 96 146 66 M136 216 Q112 188 104 156" fill="none" stroke="#1E3A46" stroke-width="1.1" stroke-linecap="round"/>
           </g>
-          <g fill="#D7A73B" opacity="0.34">
+          <g fill="#D7A73B" fill-opacity="0.34">
             <path d="M84 96 Q96 88 100 98 Q90 104 84 96 Z"/><path d="M104 52 Q116 44 120 54 Q110 60 104 52 Z"/>
             <path d="M122 80 Q134 72 138 82 Q128 88 122 80 Z"/><path d="M138 64 Q148 56 152 66 Q144 72 138 64 Z"/>
             <path d="M98 142 Q110 134 114 144 Q104 150 98 142 Z"/>
           </g>
-          <g fill="#458F79" opacity="0.16">
+          <g fill="#458F79" fill-opacity="0.16">
             <path d="M96 112 Q116 96 136 110 Q116 122 96 112 Z"/>
             <path d="M118 152 Q136 138 152 150 Q134 162 118 152 Z"/>
           </g>
@@ -443,11 +241,11 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
         """;
 
     /// <summary>
-    /// 暖纸底部：致敬图一的水印木刻「淡蓝湖雾 · 黛墨湖心孤岛 · 婀娜水草荷莲 · 水纹柔笔」，极富东方画韵与沉思静气。
+    /// 暖纸底部的湖雾、岛屿、水草和荷花。
     /// </summary>
     private static string BuildLakeIslandBotanicalSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 290">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 98 1104 192">
           <defs>
             <linearGradient id="lakeWash4" x1="0%" y1="0%" x2="90%" y2="24%">
               <stop offset="0%" stop-color="#3E89B2" stop-opacity="0.22"/>
@@ -494,7 +292,7 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
             <path d="M746 246 Q754 212 768 232 Q760 254 746 246 Z" fill="#469682"/>
             <path d="M776 254 Q786 222 798 242 Q788 262 776 254 Z" fill="#D5A644"/>
           </g>
-          <g fill="#FFFFFF" opacity="0.66">
+          <g fill="#FFFFFF" fill-opacity="0.66">
             <path d="M466 154 Q470 144 474 154 Q470 160 466 154 Z"/>
             <path d="M480 146 Q484 136 488 146 Q484 152 480 146 Z"/>
             <path d="M494 156 Q498 146 502 156 Q498 162 494 156 Z"/>
@@ -505,11 +303,11 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
         </svg>
         """;
 
-    /// <summary>暖纸湖岛上空飘散的 24 枚微光蒲公英草籽与金色流萤点。</summary>
+    /// <summary>暖纸湖岛上空飘散的蒲公英草籽和萤火。</summary>
     private static string BuildFloatingSeedsLightSvg() =>
         """
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 290">
-          <g fill="#FFFFFF" opacity="0.76">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="180 80 294 100">
+          <g fill="#FFFFFF" fill-opacity="0.76">
             <path d="M286 164 Q290 154 294 164 Q290 170 286 164 Z"/>
             <path d="M304 148 Q308 138 312 148 Q308 154 304 148 Z"/>
             <path d="M320 134 Q324 124 328 134 Q324 140 320 134 Z"/>
@@ -525,7 +323,7 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
             <circle cx="242" cy="176" r="2.8"/><circle cx="212" cy="144" r="2.2"/>
             <circle cx="424" cy="134" r="2.6"/><circle cx="468" cy="156" r="2.1"/>
           </g>
-          <g fill="#E0AE46" opacity="0.44">
+          <g fill="#E0AE46" fill-opacity="0.44">
             <circle cx="272" cy="124" r="2.5"/><circle cx="394" cy="96" r="2.6"/>
             <circle cx="446" cy="116" r="2.1"/><circle cx="186" cy="168" r="2.3"/>
           </g>
@@ -623,7 +421,7 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
           <circle cx="234" cy="174" r="15" fill="#F9D87E" opacity="0.80"/>
           <line x1="234" y1="174" x2="234" y2="164" stroke="#142032" stroke-width="2" stroke-linecap="round"/>
           <line x1="234" y1="174" x2="242" y2="177" stroke="#142032" stroke-width="1.8" stroke-linecap="round"/>
-          <g fill="#F7D172" opacity="0.66">
+          <g fill="#F7D172" fill-opacity="0.66">
             <rect x="148" y="424" width="8" height="17" rx="3"/>
             <rect x="174" y="424" width="8" height="17" rx="3"/>
             <rect x="266" y="424" width="8" height="17" rx="3"/>
@@ -641,14 +439,14 @@ public sealed partial class WatercolorAtmosphereBackdrop : Component
     private static string BuildNightSnowfallSvg() =>
         """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 700">
-          <g fill="#E4F1FA" opacity="0.48">
+          <g fill="#E4F1FA" fill-opacity="0.48">
             <circle cx="140" cy="84" r="2.2"/><circle cx="288" cy="142" r="1.8"/><circle cx="442" cy="68" r="2.4"/>
             <circle cx="614" cy="122" r="1.6"/><circle cx="776" cy="78" r="2.2"/><circle cx="942" cy="134" r="1.9"/>
             <circle cx="1064" cy="86" r="2.1"/><circle cx="192" cy="276" r="1.8"/><circle cx="516" cy="242" r="2"/>
             <circle cx="848" cy="264" r="1.8"/><circle cx="1012" cy="238" r="2.2"/><circle cx="364" cy="412" r="1.7"/>
             <circle cx="696" cy="396" r="2"/><circle cx="144" cy="514" r="2.1"/><circle cx="548" cy="546" r="1.8"/>
           </g>
-          <g fill="#F4CC72" opacity="0.46">
+          <g fill="#F4CC72" fill-opacity="0.46">
             <path d="M512 92 L514.5 98 L520.5 100.5 L514.5 103 L512 109 L509.5 103 L503.5 100.5 L509.5 98 Z"/>
             <path d="M892 106 L894 111 L899 113 L894 115 L892 120 L890 115 L885 113 L890 111 Z"/>
           </g>

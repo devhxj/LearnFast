@@ -6,6 +6,9 @@ using LearnFast.Contracts.Learning;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Security;
+using LearnFast.Core.Validation;
+using LearnFast.Core.Scheduling;
+using LearnFast.Contracts.Phase3;
 
 namespace LearnFast.Infrastructure.Persistence;
 
@@ -19,6 +22,7 @@ namespace LearnFast.Infrastructure.Persistence;
 public sealed class FileSystemCourseRepository : ICourseRepository
 {
     private readonly string _coursesRoot;
+    private readonly SourceOriginalStore _originals = new();
 
     public FileSystemCourseRepository(string dataDirectory)
     {
@@ -29,6 +33,9 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     /// <summary>枚举已定稿或渐进可用的课程，排除尚未产生清单的暂存目录和目录链接。</summary>
     public IEnumerable<string> ListCourseIds() =>
         ListDirectories().Where(id => File.Exists(ResolveCourseFile(id, "course.json")));
+
+    public IEnumerable<string> ListSourceIds(string courseId) =>
+        ListDirectories(ResolveCourseFile(courseId, "sources"));
 
     /// <summary>只枚举宿主运行目录。半成品不作为正式课程打开，恢复必须由用户选择并重新批准。</summary>
     public async Task<IReadOnlyList<CookRunRecordPayload>> ListPendingRunsAsync(CancellationToken ct = default)
@@ -46,7 +53,7 @@ public sealed class FileSystemCourseRepository : ICourseRepository
                 try
                 {
                     var run = (await AtomicJsonStore.ReadAsync(file, ContractsJsonContext.Default.CookRunRecordPayload, ct).ConfigureAwait(false)).Value;
-                    if (run is { SourceIds.Count: > 0 } && run.EndReason != LearnFastDomainConstants.RunEndReasons.Completed
+                    if (run is { SourceIds.Count: > 0 } && !LearnFastDomainConstants.RunEndReasons.IsTerminal(run.EndReason)
                         && run.CourseId == id && run.RunId == Path.GetFileName(directory) && run.SchemaVersion <= LearnFastDomainConstants.CurrentCourseSchemaVersion)
                         pending.Add(run);
                 }
@@ -79,11 +86,12 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         return sum;
     }
 
-    private IEnumerable<string> ListDirectories()
+    private IEnumerable<string> ListDirectories(string? root = null)
     {
-        if (!Directory.Exists(_coursesRoot)) yield break;
+        root ??= _coursesRoot;
+        if (!Directory.Exists(root)) yield break;
         var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
-        foreach (var directory in Directory.EnumerateDirectories(_coursesRoot, "*", options))
+        foreach (var directory in Directory.EnumerateDirectories(root, "*", options))
         {
             var id = Path.GetFileName(directory);
             if (id.StartsWith(".staging-", StringComparison.Ordinal) && Guid.TryParseExact(id.AsSpan(9), "N", out _)) continue;
@@ -97,6 +105,8 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     {
         var path = ResolveCourseFile(courseId, "course.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.CourseManifestPayload, cancellationToken).ConfigureAwait(false);
+        if (res.Value is { } manifest && (manifest.Id != courseId || !CourseValidator.IsReadableManifest(manifest)))
+            throw new InvalidDataException("课程清单结构无效。");
         return res.Value;
     }
 
@@ -119,6 +129,8 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         PathSandbox.ValidateSafeIdentifier(topicId, nameof(topicId));
         var path = ResolveCourseFile(courseId, $"topics/{topicId}.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.TopicFilePayload, cancellationToken).ConfigureAwait(false);
+        if (res.Value is { } topic && (topic.TopicId != topicId || !CourseValidator.IsReadableTopic(topic)))
+            throw new InvalidDataException("主题文件结构无效。");
         return res.Value;
     }
 
@@ -148,18 +160,12 @@ public sealed class FileSystemCourseRepository : ICourseRepository
             return null;
         }
 
-        // 若原文件哈希相对确认时刻已发生变化，自动把已确认页退回待检查（不变量 3）。
-        if (source.ConfirmedRawSha256 is not null
-            && !string.Equals(source.RawSha256, source.ConfirmedRawSha256, StringComparison.OrdinalIgnoreCase))
-        {
-            var invalidatedPages = source.Pages.Select(p =>
-                p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed
-                    ? p with { Status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck }
-                    : p).ToList();
-            return source with { Pages = invalidatedPages, ConfirmedRawSha256 = null };
-        }
-
-        return source;
+        if (source.SourceId != sourceId) throw new InvalidDataException("资料标识与目录不一致。");
+        if (!await _originals.MatchesAsync(GetCourseDirectory(courseId), source, false, cancellationToken).ConfigureAwait(false))
+            source = source with { OriginalUnavailable = true };
+        source = Core.Chunking.SourceEvidence.InvalidateChangedSource(source);
+        // 上一版可能包含后来撤销确认或删除的页面。允许用户恢复校对内容，绝不自动授权给检索和代理。
+        return res.RecoveredFromBackup ? Core.Chunking.SourceEvidence.RequireReview(source) : source;
     }
 
     public async Task SaveSourceAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken = default)
@@ -167,6 +173,13 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         ArgumentNullException.ThrowIfNull(source);
         PathSandbox.ValidateSafeIdentifier(source.SourceId, nameof(source.SourceId));
         var path = ResolveCourseFile(courseId, $"sources/{source.SourceId}/source.json");
+        // 读取面板可能已打开很久。确认提交时绕开大文件缓存，避免刚换掉的原件得到旧页面的批准。
+        if (source.OriginalUnavailable && source.Pages.Any(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed))
+            throw new SourceOriginalChangedException(source.SourceId);
+        if ((source.Original is not null || source.CompanionSubtitle is not null) &&
+            Core.Chunking.SourceEvidence.ConfirmedPages(source).Any() &&
+            !await _originals.MatchesAsync(GetCourseDirectory(courseId), source, true, cancellationToken).ConfigureAwait(false))
+            throw new SourceOriginalChangedException(source.SourceId);
         await AtomicJsonStore.WriteAsync(
             path,
             source,
@@ -181,6 +194,7 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     {
         var path = ResolveCourseFile(courseId, "progress.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ProgressPayload, cancellationToken).ConfigureAwait(false);
+        if (res.Value is not null && !LearningSnapshot.IsReadable(res.Value)) throw new InvalidDataException("学习进度结构无效。");
         return res.Value ?? new ProgressPayload();
     }
 
@@ -202,7 +216,22 @@ public sealed class FileSystemCourseRepository : ICourseRepository
     {
         var path = ResolveCourseFile(courseId, "reviews.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ReviewsSnapshotPayload, cancellationToken).ConfigureAwait(false);
+        if (res.Value is not null && !LearningSnapshot.IsReadable(res.Value)) throw new InvalidDataException("复习快照结构无效。");
         return res.Value ?? new ReviewsSnapshotPayload();
+    }
+
+    /// <summary>在调用方排空本课待写操作后读取日志。拟合不改写既有复习时间或日志。</summary>
+    public async Task<FsrsFitResultPayload> FitReviewsAsync(string courseId, CancellationToken cancellationToken = default)
+    {
+        var path = ResolveCourseFile(courseId, "reviews.jsonl");
+        var training = new FsrsParameterFitter.TrainingSet();
+        if (File.Exists(path))
+        {
+            await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await ReviewLogReader.ReadAsync(input, training.Add, cancellationToken).ConfigureAwait(false);
+        }
+        return training.Fit();
     }
 
     public async Task SaveReviewsAsync(
@@ -234,6 +263,8 @@ public sealed class FileSystemCourseRepository : ICourseRepository
         PathSandbox.ValidateSafeIdentifier(examId, nameof(examId));
         var path = ResolveCourseFile(courseId, $"exams/{examId}.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.ExamInstancePayload, cancellationToken).ConfigureAwait(false);
+        if (res.Value is { } exam && (exam.ExamId != examId || exam.CourseId != courseId || !LearningSnapshot.IsReadable(exam)))
+            throw new InvalidDataException("模考编号与路径不一致或记录结构无效。");
         return res.Value;
     }
 
@@ -251,6 +282,8 @@ public sealed class FileSystemCourseRepository : ICourseRepository
             expectedBaselineHash: null,
             cancellationToken).ConfigureAwait(false);
     }
+
+    public string CoursesDirectory => _coursesRoot;
 
     public string GetCourseDirectory(string courseId)
     {

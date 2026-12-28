@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
 using LearnFast.Infrastructure.History;
+using LearnFast.Infrastructure.Persistence;
 using LearnFast.Infrastructure.Retrieval;
+using LearnFast.Infrastructure.Tutor;
 
 namespace LearnFast.Infrastructure.Serialization;
 
@@ -22,6 +24,9 @@ namespace LearnFast.Infrastructure.Serialization;
 [JsonSerializable(typeof(CohereRerankResponse))]
 [JsonSerializable(typeof(FileSnapshotCommitRecord))]
 [JsonSerializable(typeof(FileSnapshotHistoryManifest))]
+[JsonSerializable(typeof(LearningDataManifest))]
+[JsonSerializable(typeof(LearningDataRemoval))]
+[JsonSerializable(typeof(CrossrefResponse))]
 public sealed partial class InfrastructureJsonContext : JsonSerializerContext
 {
 }

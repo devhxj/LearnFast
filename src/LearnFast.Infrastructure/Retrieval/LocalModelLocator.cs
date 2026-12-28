@@ -1,3 +1,5 @@
+using LearnFast.Infrastructure.Persistence;
+
 namespace LearnFast.Infrastructure.Retrieval;
 
 /// <summary>
@@ -5,7 +7,7 @@ namespace LearnFast.Infrastructure.Retrieval;
 /// </summary>
 /// <remarks>
 /// 搜索优先级：1) 用户显式配置目录；2) 数据目录下 <c>models/</c>；3) 程序输出目录下 <c>models/</c>；
-/// 4) 开发/测试场景向上最多 6 层祖先目录中的 <c>models/</c>。
+/// 4) Debug 开发场景向上最多 6 层，在包含 <c>LearnFast.slnx</c> 的仓库根目录查找 <c>models/</c>。
 /// 找不到时返回 <see langword="null"/>，上层自动保持 G7 基线纯词法/键盘路径，绝不抛异常。
 /// </remarks>
 public static class LocalModelLocator
@@ -19,7 +21,7 @@ public static class LocalModelLocator
         ResolveModelDirectory(
             configuredDir,
             DefaultEmbeddingDirName,
-            static dir => File.Exists(Path.Combine(dir, "model.onnx")) && File.Exists(Path.Combine(dir, "vocab.txt")),
+            static dir => LocalFile.IsRegular(Path.Combine(dir, "model.onnx")) && LocalFile.IsRegular(Path.Combine(dir, "vocab.txt")),
             dataDirectory);
 
     /// <summary>定位本地 BGE Reranker Base INT8 模型目录（需同时存在 <c>model.onnx</c> 与 <c>sentencepiece.bpe.model</c>）。</summary>
@@ -27,7 +29,7 @@ public static class LocalModelLocator
         ResolveModelDirectory(
             configuredDir,
             DefaultRerankerDirName,
-            static dir => File.Exists(Path.Combine(dir, "model.onnx")) && File.Exists(Path.Combine(dir, "sentencepiece.bpe.model")),
+            static dir => LocalFile.IsRegular(Path.Combine(dir, "model.onnx")) && LocalFile.IsRegular(Path.Combine(dir, "sentencepiece.bpe.model")),
             dataDirectory);
 
     /// <summary>定位本地 Silero VAD 模型文件（<c>silero_vad.onnx</c>）。</summary>
@@ -35,22 +37,19 @@ public static class LocalModelLocator
     {
         if (!string.IsNullOrWhiteSpace(configuredPathOrDir))
         {
-            if (File.Exists(configuredPathOrDir))
+            if (LocalFile.IsRegular(configuredPathOrDir))
             {
                 return configuredPathOrDir;
             }
 
             var inConfiguredDir = Path.Combine(configuredPathOrDir, "silero_vad.onnx");
-            if (File.Exists(inConfiguredDir))
-            {
-                return inConfiguredDir;
-            }
+            return LocalFile.IsRegular(inConfiguredDir) ? inConfiguredDir : null;
         }
 
         var dir = ResolveModelDirectory(
             configuredDir: null,
             DefaultVadDirName,
-            static candidate => File.Exists(Path.Combine(candidate, "silero_vad.onnx")),
+            static candidate => LocalFile.IsRegular(Path.Combine(candidate, "silero_vad.onnx")),
             dataDirectory);
 
         return dir is not null ? Path.Combine(dir, "silero_vad.onnx") : null;
@@ -66,36 +65,35 @@ public static class LocalModelLocator
         Func<string, bool> isValidDirectory,
         string? dataDirectory)
     {
-        if (!string.IsNullOrWhiteSpace(configuredDir) && Directory.Exists(configuredDir) && isValidDirectory(configuredDir))
-        {
-            return configuredDir;
-        }
+        // 指定路径是显式选择，拼写错误时不能悄悄加载另一套同名权重。留空才启用自动发现。
+        if (!string.IsNullOrWhiteSpace(configuredDir))
+            return Directory.Exists(configuredDir) && isValidDirectory(configuredDir) ? configuredDir : null;
 
+        bool Managed(string candidate) => Directory.Exists(candidate) &&
+            new DirectoryInfo(candidate).Parent?.LinkTarget is null && new DirectoryInfo(candidate).LinkTarget is null &&
+            isValidDirectory(candidate);
         if (!string.IsNullOrWhiteSpace(dataDirectory))
         {
             var dataCandidate = Path.Combine(dataDirectory, "models", defaultSubdir);
-            if (Directory.Exists(dataCandidate) && isValidDirectory(dataCandidate))
+            if (Managed(dataCandidate))
             {
                 return dataCandidate;
             }
         }
 
         var baseCandidate = Path.Combine(AppContext.BaseDirectory, "models", defaultSubdir);
-        if (Directory.Exists(baseCandidate) && isValidDirectory(baseCandidate))
+        if (Managed(baseCandidate))
         {
             return baseCandidate;
         }
 
-        // 开发与本地集成测试场景：从程序输出目录及当前工作目录向上回溯查找仓库根目录下的 models/。
-        if (TryProbeAncestorModelsDir(AppContext.BaseDirectory, defaultSubdir, isValidDirectory, out var fromBase))
+#if DEBUG
+        // 发布后的图形程序可能从任意下载目录启动，绝不按工作目录自动加载模型。
+        if (TryProbeAncestorModelsDir(AppContext.BaseDirectory, defaultSubdir, Managed, out var fromBase))
         {
             return fromBase;
         }
-
-        if (TryProbeAncestorModelsDir(Environment.CurrentDirectory, defaultSubdir, isValidDirectory, out var fromCwd))
-        {
-            return fromCwd;
-        }
+#endif
 
         return null;
     }
@@ -118,7 +116,7 @@ public static class LocalModelLocator
             for (var depth = 0; depth < 6 && current is not null; depth++, current = current.Parent)
             {
                 var candidate = Path.Combine(current.FullName, "models", defaultSubdir);
-                if (Directory.Exists(candidate) && isValidDirectory(candidate))
+                if (File.Exists(Path.Join(current.FullName, "LearnFast.slnx")) && isValidDirectory(candidate))
                 {
                     resolved = candidate;
                     return true;

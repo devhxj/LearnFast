@@ -1,9 +1,12 @@
+using AwAUI.Platform;
 using AwAUI.UI;
 using LearnFast.App.State;
 using LearnFast.App.UI.Components;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
-using LearnFast.Contracts.Cook;
+using LearnFast.Core.Abstractions;
+using LearnFast.Core.Chunking;
+using LearnFast.Core.Validation;
 using LearnFast.Core.Layout;
 
 namespace LearnFast.App.UI.Pages;
@@ -14,29 +17,48 @@ namespace LearnFast.App.UI.Pages;
 public sealed partial class NewCourseAndOutlineView : Component
 {
     public required ThemePalette Palette { get; init; }
-    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
-    public required string ScaleTier { get; init; }
-    public required bool TopicSeedMode { get; init; }
-    public CookOutlinePayload? Outline { get; init; }
+    public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
+    public required string ScaleTier { get; set; }
+    public required bool TopicSeedMode { get; set; }
+    public OutlineEditorState? Editor { get; set; }
+    public int Revision { get; set; }
+    public ISourcePageReader? SourceReader { get; init; }
+    public string? CourseId { get; init; }
+    public Action? OnEdit { get; init; }
+    public Action? OnReplan { get; init; }
     public decimal? InputPricePerMillion { get; init; }
     public decimal? OutputPricePerMillion { get; init; }
     public Action<string>? OnSelectScale { get; init; }
     public Action<bool>? OnToggleSeedMode { get; init; }
     public Action? OnCapturePhoto { get; init; }
-    public string SeedText { get; init; } = string.Empty;
-    public IReadOnlyList<string> Files { get; init; } = [];
+    public string SeedText { get; set; } = string.Empty;
+    public string? PastedText { get; set; }
+    public string? WebAddress { get; set; }
+    public Action<string>? OnPasteChanged { get; init; }
+    public Action<string>? OnWebChanged { get; init; }
+    public Action? OnTogglePaste { get; init; }
+    public Action? OnToggleWeb { get; init; }
+    public string ExamDate { get; set; } = string.Empty;
+    public Action<string>? OnExamDateChanged { get; init; }
+    public int? TargetDifficulty { get; set; }
+    public Action<int?>? OnSelectDifficulty { get; init; }
+    public IReadOnlyList<string> Files { get; set; } = [];
     public Action<string>? OnSeedChanged { get; init; }
     public Action? OnAddFile { get; init; }
+    public Action<IReadOnlyList<string>>? OnDropFiles { get; init; }
+    public bool Reading { get; set; }
     public Action<string>? OnRemoveFile { get; init; }
     public Action? OnProceedToReview { get; init; }
-    public Action<string, int>? OnAdjustTopicWeight { get; init; }
     public Action? OnApproveOutlineAndCook { get; init; }
+    public Action<CourseCoverDraft>? OnGenerateCover { get; init; }
 
     protected override Node Build()
     {
         var p = Palette;
         var layout = Layout;
-        var est = OutlineEstimateCalculator.Estimate(Outline, ScaleTier, InputPricePerMillion, OutputPricePerMillion);
+        var scale = CourseScaleProfile.Resolve(ScaleTier);
+        var replan = Editor is not null && Editor.Scale != scale;
+        var est = OutlineEstimateCalculator.Estimate(replan ? null : Editor?.Draft, ScaleTier, InputPricePerMillion, OutputPricePerMillion);
         var costText = est.PriceKnown
             ? AppStrings.Format("outline.cost_estimate", $"{est.EstimatedCost:F4}", est.EstimatedTokens.ToString("N0"))
             : AppStrings.Get("outline.cost_unknown");
@@ -45,36 +67,46 @@ public sealed partial class NewCourseAndOutlineView : Component
         root.Children.Add(UiPrimitives.PageHeader(
             p,
             layout,
-            Outline is null ? AppStrings.Get("new_course.title") : AppStrings.Get("outline.title"),
+            Editor is null ? AppStrings.Get("new_course.title") : AppStrings.Get("outline.title"),
             AppStrings.Format("outline.scale_estimate", est.EstimatedExercises, est.EstimatedCards, est.EstimatedMinutes, costText)));
 
-        // 来源模式 + 课程规模档位（单层细线容器，无双重嵌套边框）
-        root.Children.Add(UiPrimitives.HairlineList(p,
-        [
-            UiPrimitives.AlignedRow(
-                p,
-                layout,
-                AppStrings.Get("new_course.mode_files") + " / " + AppStrings.Get("new_course.mode_seed"),
-                null,
+        var choices = new List<Node>();
+        if (Editor is null)
+        {
+            choices.Add(UiPrimitives.AlignedRow(p, layout,
+                AppStrings.Get("new_course.mode_files") + " / " + AppStrings.Get("new_course.mode_seed"), null,
                 UiPrimitives.SegmentedControl(p, layout,
                 [
                     new(AppStrings.Get("new_course.mode_files"), !TopicSeedMode, () => OnToggleSeedMode?.Invoke(false)),
                     new(AppStrings.Get("new_course.mode_seed"), TopicSeedMode, () => OnToggleSeedMode?.Invoke(true))
-                ])),
-            UiPrimitives.AlignedRow(
-                p,
-                layout,
-                AppStrings.Get("new_course.scale"),
-                null,
-                UiPrimitives.SegmentedControl(p, layout,
-                [
-                    new(AppStrings.Get("new_course.scale_compact"), ScaleTier == "compact", () => OnSelectScale?.Invoke("compact")),
-                    new(AppStrings.Get("new_course.scale_standard"), ScaleTier == "standard", () => OnSelectScale?.Invoke("standard")),
-                    new(AppStrings.Get("new_course.scale_deep"), ScaleTier == "deep", () => OnSelectScale?.Invoke("deep"))
-                ]))
-        ]));
+                ])));
+            choices.Add(UiPrimitives.AlignedRow(p, layout, AppStrings.Get("new_course.exam_date"),
+                AppStrings.Get("new_course.date_hint"), new Input
+                {
+                    AriaLabel = AppStrings.Get("new_course.exam_date"), Placeholder = "YYYY-MM-DD", Value = ExamDate,
+                    Style = $"width:170px; padding:9px 12px; border:1px solid {p.Border}; border-radius:8px; color:{p.Ink}; background-color:{p.Paper};",
+                    OnInput = ev => OnExamDateChanged?.Invoke(ev.Value ?? string.Empty)
+                }));
+            if (TopicSeedMode)
+            {
+                var levels = new List<UiSegmentItem>
+                {
+                    new(AppStrings.Get("new_course.auto"), TargetDifficulty is null, () => OnSelectDifficulty?.Invoke(null))
+                };
+                levels.AddRange(Enumerable.Range(1, 5).Select(i =>
+                    new UiSegmentItem(i.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        TargetDifficulty == i, () => OnSelectDifficulty?.Invoke(i))));
+                choices.Add(UiPrimitives.AlignedRow(p, layout, AppStrings.Get("new_course.difficulty"),
+                    AppStrings.Get("new_course.levels"), UiPrimitives.SegmentedControl(p, layout, levels)));
+            }
+        }
+        choices.Add(UiPrimitives.AlignedRow(p, layout, AppStrings.Get("new_course.scale"),
+            AppStrings.Format("outline.quota", scale.Topics, scale.Lessons, scale.Blocks, scale.MinVisuals),
+            UiPrimitives.SegmentedControl(p, layout, CourseScaleProfile.All.Select(s => new UiSegmentItem(
+                AppStrings.Get("new_course.scale_" + s.Tier), s == scale, () => OnSelectScale?.Invoke(s.Tier))).ToList())));
+        root.Children.Add(UiPrimitives.HairlineList(p, choices));
 
-        if (Outline is null)
+        if (Editor is null)
         {
             var nextActions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
             if (TopicSeedMode)
@@ -88,11 +120,44 @@ public sealed partial class NewCourseAndOutlineView : Component
             }
             else
             {
+                if (OnDropFiles is not null)
+                {
+                    root.OnDragEnter = AcceptFileDrag;
+                    root.OnDragOver = AcceptFileDrag;
+                    root.OnDrop = DropFiles;
+                    root.Children.Add(new Div
+                    {
+                        Style = $"padding:20px; width:100%; border:1px dashed {p.Border}; border-radius:8px; background-color:{p.Card};",
+                        Children = { new Text(AppStrings.Get("new_course.drop")) { Style = $"color:{p.MutedInk}; font-size:14px;" } }
+                    });
+                }
                 foreach (var path in Files)
                     root.Children.Add(UiPrimitives.Button(p, layout, Path.GetFileName(path) + " ×", UiButtonVariant.Secondary,
                         () => OnRemoveFile?.Invoke(path)));
                 nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.mode_files"),
                     UiButtonVariant.Secondary, () => OnAddFile?.Invoke()));
+                if (OnTogglePaste is not null)
+                    nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.paste"),
+                        PastedText is null ? UiButtonVariant.Secondary : UiButtonVariant.TintInfo, OnTogglePaste));
+                if (OnToggleWeb is not null)
+                    nextActions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("new_course.web"),
+                        WebAddress is null ? UiButtonVariant.Secondary : UiButtonVariant.TintInfo, OnToggleWeb));
+                var style = $"width:100%; padding:10px 12px; border-radius:8px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border};";
+                if (PastedText is not null)
+                    root.Children.Add(new TextArea
+                    {
+                        Key = "paste", AriaLabel = AppStrings.Get("new_course.paste"), Placeholder = AppStrings.Get("new_course.paste"),
+                        Value = PastedText, Style = "min-height:100px; " + style, OnInput = ev => OnPasteChanged?.Invoke(ev.Value ?? "")
+                    });
+                if (WebAddress is not null)
+                {
+                    root.Children.Add(new Input
+                    {
+                        Key = "web", AriaLabel = AppStrings.Get("new_course.web"), Placeholder = "https://",
+                        Value = WebAddress, Style = style, OnInput = ev => OnWebChanged?.Invoke(ev.Value ?? "")
+                    });
+                    root.Children.Add(new Text(AppStrings.Get("new_course.web_hint")) { Style = $"color:{p.MutedInk}; font-size:13px;" });
+                }
             }
             if (!TopicSeedMode && OnCapturePhoto is not null)
             {
@@ -104,38 +169,42 @@ public sealed partial class NewCourseAndOutlineView : Component
             return root;
         }
 
-        // 大纲主题清单（细线分隔 + 等宽方角步进按钮）
-        var btnH = UiDesignTokens.ButtonHeight(layout, compact: true);
-        var topicRows = Outline.Topics.Select<CookOutlineTopicPayload, Node>(topic =>
+        if (replan)
         {
-            var stepper = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0;" };
-            stepper.Children.Add(StepSquare(p, btnH, "-", () => OnAdjustTopicWeight?.Invoke(topic.Id, -1)));
-            stepper.Children.Add(UiPrimitives.Badge(p, topic.Weight.ToString(System.Globalization.CultureInfo.InvariantCulture), UiTone.Info));
-            stepper.Children.Add(StepSquare(p, btnH, "+", () => OnAdjustTopicWeight?.Invoke(topic.Id, +1)));
-
-            return UiPrimitives.AlignedRow(
-                p,
-                layout,
-                topic.Title,
-                AppStrings.Format("outline.topic_row", topic.Title, topic.Weight, topic.EstimatedMinutes),
-                stepper);
-        }).ToList();
-
-        root.Children.Add(UiPrimitives.SectionListCard(
-            p,
-            layout,
-            title: AppStrings.Format("outline.course_title", Outline.CourseTitle, Outline.Topics.Count),
-            subtitle: null,
-            headerRight: UiPrimitives.Button(p, layout, AppStrings.Get("outline.start_cook") + " →", UiButtonVariant.Success, () => OnApproveOutlineAndCook?.Invoke()),
-            rows: topicRows));
-
+            root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("outline.replan_notice"), UiTone.Warning));
+            root.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("outline.replan"), UiButtonVariant.Primary,
+                () => OnReplan?.Invoke()));
+        }
+        else
+        {
+            root.Children.Add(new OutlineEditorView
+            {
+                Key = Editor, Editor = Editor, Layout = layout, Palette = p, Revision = Revision,
+                Reader = SourceReader, CourseId = CourseId, OnEdit = OnEdit, OnApprove = OnApproveOutlineAndCook,
+                OnGenerateCover = OnGenerateCover
+            });
+        }
         return root;
     }
 
-    private static Node StepSquare(ThemePalette p, int sizePx, string glyph, Action onClick) => new Div
+    private void AcceptFileDrag(DragEvent e)
     {
-        Style = $"width: {sizePx}px; height: {sizePx}px; border-radius: 6px; background-color: {p.Paper}; border: 1px solid {p.Border}; cursor: pointer; display: flex; align-items: center; justify-content: center; box-sizing: border-box;",
-        OnClick = _ => onClick(),
-        Children = { new Text(glyph) { Style = $"font-size: 14px; font-weight: 600; color: {p.Ink};" } }
-    };
+        // Wayland 在进入和悬停时只发送格式占位，直到松手才实际从管道读取路径。
+        if (!Reading && (e.Data.Files.Count != 0 || e.Data.Uris.Any(uri => uri.IsAbsoluteUri && uri.IsFile)))
+            e.Effect = e.AllowedEffects & DragDropEffects.Copy;
+    }
+
+    private void DropFiles(DragEvent e)
+    {
+        if (Reading || OnDropFiles is null || (e.AllowedEffects & DragDropEffects.Copy) == 0) return;
+        var comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var paths = e.Data.Files.Select(file => file.Path)
+            .Concat(e.Data.Uris.Where(uri => uri.IsAbsoluteUri && uri.IsFile && uri.IsLoopback &&
+                uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0).Select(uri => uri.LocalPath))
+            .OfType<string>().Where(path => Path.IsPathFullyQualified(path) && SourceFileFormats.SupportsPath(path) && File.Exists(path))
+            .Select(Path.GetFullPath).Distinct(comparison).ToArray();
+        if (paths.Length == 0) return;
+        e.Effect = DragDropEffects.Copy;
+        OnDropFiles(paths);
+    }
 }

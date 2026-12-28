@@ -24,7 +24,13 @@
     <PackageReference Include="Microsoft.ML.Tokenizers" />
     <PackageReference Include="Sdcb.SimdCodecs" />
     <PackageReference Include="Sdcb.SimdPaddleOCR" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny" />
     <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Small" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Medium" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.DocumentOrientation" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.DocLayoutV4" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.TableStructure" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.DocumentUnwarping" />
   </ItemGroup>
 
   <!-- 桌面专属原生包（Android/iOS 跳过 LibGit2Sharp 与 sqlite-vec，自动改用 FileSnapshotCourseHistoryService 与词法回退）。 -->

@@ -13,45 +13,51 @@ namespace LearnFast.Core.Scheduling;
 public static class FsrsParameterFitter
 {
     public const int DefaultMinRequiredSamples = 30;
+    public const double MinDecay = 0.1;
+    public const double MaxDecay = 0.5;
+    public static double? ValidDecay(double? value) => value is >= MinDecay and <= MaxDecay ? value : null;
 
     public static FsrsFitResultPayload Fit(
         IReadOnlyList<ReviewLogEntryPayload> logs,
         int minRequiredSamples = DefaultMinRequiredSamples)
     {
         ArgumentNullException.ThrowIfNull(logs);
-        var defaultWeights = Fsrs6Scheduler.DefaultWeights.ToArray();
+        var training = new TrainingSet();
+        foreach (var log in logs) training.Add(log);
+        return training.Fit(minRequiredSamples);
+    }
 
-        // 过滤撤销日志及其对应的被撤销原记录：Undo 是在日志尾部追加 IsUndo=true，须按卡片抵消前一条误评记录。
-        var effectiveLogs = new List<ReviewLogEntryPayload>(logs.Count);
-        foreach (var entry in logs)
+    /// <summary>顺序接收日志，仅保留拟合所需数值。每张卡单独撤销，同日评分也占一个可抵消的栈位。</summary>
+    public sealed class TrainingSet
+    {
+        private readonly Dictionary<string, Stack<(double Days, double Stability, double Recalled)>> _cards = new(StringComparer.Ordinal);
+
+        public void Add(ReviewLogEntryPayload entry)
         {
+            if (!_cards.TryGetValue(entry.CardId, out var card))
+            {
+                if (entry.IsUndo) return;
+                _cards.Add(entry.CardId, card = new());
+            }
             if (entry.IsUndo)
             {
-                for (var idx = effectiveLogs.Count - 1; idx >= 0; idx--)
-                {
-                    if (string.Equals(effectiveLogs[idx].CardId, entry.CardId, StringComparison.Ordinal))
-                    {
-                        effectiveLogs.RemoveAt(idx);
-                        break;
-                    }
-                }
-
-                continue;
+                card.TryPop(out _);
+                return;
             }
 
-            effectiveLogs.Add(entry);
+            var days = entry.Before.LastReviewUtc is { } last ? (entry.ReviewedAtUtc - last).Days : 0;
+            card.Push(days > 0 && entry.Before.Stability > 0 && entry.Rating is >= 1 and <= 4
+                ? (days, entry.Before.Stability, entry.Rating > 1 ? 1 : 0) : default);
         }
 
-        var samples = effectiveLogs
-            .Where(l => l.Before.LastReviewUtc is not null
-                && l.Before.Stability > 0
-                && l.Rating is >= 1 and <= 4)
-            .Select(l => (
-                ElapsedDays: Math.Max(0.01, (l.ReviewedAtUtc - l.Before.LastReviewUtc!.Value).TotalDays),
-                Stability: l.Before.Stability,
-                Recalled: l.Rating > 1 ? 1.0 : 0.0))
-            .ToList();
+        public FsrsFitResultPayload Fit(int minRequiredSamples = DefaultMinRequiredSamples) =>
+            Optimize(_cards.Values.SelectMany(s => s).Where(s => s.Days > 0).ToList(), minRequiredSamples);
+    }
 
+    private static FsrsFitResultPayload Optimize(
+        List<(double ElapsedDays, double Stability, double Recalled)> samples, int minRequiredSamples)
+    {
+        var defaultWeights = Fsrs6Scheduler.DefaultWeights.ToArray();
         if (samples.Count < Math.Max(1, minRequiredSamples))
         {
             var baseLoss = samples.Count > 0 ? ComputeLogLoss(samples, defaultWeights[20]) : 0.0;
@@ -71,7 +77,7 @@ public static class FsrsParameterFitter
         var bestLoss = lossBefore;
 
         // 使用整数步进避免浮点累加漂移导致跳过上界 0.50。
-        for (var step = 50; step <= 500; step += 10)
+        for (var step = (int)(MinDecay * 1000); step <= MaxDecay * 1000; step += 10)
         {
             var cand = step / 1000.0;
             var loss = ComputeLogLoss(samples, cand);
@@ -83,8 +89,8 @@ public static class FsrsParameterFitter
         }
 
         var centerMilli = (int)Math.Round(bestDecay * 1000.0);
-        var fineStartMilli = Math.Max(50, centerMilli - 15);
-        var fineEndMilli = Math.Min(500, centerMilli + 15);
+        var fineStartMilli = Math.Max((int)(MinDecay * 1000), centerMilli - 15);
+        var fineEndMilli = Math.Min((int)(MaxDecay * 1000), centerMilli + 15);
         for (var step = fineStartMilli; step <= fineEndMilli; step++)
         {
             var cand = step / 1000.0;
@@ -118,13 +124,12 @@ public static class FsrsParameterFitter
 
     private static double ComputeLogLoss(List<(double ElapsedDays, double Stability, double Recalled)> samples, double w20)
     {
-        var decay = -Math.Clamp(w20, 0.05, 0.50);
-        var factor = Math.Pow(0.9, 1.0 / decay) - 1.0;
+        var scheduler = Fsrs6Scheduler.ForPersonalDecay(w20);
         var sum = 0.0;
 
         foreach (var (t, s, y) in samples)
         {
-            var r = Math.Pow(1.0 + factor * t / Math.Max(0.01, s), decay);
+            var r = scheduler.Retention(t, Math.Max(Fsrs6Scheduler.MinimumStability, s));
             var p = Math.Clamp(r, 1e-6, 1.0 - 1e-6);
             sum += -(y * Math.Log(p) + (1.0 - y) * Math.Log(1.0 - p));
         }

@@ -99,7 +99,8 @@ public static partial class UiPrimitives
             AriaLabel = label,
             Class = enabled ? "lf-btn" : "lf-btn lf-btn-disabled",
             Style = $"{ResponsiveLayoutStyle.ButtonMetrics(layout, compact)} {widthRule} border-radius: {radius}px; background-color: {bg}; border: 1px solid {border}; {shadowRule} cursor: {cursor};",
-            OnClick = enabled ? _ => onClick() : null
+            // 可点击整行也可能包含按钮。先截断冒泡，避免一次点击同时执行按钮和外层行的动作。
+            OnClick = enabled ? ev => { ev.StopPropagation(); onClick(); } : null
         };
 
         if (icon is { } kind)
@@ -131,7 +132,7 @@ public static partial class UiPrimitives
     {
         var track = new Div
         {
-            Style = $"display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 3px; padding: 3px; border-radius: 999px; background-color: {p.SurfaceSubtleGlass}; backdrop-filter: blur(8px); border: 1px solid {p.BorderSoft}; box-sizing: border-box;{(stretch ? " width: 100%;" : " align-self: flex-start;")}"
+            Style = $"display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 3px; padding: 3px; border-radius: 999px; background-color: {p.SurfaceSubtleGlass}; {p.BackdropBlur(8)} border: 1px solid {p.BorderSoft}; box-sizing: border-box;{(stretch ? " width: 100%;" : " align-self: flex-start;")}"
         };
 
         foreach (var item in items)
@@ -219,7 +220,7 @@ public static partial class UiPrimitives
         var resolvedBorder = string.IsNullOrWhiteSpace(borderColor) ? p.BorderSoft : SoftHexBorder(borderColor, 0.28);
         var card = new Div
         {
-            Style = $"padding: {pad}px; border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; backdrop-filter: blur(12px); border: 1px solid {resolvedBorder}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: 100%;"
+            Style = $"padding: {pad}px; border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; {p.BackdropBlur(12)} border: 1px solid {resolvedBorder}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: 100%;"
         };
 
         if (!string.IsNullOrWhiteSpace(title) || headerRight is not null)
@@ -276,7 +277,7 @@ public static partial class UiPrimitives
         var resolvedBorder = string.IsNullOrWhiteSpace(borderColor) ? p.BorderSoft : SoftHexBorder(borderColor, 0.28);
         var box = new Div
         {
-            Style = $"border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; backdrop-filter: blur(12px); border: 1px solid {resolvedBorder}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; width: 100%; box-sizing: border-box; overflow: hidden;"
+            Style = $"border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; {p.BackdropBlur(12)} border: 1px solid {resolvedBorder}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; width: 100%; box-sizing: border-box; overflow: hidden;"
         };
 
         var head = new Div
@@ -322,7 +323,7 @@ public static partial class UiPrimitives
     {
         var box = new Div
         {
-            Style = $"border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; backdrop-filter: blur(12px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; width: 100%; box-sizing: border-box; overflow: hidden;"
+            Style = $"border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; {p.BackdropBlur(12)} border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; width: 100%; box-sizing: border-box; overflow: hidden;"
         };
 
         for (var i = 0; i < rows.Count; i++)
@@ -376,7 +377,7 @@ public static partial class UiPrimitives
         var veilMid = p.IsDark ? "rgba(20, 30, 45, 0.44)" : "rgba(252, 251, 246, 0.46)";
         var ribbon = new Div
         {
-            Style = $"display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr)); width: 100%; background-image: linear-gradient(90deg, transparent 0%, {veilMid} 8%, {veilMid} 92%, transparent 100%); backdrop-filter: blur(8px); border-top: 1px solid {p.DividerSoft}; border-bottom: 1px solid {p.DividerSoft}; box-sizing: border-box;"
+            Style = $"display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr)); width: 100%; background-image: linear-gradient(90deg, transparent 0%, {veilMid} 8%, {veilMid} 92%, transparent 100%); {p.BackdropBlur(8)} border-top: 1px solid {p.DividerSoft}; border-bottom: 1px solid {p.DividerSoft}; box-sizing: border-box;"
         };
 
         for (var i = 0; i < items.Count; i++)
@@ -469,6 +470,7 @@ public static partial class UiPrimitives
     public static Node EmptyPanel(
         ThemePalette p,
         AdaptiveLayoutProfile layout,
+        ArcMotionLevel decoration,
         string title,
         string desc,
         string primaryCtaLabel,
@@ -496,12 +498,12 @@ public static partial class UiPrimitives
 
         return new Div
         {
-            Style = $"padding: {pad}px; border-radius: {UiDesignTokens.RadiusLg + 8}px; background-color: {p.VellumVeil}; background-image: {p.HeroGradient}; backdrop-filter: blur(10px); border-top: 1px solid {p.DividerSoft}; border-bottom: 1px solid {p.DividerSoft}; display: flex; flex-direction: {(layout.IsCompactPhone ? "column" : "row")}; align-items: {(layout.IsCompactPhone ? "flex-start" : "center")}; gap: 22px; width: 100%; box-sizing: border-box;",
+            Style = $"padding: {pad}px; border-radius: {UiDesignTokens.RadiusLg + 8}px; background-color: {p.VellumVeil}; background-image: {p.HeroGradient}; {p.BackdropBlur(10)} border-top: 1px solid {p.DividerSoft}; border-bottom: 1px solid {p.DividerSoft}; display: flex; flex-direction: {(layout.IsCompactPhone ? "column" : "row")}; align-items: {(layout.IsCompactPhone ? "flex-start" : "center")}; gap: 22px; width: 100%; box-sizing: border-box;",
             Children =
             {
                 new ArcLivingFloat
                 {
-                    MotionLevel = ArcMotionLevel.Full,
+                    MotionLevel = decoration,
                     Mode = LivingFloatMode.GentleBob,
                     AmplitudePx = 3f,
                     PeriodSeconds = 5.4,

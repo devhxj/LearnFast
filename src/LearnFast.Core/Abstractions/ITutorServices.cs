@@ -3,6 +3,12 @@ using LearnFast.Contracts.Tutor;
 
 namespace LearnFast.Core.Abstractions;
 
+/// <summary>仅接收用户在独立输入框提交的检索词。实现不持有课程、历史、记忆或模型凭据。</summary>
+public interface ITutorWebSearch
+{
+    Task<IReadOnlyList<TutorWebSourcePayload>> SearchAsync(string query, CancellationToken ct = default);
+}
+
 /// <summary>轻量学习记忆持久化仓储契约（支持 <c>schema_version</c> 防降级与基线哈希校验）。</summary>
 public interface IMemoryStoreRepository
 {
@@ -42,6 +48,8 @@ public sealed record TutorRoleRequest
     public required string CourseId { get; init; }
     public required string CourseOrigin { get; init; }
     public required string UserPrompt { get; init; }
+    public TutorWebSourcePayload? WebSource { get; init; }
+    public bool RequestExercise { get; init; }
     public required Capabilities.CapabilityProfile Capabilities { get; init; }
     public required IReadOnlyList<TutorMessagePayload> History { get; init; }
     public required IReadOnlyList<MemoryEntryPayload> SelectedMemories { get; init; }
@@ -55,6 +63,12 @@ public sealed record TutorRoleRequest
     public int MaxIterations { get; init; } = 6;
     public int MaxOutputTokens { get; init; } = 1600;
     public DateTimeOffset UtcNow { get; init; }
+}
+
+/// <summary>本地脚本化导师可直接消费本次操作和用户输入，不从界面文案、历史或原始资料猜测意图。</summary>
+public interface ITutorTurnContext
+{
+    void BeginTurn(TutorRoleRequest request);
 }
 
 /// <summary>导师审批候选草案（由代理工具产生，永不直接落盘）。</summary>
@@ -134,4 +148,15 @@ public interface ITutorService
         string? layerFilter = null,
         DateTimeOffset? utcNow = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>由用户直接输入的日期或学习记忆只在本地生成审批卡，不把待确认内容交给外部模型。</summary>
+    Task<TutorApprovalRequestPayload?> RequestChangeAsync(string courseId, TutorChangeRequest request,
+        bool untrusted, DateTimeOffset? utcNow = null, CancellationToken cancellationToken = default);
+}
+
+/// <summary>本地明确操作。考试日期与三层学习记忆共用提案、审批、超时处理。</summary>
+public abstract record TutorChangeRequest
+{
+    public sealed record Exam(DateOnly Date) : TutorChangeRequest;
+    public sealed record Memory(string Layer, string Content, string? TopicId = null, DateTimeOffset? ExpiresAtUtc = null) : TutorChangeRequest;
 }

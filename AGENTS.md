@@ -23,21 +23,22 @@
 
 ## Project Structure
 
-LearnFast (Chinese name: 学得快) is a local-first desktop app. It cooks (做熟) raw study materials — handouts, slides, whiteboard photos, PDFs, lecture recordings — into course packs: step-by-step watercolour lessons, FSRS flashcards and mock exams, with every block traceable to a source page or timestamp.
+LearnFast (Chinese name: 学得快) is a local-first desktop app. It turns raw study materials — handouts, slides, whiteboard photos, PDFs, lecture recordings — into course packs: step-by-step watercolour lessons, FSRS flashcards and mock exams, with every block traceable to a source page or timestamp.
 
 `docs/architecture/` is the single source of truth. Its [README](docs/architecture/README.md) gives the reading order, the verified fact baseline and what to take from each reference project; read it and [04](docs/architecture/04-module-architecture-and-boundaries.md) before starting work. The [seven invariants](docs/architecture/01-product-design-and-principles.md#七项不变量) in 01 are checked at every review (gate G3). [docs/workshop/](docs/workshop/2026-12-25-product-planning-workshop.md) records how the plan was discussed; it is a process record and yields to the architecture docs. `docs/research/` holds behaviour-level analyses of reference projects (currently [aula](docs/research/2026-12-25-aula-analysis.md)); they are research material, yield to the architecture docs, and must not contain code, prompts or assets from those projects.
 
-State on 2026-12-26 (M0 Batches A–E offline/probe verification, Phase 1 M1.1–M1.7, Phase 2 M2.1–M2.4, Phase 3 M3.1–M3.2, the Android base, the engineering close-out and the full-repository review implemented; the status table in `README.md` maps each to its report): the git repository is on `main` (remote <https://github.com/devhxj/LearnFast>) with the 8-project `LearnFast.slnx`, `global.json`, `Directory.Build.props`, `Directory.Packages.props` and `nuget.config`. All 239 tests pass (`LearnFast.Tests`: 127, `LearnFast.IntegrationTests`: 112) with 0 build warnings across all 8 projects, and Release `win-x64` NativeAOT + packaging produce `artifacts/dist-win-x64-core` (`LearnFast.exe` 65.06 MB + native DLLs + `LICENSE.txt` + `NOTICE.txt` + `THIRD_PARTY_NOTICES.txt` + `SHA256SUMS.txt`) passing `scripts/verify_publish.cs --dist` with zero `IL/NU/CS/MAAI` warnings and `--smoke-test` 5/5. M1.1–M1.7 cover persistence/DPAPI (plus per-path write lock in `AtomicJsonStore`), Core grading/FSRS-6/Beta/daily-plan/`CourseValidator`, `--ingest-worker` + PDFium + OCR + subtitles + `index.sqlite` hybrid retrieval, 5-protocol LLM client, MAF cook pipeline (`ReuseKey`, Git snapshots, sample course), warm-paper/pine-ink shell with onboarding/settings/dictation seam, ingest review/outline/dual-lane cook monitor, and study/exercise/review/exam/today/search views + release scripts. M2.1–M2.2 add `TutorPayloads`/`MemoryEntryPayload`, `MemorySelectionPolicy`, unified `PromptFenceBuilder` + `TurnTrustState`, `TutorToolRegistry`/`TutorRoleRunner`, `TutorService`, `TutorPageState`/`TutorView` (with `TextArea`/`Input`, streaming buffer, embedded `StudyView` tutor/side-question sidebar), `ThreeWayMergeEngine`, `CourseEditPayloads`/`CourseEditService` (diff preview, overwrite/external double confirm, crash-safe undo transaction recovery), `ICourseHistoryReader` + `GitCourseHistoryService.ListCommits/GetCommitDiff`, `HarnessAgentFactory.CreateIncrementalEditAgent`, `CourseHistoryAndEditView`, and `MainPage` global shortcuts (`Ctrl/⌘+1..5/K/N/,` + review `Space`/`1..4`/`Z` respecting IME/text focus). Open items remain in the reports under [docs/verification/](docs/verification/) (notably: real desktop GUI launch & live LLM streaming/drag polish, building the Android package (its workload is not installed on the development machine), full per-package license texts, wiring the local embedding and reranking models into the app (their weights are downloaded to the git-ignored `models/` and verified), `sherpa-onnx` packaging & live mic WER, real OCR CER, official FSRS-6 JSON vector parity, external API keys, and 200-page paid runs).
+As of 2026-12-28, Linux x64 is the first release target. The [signed v0.1.0 release](docs/verification/linux-0.1.0.md) and [subsequent Linux development checks](docs/verification/linux-development-2026-12-28.md) have different scopes. Use the corresponding report for build results, test counts, timing data and work that still needs a real device, provider or account. The M0 and M1–M3 reports in the README are historical. The solution has seven product projects and two test projects. The Windows and Android paths remain in the tree.
 
 ```
 LearnFast.slnx
 src/
   LearnFast.Contracts/        cross-layer requests, results, event payloads, domain constants
   LearnFast.Core/             service interfaces and pure domain logic: grading, FSRS, expression equivalence, course validator, SVG subset validator, chunker
-  LearnFast.Infrastructure/   files, SQLite, Git, model clients, reading, OCR, retrieval, background jobs, cook-run orchestration
+  LearnFast.Infrastructure/   files, SQLite, Git, model clients, reading, OCR, retrieval, background jobs, course generation orchestration
   LearnFast.Agent/            MAF Harness factory, tool registry, per-role runners, workflow definitions
   LearnFast.UI/               shared UI layer: composition root, language catalogs, UI state, platform seams; targets net11.0 and net11.0-android
-  LearnFast.App/              Windows desktop entry: argument handling, platform dialogs, smoke test, .awaui host
+  LearnFast.App/              Linux and Windows desktop host, command-line modes, platform dialogs and self-checks
+  LearnFast.SpeechWorker/     isolated local speech recognition and synthesis process with its own native runtime
 tests/
   LearnFast.Tests/            unit tests of the domain and contracts
   LearnFast.IntegrationTests/ files, SQLite, Git, checkpoints, end-to-end runs on fake models, AwAUI.Headless UI tests
@@ -52,16 +53,17 @@ models/                    local ONNX models (embedding, reranking, speech recog
 
 ## Local Development
 
-Toolchain: .NET SDK `11.0.100`, target baseline `net11.0`. Run every .NET command from the repository root.
+Use .NET SDK `11.0.101` and target `net11.0`. Run every .NET command from the repository root.
 
 - Restore and build (gate G1): `dotnet restore LearnFast.slnx`, then `dotnet build LearnFast.slnx --no-restore`. No errors, and no new compiler or source-generator warnings. Maintain `LearnFast.slnx` by hand: SDK 11's `dotnet sln add` auto-adds referenced projects and fails if they are also listed explicitly.
 - Run all tests (gate G2, native MTP mode via `global.json`): `dotnet test --solution LearnFast.slnx --no-build`.
+- For Linux x64, publish the speech worker into the application's `speech/` directory and publish the host separately. Follow [the packaging commands](README.md#nativeaot-发布与自检) and [Linux CI](.github/workflows/linux.yml) for notices, ELF checks, archive extraction, both smoke tests and the isolated X11 desktop benchmark.
 - Publish win-x64 NativeAOT and assert artifacts/zero warnings: `dotnet publish src/LearnFast.App/LearnFast.App.csproj -c Release -r win-x64 -o artifacts/win-x64-aot`, then `dotnet run --file scripts/verify_publish.cs -- artifacts/win-x64-aot artifacts/win-x64-aot-publish.log` and `artifacts\win-x64-aot\LearnFast.exe --smoke-test`.
 - Run without a model or a network: set `LEARNFAST_FAKE_AI=1` so the whole app uses the scripted `FakeChatClient`, for demos and self-checks.
-- Local ONNX models are never committed. In development they live in the git-ignored `models/` at the repository root; `models/SHA256SUMS.txt` lists every file (`sha256sum -c SHA256SUMS.txt` inside that directory), and [docs/verification/local-models-report.md](docs/verification/local-models-report.md) records sources, pinned revisions, licences and verification results. The app does not read them yet: the composition root fixes embedding and reranking to disabled and the speech engines are not wired in.
+- Keep optional local weights out of Git. Settings supports verified downloads and offline installation into the data directory. For development, use the ignored `models/` directory and run `sha256sum -c SHA256SUMS.txt` there. See [model sources and verification](docs/verification/local-models-report.md). Embedding and reranking default to disabled. Local speech runs in the separate worker.
 - Release win-x64 publishes `LearnFast.App` with NativeAOT and `IlcInstructionSet=avx2`. The publish log must be free of IL trimming and dynamic-code warnings.
 
-CLI arguments in `src/LearnFast.App/Program.cs`: `--desktop` (default), `--ingest-worker` (Batch A placeholder, protocol due in Batch C), `--smoke-test` (headless offline self-check returning exit code `0`), `--software` (force software rasterizer) and `--devtools`.
+The desktop entry point in `src/LearnFast.App/Program.cs` supports `--desktop` (default), `--ingest-worker` (isolated document reader), `--smoke-test` (offline), `--speech-test` (requires local weights), `--software` (software rasterizer), `--trace-frames` (page transitions) and `--trace-timings` (per-frame timings).
 
 - Do not create or use PowerShell (`.ps1`) scripts for repo tooling, bulk edits, or one-off automation; use file-based C# single-file apps (`dotnet <script>.cs` or `dotnet run --file scripts/Name.cs -- <args>` on .NET SDK 11, placed outside `.csproj` directories) instead, and remove temporary scripts when done.
 

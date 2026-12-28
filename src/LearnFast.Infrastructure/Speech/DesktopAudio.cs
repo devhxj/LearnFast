@@ -38,7 +38,7 @@ public static class DesktopAudio
         private readonly Process _process = Process.Start(new ProcessStartInfo(Record)
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            ArgumentList = { "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", "60" }
+            ArgumentList = { "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", DictationController.MaxRecordingSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) }
         }) ?? throw new IOException("arecord");
 
         public AlsaCapture() => _process.BeginErrorReadLine();

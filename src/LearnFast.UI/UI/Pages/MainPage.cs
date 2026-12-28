@@ -15,6 +15,7 @@ using LearnFast.Contracts.Learning;
 using LearnFast.Contracts.Phase3;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Layout;
+using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Speech;
 
 namespace LearnFast.App.UI.Pages;
@@ -45,42 +46,49 @@ public sealed partial class MainPage : Component
     public const string TabPhase3 = "phase3";
 
     private readonly State<string> _activeTab = new(TabToday);
+    private readonly ScrollFrameSync _scrollFrames = new();
     private readonly State<string> _themeMode = new("warm_paper");
     private readonly State<int> _onboardingStep = new(1);
     private readonly State<string> _statusBanner = new(string.Empty);
     private readonly State<bool> _sampleCourseReady = new(false);
-    private readonly State<string> _selectedProtocol = new("chat_completions");
+    private readonly State<double> _readingHeight = new(UiThemePayload.DefaultLineHeight);
     private readonly State<string> _motionLevel = new("system");
     private readonly State<string> _language = new("system");
     private readonly State<int> _micVersion = new(0);
-    private readonly State<string> _scaleTier = new("compact");
+    private readonly State<string> _scaleTier = new(CourseScaleProfile.Compact.Tier);
     private readonly State<bool> _topicSeedMode = new(false);
     private readonly State<int> _workflowVersion = new(0);
     private readonly State<ViewportMetrics> _viewport = new(ViewportMetrics.DesktopDefault);
     private readonly NavigationHistoryStack _navHistory = new(TabToday);
 
     private DesktopAppRuntime? _runtime;
-    private CookOutlinePayload? _editableOutline;
+    public OutlineEditorState? OutlineEditor { get; private set; }
     private FsrsFitResultPayload? _liveFsrsFit;
     private bool _studyTutorSidebarOpen;
     private bool _initialized;
 
     public bool SoftwareMode { get; init; }
+    /// <summary>宿主可单独关闭高成本的背景取样，保留硬件合成、装饰动效和课件播放。</summary>
+    public bool AllowBackdropBlur { get; init; } = true;
     public bool SystemPrefersReducedMotion { get; init; }
+    private AwAUI.Platform.IReducedMotionPreference? _systemMotion;
+    private ArcMotionLevel CurrentMotion => ArcMotionPolicy.Resolve(
+        _motionLevel.Value, SystemPrefersReducedMotion || _systemMotion?.PrefersReducedMotion == true);
+    private ArcMotionLevel DecorationMotion => ArcMotionPolicy.Decorations(_motionLevel.Value, CurrentMotion, SoftwareMode);
     public DesktopAppRuntime? Runtime { get; init; }
     public ViewportMetrics Viewport { get; init; } = ViewportMetrics.DesktopDefault;
     public string InitialTab { get; init; } = TabToday;
     public string InitialThemeMode { get; init; } = "warm_paper";
     public string? InitialLanguage { get; init; }
-    public IngestReviewState? IngestState { get => _review ?? field; init; }
+    public IngestReviewState? IngestState { get => _attachment?.Review ?? _review ?? field; init; }
     public CookOutlinePayload? InitialOutline { get; init; }
     public CookPanelState? CookState { get => _panel ?? field; init; }
     public StudyPageState? StudyState { get => _course?.Study ?? field; init; }
     public ReviewSessionState? ReviewState { get => _course?.Review ?? field; init; }
     public ExamSessionState? ExamState { get => _course?.Exam ?? field; init; }
     public TutorPageState? TutorState { get => _course?.Tutor ?? field; init; }
-    public IReadOnlyList<CourseEditPlanPayload>? EditPlans { get; init; }
-    public IReadOnlyList<CourseCommitSummaryPayload>? CommitHistory { get; init; }
+    public IReadOnlyList<CourseEditPlanPayload>? EditPlans { get => _plans ?? field; init; }
+    public IReadOnlyList<CourseCommitSummaryPayload>? CommitHistory { get => _history ?? field; init; }
     public CourseCommitDiffPayload? SelectedCommitDiff { get; init; }
     public IReadOnlyList<MistakeBookViewItemPayload>? MistakeItems { get => _course?.Mistakes(DateTimeOffset.UtcNow) ?? field; init; }
     public LearningStatsPayload? StatsSnapshot { get => _stats ?? field; init; }
@@ -88,26 +96,61 @@ public sealed partial class MainPage : Component
     public IReadOnlyList<CalendarEventPayload>? CalendarEvents { get => _calendar ?? field; init; }
     public FsrsFitResultPayload? FsrsFitResult { get; init; }
     public DailyPlanPayload? TodayPlan { get => _plan ?? field; init; }
-    public IReadOnlyList<RetrievalHit>? SearchHits { get => _hits ?? field; init; }
+    public IReadOnlyList<RetrievalHit>? SearchHits { get => _matches?.Sources ?? field; init; }
     public Action<string>? OnOpenReadyTopic { get; init; }
     public Action<string>? OnWindowTitleChanged { get; init; }
+    /// <summary>宿主按需记录课程库加载后的首个实际呈现帧及切页帧。回调仅含页面标识与课程数。</summary>
+    public Action<string, int>? OnPagePresented { get; init; }
+    private bool _libraryLoaded;
+    private (string Tab, int Courses)? _builtPage;
+    private string? _presentedTab;
 
     public string ActiveTabId => _activeTab.Value;
     public bool CanGoBack => _navHistory.CanGoBack || _activeTab.Value != TabToday;
     public AdaptiveLayoutProfile CurrentLayout => AdaptiveLayoutProfile.Resolve(_viewport.Value);
 
+    private void LeavePage()
+    {
+        StopReading();
+        LeaveInput();
+        CancelMaterialRead();
+        _searching?.Cancel();
+        if (_activeTab.Value is TabSettings or TabOnboarding)
+        {
+            LeaveModels();
+            LeaveSpeech();
+        }
+        if (_activeTab.Value == TabSettings)
+        {
+            _retrievalRequest?.Cancel();
+            _embeddingDraft = null;
+            _rerankDraft = null;
+            _retrievalFeedback = null;
+        }
+        if (_activeTab.Value == TabIngestReview) IngestState?.DiscardRecognition();
+        if (_activeTab.Value == TabOutline) OutlineEditor?.Cover.Cancel();
+        if (_activeTab.Value == TabStudy && _studySeconds > 0) SaveStudy();
+        if (_activeTab.Value is TabStudy or TabTutor) CloseTutorInput();
+    }
+
     /// <summary>切换到目标页面并记录到跨平台导航返回栈。</summary>
     public void NavigateTo(string tabId)
     {
         EnsureInitializedFromProps();
+        if (_dataTask is not null) return;
         if (string.IsNullOrWhiteSpace(tabId))
         {
             return;
         }
 
-        if (_activeTab.Value != tabId) { _capture?.Finish(); _keyHeld = false; _undoCorrection = null; }
-        if (_activeTab.Value == TabStudy && _studySeconds > 0) SaveStudy();
+        if (_activeTab.Value != tabId) LeavePage();
+        if (tabId == TabSearch)
+        {
+            _searchFocus++;
+            _workflowVersion.Value++;
+        }
         if (tabId != TabCourseEdit) _confirmPlan = null;
+        else LoadEditHistory();
         if (tabId is TabStats or TabToday && _course is not null) RefreshPlan();
         _navHistory.Push(tabId);
         _activeTab.Value = tabId;
@@ -120,6 +163,11 @@ public sealed partial class MainPage : Component
     public bool HandleBackNavigation()
     {
         EnsureInitializedFromProps();
+        if (_dataTask is not null)
+        {
+            CloseDataTask();
+            return true;
+        }
 
         if (_activeTab.Value == TabStudy && StudyState is { ActiveCitationId: not null })
         {
@@ -130,6 +178,8 @@ public sealed partial class MainPage : Component
 
         if (_activeTab.Value == TabStudy && _studyTutorSidebarOpen)
         {
+            LeaveInput();
+            CloseTutorInput();
             _studyTutorSidebarOpen = false;
             _workflowVersion.Value++;
             return true;
@@ -144,14 +194,19 @@ public sealed partial class MainPage : Component
 
         if (_navHistory.TryPop(out var previous))
         {
+            LeavePage();
             _activeTab.Value = previous;
+            if (previous == TabCourseEdit) LoadEditHistory();
+            if (previous is TabStats or TabToday && _course is not null) RefreshPlan();
             return true;
         }
 
         if (_activeTab.Value != TabToday)
         {
+            LeavePage();
             _navHistory.ResetTo(TabToday);
             _activeTab.Value = TabToday;
+            if (_course is not null) RefreshPlan();
             return true;
         }
 
@@ -172,14 +227,22 @@ public sealed partial class MainPage : Component
     /// <remarks>
     /// 当输入框处于输入法组字（<c>IsComposing</c>）或当前焦点在文本框内时，单键复习快捷键不会抢占按键。
     /// </remarks>
-    public bool HandleShortcut(string key, bool primaryModifier, bool isComposing = false, bool focusInTextInput = false)
+    public bool HandleShortcut(string key, bool primaryModifier, bool isComposing = false, bool focusInTextInput = false, bool alt = false)
     {
-        if (isComposing || string.IsNullOrEmpty(key))
+        if (_dataTask is not null || isComposing || string.IsNullOrEmpty(key))
         {
             return false;
         }
 
-        if (!primaryModifier && key.Equals(_runtime?.AsrConfig.Hotkey, StringComparison.OrdinalIgnoreCase) && GetTarget() is not null)
+        if (alt)
+        {
+            if (primaryModifier || _activeTab.Value != TabExam || ExamState is not { InProgress: true } exam
+                || key is not ("ArrowLeft" or "ArrowRight")) return false;
+            if (exam.SelectQuestion(exam.CurrentIndex + (key == "ArrowLeft" ? -1 : 1))) SaveExam();
+            return true;
+        }
+        if (!primaryModifier && _runtime?.AsrConfig is { ProviderType: not "disabled" } input &&
+            key.Equals(input.Hotkey, StringComparison.OrdinalIgnoreCase) && CaptureDictationTarget() is not null)
         {
             if (!_keyHeld) { _keyHeld = true; RunUiAction(DictateAsync); }
             return true;
@@ -227,7 +290,7 @@ public sealed partial class MainPage : Component
         if (key.Length == 1)
         {
             var ch = char.ToLowerInvariant(key[0]);
-            if (ch is >= '1' and <= '4')
+            if (ch is >= '1' and <= '4' && ReviewState.ShowingBack)
             {
                 ReviewCard(ch - '0');
                 return true;
@@ -252,7 +315,8 @@ public sealed partial class MainPage : Component
 
         _initialized = true;
         _runtime = Runtime;
-        _editableOutline = InitialOutline;
+        if (InitialOutline is not null)
+            OutlineEditor = new(InitialOutline, null, CourseScaleProfile.Resolve(_scaleTier.Value), IngestState?.Sources ?? [], _runtime?.Validator);
         _viewport.Value = Viewport;
         _navHistory.ResetTo(InitialTab);
         _activeTab.Value = InitialTab;
@@ -264,12 +328,16 @@ public sealed partial class MainPage : Component
         _themeMode.Value = Runtime?.Theme.Mode is { Length: > 0 } m && InitialThemeMode == "warm_paper" ? m : InitialThemeMode;
         _onboardingStep.Value = Runtime?.Onboarding.CurrentStep ?? 1;
         _sampleCourseReady.Value = Runtime?.Onboarding.SampleCourseCopied ?? false;
-        _selectedProtocol.Value = Runtime?.LlmConfig.Protocol ?? "chat_completions";
-        _endpoint = Runtime?.LlmConfig.Endpoint ?? string.Empty;
-        _model = Runtime?.LlmConfig.Model ?? string.Empty;
-        if (Runtime is not null) LoadPrices(Runtime.LlmConfig);
+        _readingHeight.Value = UiDesignTokens.ResolveReadingHeight(Runtime?.Theme.LineHeight ?? UiThemePayload.DefaultLineHeight);
         _motionLevel.Value = Runtime?.Theme.MotionLevel ?? "system";
         _language.Value = InitialLanguage ?? Runtime?.Theme.Language ?? LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System;
+    }
+
+    private void OnShortcut(KeyEvent ev)
+    {
+        if (HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement,
+                ev.Modifiers.HasFlag(AwAUI.Platform.KeyModifiers.Alt)))
+            ev.PreventDefault();
     }
 
     protected override void OnMount()
@@ -279,6 +347,16 @@ public sealed partial class MainPage : Component
         EnsureInitializedFromProps();
         if (Root is { } root && !Viewport.IsTouchPrimary)
             root.LayoutCompleted += OnDesktopLayout;
+        if (Root?.Host is { } host)
+        {
+            host.FrameCompleted += OnCompletedFrame;
+            _systemMotion = host.Window.GetFeature<AwAUI.Platform.IReducedMotionPreference>();
+            if (_systemMotion is not null)
+            {
+                _systemMotion.PrefersReducedMotionChanged += OnSystemMotionChanged;
+                if (_systemMotion.PrefersReducedMotion) OnSystemMotionChanged(true);
+            }
+        }
         if (_runtime is not null)
         {
             if (string.IsNullOrWhiteSpace(InitialLanguage)) SyncHostWindowTitle();
@@ -286,6 +364,21 @@ public sealed partial class MainPage : Component
             if (_dispatcher is not null) StartClock();
             RunUiAction(LoadLibraryAsync);
         }
+    }
+
+    private void OnSystemMotionChanged(bool reduced)
+    {
+        // AwAUI 为 CSS 处理系统偏好。课件播放与 Arc 装饰由应用驱动，需同步重建。
+        if (_motionLevel.Value == "system") Invalidate();
+    }
+
+    private void OnCompletedFrame(UIHost host)
+    {
+        _scrollFrames.Update(host);
+        // 首次 Mount 只完成布局。仅统计课程库读完、页面已重建且渲染目标确实接收了输出的帧。
+        if (!host.LastFrame.Rendered || _builtPage is not { } page || _presentedTab == page.Tab) return;
+        _presentedTab = page.Tab;
+        OnPagePresented?.Invoke(page.Tab, page.Courses);
     }
 
     private void OnDesktopLayout(UIRoot root)
@@ -306,14 +399,18 @@ public sealed partial class MainPage : Component
         LearnFastStyleSheet.EnsureRegistered();
         EnsureInitializedFromProps();
         using var cultureScope = !string.IsNullOrWhiteSpace(InitialLanguage) ? AppStrings.PushScopedCulture(_language.Value) : null;
-        var palette = ThemePalette.Resolve(_themeMode.Value);
+        var palette = ThemePalette.Resolve(_themeMode.Value, disableBlur: SoftwareMode || !AllowBackdropBlur);
         var layout = AdaptiveLayoutProfile.Resolve(_viewport.Value);
-        var motionLevel = ArcMotionPolicy.Resolve(_motionLevel.Value, SystemPrefersReducedMotion);
+        if (_dataTask is { } dataTask) return BuildDataDialog(palette, layout, dataTask);
+        var motionLevel = CurrentMotion;
+        var decoration = DecorationMotion;
         var rootClass = ArcMotionPolicy.RootClassFor(motionLevel, palette.IsDark);
         var tab = _activeTab.Value;
+        if (_libraryLoaded && OnPagePresented is not null) _builtPage = (tab, _library.Count);
         var spring = SpringSpec.FromVisual(0.28, 0.15);
 
-        var body = tab switch
+        var body = _materialRead is not null || (_savingAttachment && tab == TabIngestReview)
+            ? BuildReadProgress(palette, layout) : tab switch
         {
             TabSettings => BuildSettingsView(palette, layout),
             TabOnboarding => BuildOnboardingView(palette, layout),
@@ -322,23 +419,42 @@ public sealed partial class MainPage : Component
             TabCookPanel => BuildCookPanel(palette, layout),
             TabStudy => BuildStudy(palette, layout, motionLevel),
             TabSearch => new GlobalSearchView { Hits = SearchHits ?? [], Palette = palette, Layout = layout,
-                QueryText = _query.Value, OnQueryChanged = s => _query.Value = s, OnSearchSubmit = text => RunUiAction(() => SearchAsync(text)) },
+                SourceReader = _runtime?.Ingest, Content = _matches?.Content ?? [], Skipped = _matches?.SkippedFiles ?? 0,
+                Searching = _searching is not null, HasSearched = _matches is not null, FocusRequest = _searchFocus,
+                OnOpen = item => RunUiAction(() => OpenCourseAsync(item.CourseId, TabStudy, item.TopicId, item.LessonId, item.StepIndex)),
+                QueryText = _query.Value, OnQueryChanged = ChangeSearchQuery, OnSearchSubmit = text => RunUiAction(() => SearchAsync(text)) },
             TabCourseEdit => new CourseHistoryAndEditView
             {
                 Palette = palette,
                 Layout = layout,
-                Plans = _plans ?? EditPlans ?? [],
-                Commits = _history ?? CommitHistory ?? [],
+                Plans = EditPlans ?? [],
+                Commits = CommitHistory ?? [],
                 SelectedDiff = _diff ?? SelectedCommitDiff,
                 LastUndoConflicts = _conflicts,
+                Instruction = _editInstruction.Value,
+                OnInstructionChanged = ChangeInstruction,
+                Topics = _course?.Topics ?? [],
+                Manifest = _course?.Manifest ?? StudyState?.Manifest,
+                DefaultTopicId = StudyState?.Topic.TopicId ?? _course?.Tutor.ActiveTopicId,
+                DefaultLessonId = StudyState?.Lesson.Id,
+                LocalRules = _runtime?.UseLocalEditRules == true,
+                Busy = _planningCourse is not null && _planningCourse == _course,
+                ConfirmingPlanId = _confirmPlan?.PlanId,
+                OnOperationChanged = LeaveInput,
                 OnCreatePlan = CreatePlan,
                 OnApplyPlan = ApplyPlan,
                 OnUndoPlan = id => ChangePlan(id, true),
                 OnAbandonPlan = id => ChangePlan(id, false),
                 OnSelectCommit = SelectCommit
             },
-            TabMistakes => new MistakeBookView { Mistakes = MistakeItems ?? [], Palette = palette, Layout = layout,
-                OnRetryExercise = id => Practice(_course?.Topics.SelectMany(t => t.Exercises).Where(e => e.Id == id)) },
+            TabMistakes => new MistakeBookView
+            {
+                Mistakes = MistakeItems ?? [], Palette = palette, Layout = layout,
+                Topics = _course?.Manifest.Topics ?? [], TopicFilter = _mistakeTopic,
+                OnChangeTopicFilter = id => { _mistakeTopic = id; _workflowVersion.Value++; },
+                OnRetryExercise = id => Practice(_course?.RetryQuestions(DateTimeOffset.UtcNow, exerciseId: id), StudyActivity.Mistakes),
+                OnRetryDue = () => Practice(_course?.RetryQuestions(DateTimeOffset.UtcNow, _mistakeTopic), StudyActivity.Mistakes)
+            },
             TabStats => new LearningStatsView
             {
                 Stats = StatsSnapshot ?? new LearningStatsPayload(0, 0, 0, 0, 0, [], []),
@@ -352,7 +468,7 @@ public sealed partial class MainPage : Component
                 Layout = layout,
                 StatusMessage = _statusBanner.Value,
                 OnSaveProvider = SaveProvider,
-                OnGenerate = _runtime?.BuildCapabilitySnapshot().ImageGenerationAvailable == true
+                OnGenerate = _runtime?.BuildVisualCapabilities().ImageGenerationAvailable == true
                     ? prompt => RunUiAction(() => GenerateIllustrationAsync(prompt)) : null,
                 OnToggleEnhancer = ToggleEnhancer,
                 OnToggleConsent = ToggleEnhancerConsent,
@@ -367,6 +483,7 @@ public sealed partial class MainPage : Component
                 Layout = layout,
                 CalendarEvents = CalendarEvents ?? [],
                 FitResult = _liveFsrsFit ?? FsrsFitResult,
+                PersonalDecay = ReviewState?.PersonalDecay,
                 StatusMessage = _statusBanner.Value,
                 OnBrowseLms = LearnFast.Infrastructure.Lms.DesktopSchoolBrowser.Available
                     ? (platform, url) => RunUiAction(() => SyncLmsAsync(platform, url, interactive: true)) : null,
@@ -374,21 +491,26 @@ public sealed partial class MainPage : Component
                 OnExportIcs = () => RunUiAction(ExportIcsAsync),
                 OnExportMarkdown = () => RunUiAction(ExportMarkdownAsync),
                 OnExportExam = () => RunUiAction(ExportExamHtmlAsync),
-                OnExportAnki = () => RunUiAction(ExportAnkiCsvAsync),
+                OnExportCsv = () => RunUiAction(() => ExportCardsAsync(anki: false)),
+                OnExportAnki = () => RunUiAction(() => ExportCardsAsync(anki: true)),
                 OnImportCsv = () => RunUiAction(ImportCsvAsync),
                 OnFitFsrs = () => RunUiAction(FitFsrsWeightsAsync),
                 OnResetFsrs = ResetFsrsWeights
             },
-            TabCourses => BuildCoursesView(palette, layout, motionLevel),
-            TabReview => BuildReview(palette, layout, motionLevel),
+            TabCourses => BuildCoursesView(palette, layout, decoration),
+            TabReview => BuildReview(palette, layout, motionLevel, decoration),
             TabExam => BuildExam(palette, layout),
             TabTutor => BuildTutor(palette, layout),
-            _ => BuildTodayView(palette, layout, spring, motionLevel)
+            _ => BuildTodayView(palette, layout, spring, decoration)
         };
 
+        // 同一页按属性更新，切页才重建内容。可变会话按 Revision 通知视图刷新，
+        // 替换会话对象时则由 init 属性使旧页卸载，避免跨课程继承选区和输入状态。
+        body.Key = tab;
         var stagedBody = new ArcSpringStage
         {
             TransitionKey = tab,
+            IsPage = true,
             MotionLevel = motionLevel,
             SpringPreset = ArcSpring.Morph,
             SlideDistancePx = 10f,
@@ -396,7 +518,12 @@ public sealed partial class MainPage : Component
         };
 
         var safe = layout.SafeArea;
-        var rootBaseStyle = $"position: relative; height: 100%; width: 100%; background-color: {palette.Paper}; background-image: {palette.CanvasGradient}; color: {palette.Ink}; overflow: hidden; box-sizing: border-box;";
+        // 水彩纸面本身不透明并覆盖整个视口。再填一层纯色会让全屏重绘多写一次每个像素。
+        var rootBaseStyle = $"position: relative; height: 100%; width: 100%; color: {palette.Ink}; scrollbar-color: {palette.MutedInk} {palette.Paper}; overflow: hidden; box-sizing: border-box;";
+        var backdrop = new WatercolorAtmosphereBackdrop
+        {
+            Palette = palette, MotionLevel = decoration, SoftwareMode = SoftwareMode
+        };
 
         if (layout.NavigationChrome == NavigationChromeKind.BottomBar)
         {
@@ -406,16 +533,16 @@ public sealed partial class MainPage : Component
                 Class = rootClass, TabIndex = -1,
                 Style = rootBaseStyle,
                 OnKeyUpCapture = ev => ReleaseKey(ev.Key),
-                OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
+                OnKeyDown = OnShortcut,
                 Children =
                 {
-                    new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = motionLevel },
+                    backdrop,
                     new Div
                     {
                         Style = "position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; width: 100%; overflow: hidden;",
                         Children =
                         {
-                            BuildPhoneTopHeader(palette, layout, tab, motionLevel),
+                            BuildPhoneTopHeader(palette, layout, tab, decoration),
                             new Div
                             {
                                 Style = $"flex: 1; min-height: 0; overflow-y: auto; width: 100%; box-sizing: border-box; padding: {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Left)}px;",
@@ -447,16 +574,16 @@ public sealed partial class MainPage : Component
                 Class = rootClass, TabIndex = -1,
                 Style = rootBaseStyle,
                 OnKeyUpCapture = ev => ReleaseKey(ev.Key),
-                OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
+                OnKeyDown = OnShortcut,
                 Children =
                 {
-                    new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = motionLevel },
+                    backdrop,
                     new Div
                     {
                         Style = "position: relative; z-index: 1; display: flex; flex-direction: row; height: 100%; width: 100%; overflow: hidden;",
                         Children =
                         {
-                            BuildTabletNavigationRail(palette, layout, tab, motionLevel),
+                            BuildTabletNavigationRail(palette, layout, tab, decoration),
                             new Div
                             {
                                 Style = $"flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; padding: {(int)(layout.ContentPaddingVerticalPx + safe.Top)}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {(int)(layout.ContentPaddingVerticalPx + safe.EffectiveBottom)}px {layout.ContentPaddingHorizontalPx}px;",
@@ -484,16 +611,16 @@ public sealed partial class MainPage : Component
             Class = rootClass, TabIndex = -1,
             Style = rootBaseStyle,
             OnKeyUpCapture = ev => ReleaseKey(ev.Key),
-                OnKeyDown = ev => HandleShortcut(ev.Key, ev.HasPrimaryModifier, ev.IsComposing, ev.Target is InputElement),
+            OnKeyDown = OnShortcut,
             Children =
             {
-                new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = motionLevel },
+                backdrop,
                 new Div
                 {
                     Style = "position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; width: 100%; overflow: hidden;",
                     Children =
                     {
-                        BuildTopBar(palette, layout, tab, motionLevel),
+                        BuildTopBar(palette, layout, tab, decoration),
                         new Div
                         {
                             Style = "flex: 1; min-height: 0; overflow-y: auto; width: 100%; box-sizing: border-box; padding: 24px 32px;",
@@ -521,7 +648,7 @@ public sealed partial class MainPage : Component
         var safe = layout.SafeArea;
         var bar = new Div
         {
-            Style = $"flex-shrink: 0; min-height: {(int)(UiDesignTokens.PhoneHeaderHeightPx + safe.Top)}px; display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: {(int)(8 + safe.Top)}px {(int)(12 + safe.Right)}px 8px {(int)(12 + safe.Left)}px; background-color: {p.ChromeGlass}; backdrop-filter: blur(14px); border-bottom: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowChrome}; gap: 8px; box-sizing: border-box;"
+            Style = $"flex-shrink: 0; min-height: {(int)(UiDesignTokens.PhoneHeaderHeightPx + safe.Top)}px; display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: {(int)(8 + safe.Top)}px {(int)(12 + safe.Right)}px 8px {(int)(12 + safe.Left)}px; background-color: {p.ChromeGlass}; {p.BackdropBlur(14)} border-bottom: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowChrome}; gap: 8px; box-sizing: border-box;"
         };
         var titleLeft = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0;" };
         if (_navHistory.CanGoBack)
@@ -564,7 +691,7 @@ public sealed partial class MainPage : Component
 
         var bar = new Div
         {
-            Style = $"flex-shrink: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 4px {(int)safe.Right}px {(int)(4 + safe.EffectiveBottom)}px {(int)safe.Left}px; background-color: {p.ChromeGlass}; backdrop-filter: blur(14px); border-top: 1px solid {p.BorderSoft}; box-shadow: 0 -4px 18px rgba(100, 78, 42, 0.06); gap: 4px; box-sizing: border-box;"
+            Style = $"flex-shrink: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 4px {(int)safe.Right}px {(int)(4 + safe.EffectiveBottom)}px {(int)safe.Left}px; background-color: {p.ChromeGlass}; {p.BackdropBlur(14)} border-top: 1px solid {p.BorderSoft}; box-shadow: 0 -4px 18px rgba(100, 78, 42, 0.06); gap: 4px; box-sizing: border-box;"
         };
 
         foreach (var (id, label, icon, accent) in navItems)
@@ -604,7 +731,7 @@ public sealed partial class MainPage : Component
 
         var rail = new Div
         {
-            Style = $"flex-shrink: 0; width: {(int)(UiDesignTokens.TabletRailWidthPx + safe.Left)}px; padding: {(int)(14 + safe.Top)}px 8px {(int)(14 + safe.EffectiveBottom)}px {(int)(8 + safe.Left)}px; background-color: {p.ChromeGlass}; backdrop-filter: blur(14px); border-right: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowChrome}; display: flex; flex-direction: column; justify-content: space-between; align-items: stretch; gap: 12px; box-sizing: border-box;"
+            Style = $"flex-shrink: 0; width: {(int)(UiDesignTokens.TabletRailWidthPx + safe.Left)}px; padding: {(int)(14 + safe.Top)}px 8px {(int)(14 + safe.EffectiveBottom)}px {(int)(8 + safe.Left)}px; background-color: {p.ChromeGlass}; {p.BackdropBlur(14)} border-right: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowChrome}; display: flex; flex-direction: column; justify-content: space-between; align-items: stretch; gap: 12px; box-sizing: border-box;"
         };
 
         var top = new Div { Style = "display: flex; flex-direction: column; align-items: stretch; gap: 6px;" };
@@ -808,12 +935,13 @@ public sealed partial class MainPage : Component
                     Style = "display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0;",
                     Children =
                     {
-                        new Text(_sampleCourseReady.Value ? AppStrings.Get("courses.sample_ready") : AppStrings.Get("courses.empty_title"))
+                        new Text(AppStrings.Get(_sampleCourseReady.Value ? "courses.sample_ready" :
+                            _library.Count > 0 ? "courses.sample_title" : "courses.empty_title"))
                         {
                             Style = $"font-size: {(layout.IsCompactPhone ? 16 : 19)}px; font-weight: 700; color: {p.Ink};"
                         },
                         WatercolorIllustrations.StarRow(p, filledCount: 4, totalCount: 5, starSizePx: 15),
-                        new Text(AppStrings.Get("courses.empty_desc"))
+                        new Text(AppStrings.Get(_library.Count == 0 ? "courses.empty_desc" : "courses.sample_desc"))
                         {
                             Style = $"font-size: 13px; color: {p.MutedInk}; line-height: 1.45;"
                         }
@@ -836,7 +964,7 @@ public sealed partial class MainPage : Component
         sampleCard.Children.Add(coverActions);
         wrap.Children.Add(sampleCard);
 
-        // 1. 三步制作流程（去外框卡片，直接轻透浮于画卷之上，告别盒中套盒）
+        // 1. 生成课程的三个步骤（去外框卡片，直接轻透浮于画卷之上，告别盒中套盒）
         var flowCols = layout.IsCompactPhone ? 1 : 3;
         wrap.Children.Add(new Div
         {
@@ -888,7 +1016,7 @@ public sealed partial class MainPage : Component
         var tile = new Div
         {
             Class = "lf-interactive-card",
-            Style = $"min-height: {minH}px; padding: 13px 15px; border-radius: 16px; background-color: {p.CardGlass}; backdrop-filter: blur(12px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; cursor: pointer; display: flex; flex-direction: row; align-items: center; gap: 12px; box-sizing: border-box;",
+            Style = $"min-height: {minH}px; padding: 13px 15px; border-radius: 16px; background-color: {p.CardGlass}; {p.BackdropBlur(12)} border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; cursor: pointer; display: flex; flex-direction: row; align-items: center; gap: 12px; box-sizing: border-box;",
             OnClick = _ => onClick()
         };
 
@@ -914,14 +1042,21 @@ public sealed partial class MainPage : Component
         var state = IngestState ?? new IngestReviewState([]);
         return new IngestReviewView
         {
-            ReviewState = state,
+            Revision = _workflowVersion.Value,
+            Key = state, ReviewState = state,
+            SourceReader = _runtime?.Ingest,
+            CourseId = ReviewCourseId,
+            AttachmentTitle = _attachment?.Course.Title,
+            OnDiscardAttachment = () => { DiscardAttachment(); NavigateTo(TabShare); },
             Palette = p,
             Layout = layout,
             OnStateChanged = () => _workflowVersion.Value++,
-            OnProceedToOutline = () => RunUiAction(() => RunCookAsync(false)),
-            OnVisionPage = _runtime?.BuildCapabilitySnapshot().VisionAvailable == true
-                ? (source, number) => RunUiAction(() => RecognizePageAsync(source, number, vision: true)) : null,
-            OnReOcrPage = (srcId, pageNo) => RunUiAction(() => RecognizePageAsync(srcId, pageNo))
+            OnProceedToOutline = () => RunUiAction(() => _attachment is null ? RunCookAsync(false) : SaveCourseAudioAsync()),
+            OnVisionPage = _runtime?.BuildVisualCapabilities().VisionAvailable == true
+                ? (source, number, target) => RunUiAction(() => RecognizePageAsync(source, number, RecognitionMethod.Vision, target)) : null,
+            OnProofreadPage = _runtime is { } runtime && runtime.HasTextModel
+                ? (source, number, target) => RunUiAction(() => RecognizePageAsync(source, number, RecognitionMethod.Proofread, target)) : null,
+            OnReOcrPage = (srcId, pageNo) => RunUiAction(() => RecognizePageAsync(srcId, pageNo, RecognitionMethod.Local))
         };
     }
 
@@ -934,27 +1069,41 @@ public sealed partial class MainPage : Component
             Layout = layout,
             ScaleTier = _scaleTier.Value,
             TopicSeedMode = _topicSeedMode.Value,
+            ExamDate = _examDateInput,
+            OnExamDateChanged = text => _examDateInput = text,
+            TargetDifficulty = _targetDifficulty,
+            OnSelectDifficulty = value => { _targetDifficulty = value; _workflowVersion.Value++; },
             SeedText = _seed,
-            OnSeedChanged = text => _seed = text,
-            Files = _files,
+            PastedText = _usePaste ? _pasted : null,
+            WebAddress = _useWeb ? _webAddress : null,
+            OnPasteChanged = value => _pasted = value,
+            OnWebChanged = value => _webAddress = value,
+            OnTogglePaste = () => { _usePaste = !_usePaste; _workflowVersion.Value++; },
+            OnToggleWeb = () => { _useWeb = !_useWeb; _workflowVersion.Value++; },
+            OnSeedChanged = text => { if (_seed != text) _textRevision++; _seed = text; },
+            Files = _files.ToArray(),
+            Reading = MaterialsBusy,
             OnAddFile = () => RunUiAction(PickMaterialAsync),
+            OnDropFiles = files => { foreach (var file in files) AddFile(file); },
             OnRemoveFile = path => { _files.Remove(path); _workflowVersion.Value++; },
-            Outline = includeOutline ? _editableOutline : null,
+            Editor = includeOutline ? OutlineEditor : null,
+            OnGenerateCover = includeOutline && _runtime?.BuildVisualCapabilities().ImageGenerationAvailable == true
+                ? draft => RunUiAction(() => GenerateCoverAsync(draft)) : null,
+            CourseId = _draftCourseId, SourceReader = _runtime?.Ingest, Revision = _workflowVersion.Value,
+            OnEdit = () => _workflowVersion.Value++,
+            OnReplan = () => RunUiAction(() => RunCookAsync(false)),
             InputPricePerMillion = _runtime?.LlmConfig.InputPricePerMillion,
             OutputPricePerMillion = _runtime?.LlmConfig.OutputPricePerMillion,
-            OnSelectScale = tier => _scaleTier.Value = tier,
-            OnToggleSeedMode = seed => _topicSeedMode.Value = seed,
+            OnSelectScale = tier =>
+            {
+                if (_scaleTier.Value != tier) OutlineEditor?.Cover.Cancel();
+                _scaleTier.Value = tier;
+            },
+            OnToggleSeedMode = seed => { if (_topicSeedMode.Value != seed) LeaveInput(); _topicSeedMode.Value = seed; },
             OnCapturePhoto = _runtime?.MediaCapture.IsCameraCaptureAvailable == true ? () => RunUiAction(CapturePhotoForCourseAsync) : null,
             OnProceedToReview = () => RunUiAction(() => PrepareMaterialsAsync(_topicSeedMode.Value ? _seed : null,
-                _topicSeedMode.Value ? [] : _files.ToArray())),
-            OnAdjustTopicWeight = (topicId, delta) =>
-            {
-                if (_editableOutline is null) return;
-                var topics = _editableOutline.Topics.Select(t =>
-                    t.Id == topicId ? t with { Weight = Math.Clamp(t.Weight + delta, 1, 10) } : t).ToList();
-                _editableOutline = _editableOutline with { Topics = topics };
-                _workflowVersion.Value++;
-            },
+                _topicSeedMode.Value ? [] : _files.ToArray(), _examDateInput, _topicSeedMode.Value ? _targetDifficulty : null,
+                !_topicSeedMode.Value && _usePaste ? _pasted : null, !_topicSeedMode.Value && _useWeb ? _webAddress : null)),
             OnApproveOutlineAndCook = () => RunUiAction(() => RunCookAsync(true))
         };
     }
@@ -962,9 +1111,15 @@ public sealed partial class MainPage : Component
     private Node BuildCookPanel(ThemePalette p, AdaptiveLayoutProfile layout)
     {
         _ = _workflowVersion.Value;
-        var state = CookState ?? new CookPanelState();
+        if (CookState is not { } state)
+            return BuildEmptyCard(p, AppStrings.Get("cook.title"), AppStrings.Get("cook.empty"),
+                AppStrings.Get("nav.new_course"), () => NavigateTo(TabNewCourse));
+        if (!state.IsRunning && state.EndReason is null)
+            return BuildEmptyCard(p, AppStrings.Get("cook.title"), AppStrings.Get("ingest.blocked_hint"),
+                AppStrings.Get("ingest.title"), () => NavigateTo(TabIngestReview));
         return new CookMonitorView
         {
+            Revision = _workflowVersion.Value,
             PanelState = state,
             Palette = p,
             Layout = layout,
@@ -978,7 +1133,8 @@ public sealed partial class MainPage : Component
                 }
             },
             OnPause = () => StopCook(true),
-            OnResume = () => RunUiAction(() => RunCookAsync(_outlineApproved)),
+            OnResume = () => { if (state.CanResume) RunUiAction(() => RunCookAsync(_outlineApproved)); },
+            OnReviewOutline = () => NavigateTo(TabOutline),
             OnCancel = () => StopCook(false),
             OnChangeConcurrency = c => { state.MaxWriteConcurrency = c; Volatile.Write(ref _concurrency, c); _workflowVersion.Value++; },
             OnResolvePending = id => { state.ResolvePendingItem(id); _workflowVersion.Value++; }
@@ -988,6 +1144,15 @@ public sealed partial class MainPage : Component
     private Node BuildStudy(ThemePalette p, AdaptiveLayoutProfile layout, ArcMotionLevel motionLevel)
     {
         _ = _workflowVersion.Value;
+        if (_course is { } course && (course.Activity != StudyActivity.Lesson || course.Study is null))
+            return new StudyActivityView
+            {
+                Key = (course, course.Activity), Revision = _workflowVersion.Value, Course = course, Palette = p,
+                SourceReader = _runtime?.Ingest, Layout = layout, OnSubmit = SubmitPractice, OnAnswerFocus = FocusStudyInput,
+                OnNextVariant = course.HasVariants ? NextVariant : null,
+                OnReturn = () => ChangeStudyTask(course.ReturnToLesson), OnReference = () => ChangeStudyTask(course.OpenReference),
+                OnReview = () => NavigateTo(TabReview)
+            };
         if (StudyState is null)
         {
             return BuildEmptyCard(p, AppStrings.Get("courses.empty_title"), AppStrings.Get("courses.empty_desc"), AppStrings.Get("today.open_sample"), TriggerCopySample);
@@ -995,51 +1160,128 @@ public sealed partial class MainPage : Component
 
         return new StudyView
         {
+            Revision = _workflowVersion.Value,
             State = StudyState,
+            Cover = _course?.Cover,
+            ReadingHeight = _readingHeight.Value,
+            SourceReader = _runtime?.Ingest,
             Palette = p,
             Layout = layout,
             MotionLevel = motionLevel,
             EmbeddedTutorState = TutorState,
-            TutorPanel = TutorState is null ? null : BuildTutor(p, layout),
-            OnToggleTutor = () => { _studyTutorSidebarOpen = !_studyTutorSidebarOpen; _workflowVersion.Value++; },
+            TutorPanel = !_studyTutorSidebarOpen || TutorState is null ? null : BuildTutor(p, layout),
+            OnToggleTutor = () =>
+            {
+                LeaveInput();
+                _studyTutorSidebarOpen = !_studyTutorSidebarOpen;
+                if (!_studyTutorSidebarOpen) CloseTutorInput();
+                _tutorFocused = _studyTutorSidebarOpen;
+                _workflowVersion.Value++;
+            },
             ShowTutorSidebar = _studyTutorSidebarOpen,
             OnOpenSideQuestion = excerpt =>
             {
                 _studyTutorSidebarOpen = true;
                 if (TutorState is not null)
                 {
+                    FocusStudyInput(null);
+                    TutorState.FocusInput(false);
+                    if (TutorState.SideQuestionExcerpt != excerpt) TutorState.CloseAndDiscardSideQuestion();
                     TutorState.SideQuestionExcerpt = excerpt;
                     TutorState.PanelMode = TutorPanelMode.SideQuestion;
                     _workflowVersion.Value++;
                 }
             },
-            OnReadAloudStep = () => RunUiAction(ReadAloudCurrentStepAsync),
+            OnReadAloudStep = () => RunUiAction(ReadAloudCurrentStepAsync), ReadingAloud = _reading is not null, OnStopReading = StopReading,
             Lessons = _course?.Topics ?? [],
             PracticeCards = _course?.Practice ?? [],
-            OnAnswerFocus = card => _focusedAnswer = card,
+            Recommended = _course?.RecommendedPractice(DateTimeOffset.UtcNow),
+            OnNextVariant = _course?.HasVariants == true ? NextVariant : null,
+            OnReference = _course is { } active ? () => ChangeStudyTask(active.OpenReference) : null,
+            OnAnsweredQuestion = (question, grade) =>
+            {
+                _course?.RecordGrade(question, grade, false, "ask", DateTimeOffset.UtcNow);
+                RefreshPlan();
+            },
+            OnAssisted = card => { _course?.MarkAssisted(card); SaveStudy(); },
+            OnAnswerFocus = FocusStudyInput,
             OnSubmitPractice = SubmitPractice,
-            OnSelectLesson = (topic, lesson) => { _course?.SelectLesson(topic, lesson); SaveStudy(); },
+            OnAskHint = TutorState is null ? null : card =>
+            {
+                card.UseTutorHint();
+                _course?.MarkAssisted(card);
+                SaveStudy();
+                _studyTutorSidebarOpen = true;
+                FocusStudyInput(null);
+                TutorState.PanelMode = TutorPanelMode.MainChat;
+                TutorState.FocusInput(false);
+                TutorState.SetHintContext(card);
+                _workflowVersion.Value++;
+            },
+            OnSelectLesson = (topic, lesson) => { ChangeStudyTask(() => _course?.SelectLesson(topic, lesson)); SaveStudy(); },
             OnStateChanged = SaveStudy
         };
     }
 
-    private Node BuildReview(ThemePalette p, AdaptiveLayoutProfile layout, ArcMotionLevel motionLevel)
+    private void CloseTutorInput()
+    {
+        if (TutorState is not { } state) return;
+        state.CloseWebSearch();
+        if (state.PanelMode == TutorPanelMode.SideQuestion) state.CloseAndDiscardSideQuestion();
+        state.LocalChangeDraft = null;
+        state.ConfirmingApproval = null;
+    }
+
+    private void ChangeStudyTask(Action change)
+    {
+        StopReading();
+        LeaveInput();
+        _focusedAnswer = null;
+        _studyTutorSidebarOpen = false;
+        _tutorFocused = false;
+        CloseTutorInput();
+        change();
+        _workflowVersion.Value++;
+    }
+
+    private void NextVariant()
+    {
+        if (_course?.NextVariant() != true) { SetStatusAndRefresh(AppStrings.Get("study.variant_limit")); return; }
+        LeaveInput();
+        _focusedAnswer = null;
+        _workflowVersion.Value++;
+    }
+
+    private Node BuildReview(ThemePalette p, AdaptiveLayoutProfile layout, ArcMotionLevel motionLevel, ArcMotionLevel decoration)
     {
         _ = _workflowVersion.Value;
         if (ReviewState is null)
         {
-            return BuildEmptyCard(p, AppStrings.Get("review.empty_title"), AppStrings.Get("review.empty_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses);
+            return BuildEmptyCard(p, AppStrings.Get("review.empty_title"), AppStrings.Get("review.empty_desc"), AppStrings.Get("nav.courses"), () => NavigateTo(TabCourses));
         }
 
         return new ReviewView
         {
+            Revision = _workflowVersion.Value,
             State = ReviewState,
+            Cover = _course?.Cover,
+            CourseTitle = _course?.Manifest.Title,
+            Manifest = _course?.Manifest ?? StudyState?.Manifest,
+            SourceReader = _runtime?.Ingest,
+            Library = _library,
+            OnChooseCourse = id => RunUiAction(() => OpenCourseAsync(id, TabReview)),
             Palette = p,
             Layout = layout,
             MotionLevel = motionLevel,
+            DecorationLevel = decoration,
             OnRate = r => ReviewCard(r),
             OnUndo = () => ReviewCard(null),
-            OnFreeReview = () => { ReviewState.StartFreeReview(10); _workflowVersion.Value++; },
+            OnDailyLimit = n =>
+            {
+                ReviewState.SetDailyLimit(n, DateTimeOffset.UtcNow);
+                if (_course is { } course) RunBackgroundSave(() => course.SaveReviewAsync());
+                _workflowVersion.Value++;
+            },
             OnStateChanged = () => _workflowVersion.Value++
         };
     }
@@ -1049,7 +1291,11 @@ public sealed partial class MainPage : Component
         _ = _workflowVersion.Value;
         return new ExamView
         {
+            DecorationMotion = DecorationMotion,
+            Revision = _workflowVersion.Value,
             Session = ExamState,
+            Preview = ExamState is null ? _course?.NextExam : null,
+            Topics = _course?.Manifest.Topics ?? [],
             Palette = p,
             Layout = layout,
             OnStartSampleExam = StartExam,
@@ -1057,6 +1303,7 @@ public sealed partial class MainPage : Component
             OnGrade = card => GradeOpenAnswer(card, ExamState),
             OnDraftChanged = SaveExam,
             OnPracticeWrong = () => Practice(ExamState?.GetWrongExercises()),
+            OnOpenMistakes = id => { _mistakeTopic = id; NavigateTo(TabMistakes); },
             OnPracticeWeakTopics = () => Practice(ExamState?.GetWeakestTopicExercises())
         };
     }
@@ -1066,20 +1313,27 @@ public sealed partial class MainPage : Component
         _ = _workflowVersion.Value;
         if (TutorState is null)
         {
-            return BuildEmptyCard(p, AppStrings.Get("tutor.phase2_title"), AppStrings.Get("tutor.phase2_desc"), AppStrings.Get("nav.courses"), () => _activeTab.Value = TabCourses);
+            return BuildEmptyCard(p, AppStrings.Get("tutor.phase2_title"), AppStrings.Get("tutor.phase2_desc"), AppStrings.Get("nav.courses"), () => NavigateTo(TabCourses));
         }
 
         return new TutorView
         {
+            Revision = _workflowVersion.Value,
             State = TutorState,
+            SourceReader = _runtime?.Ingest,
             Palette = p,
             Layout = layout,
+            OnInputFocus = () => { if (ActiveTabId == TabStudy) FocusStudyInput(null); _workflowVersion.Value++; },
             OnSendPrompt = prompt => RunUiAction(() => AskTutorAsync(prompt)),
+            OnWebSearch = _runtime is null ? null : () => RunUiAction(SearchWebAsync),
+            OnRequestExercise = prompt => RunUiAction(() => AskTutorAsync(prompt, requestExercise: true)),
+            OnRequestChange = request => RunUiAction(() => RequestTutorChangeAsync(request)),
+            OnGradeOpenAnswer = card => GradeOpenAnswer(card, null, TutorState),
             OnAskSideQuestion = prompt => RunUiAction(() => AskTutorAsync(prompt, true)),
             OnRefreshMemoryPreview = () => RunUiAction(RefreshMemoryAsync),
             OnRequestBulkClearMemory = () => RunUiAction(RequestClearMemoryAsync),
             OnPromoteSideQuestion = () => RunUiAction(PromoteQuestionAsync),
-            OnResolveApproval = ResolveApproval,
+            OnResolveApproval = (id, approve) => RunUiAction(() => ResolveApprovalAsync(id, approve)),
             OnStateChanged = () => _workflowVersion.Value++
         };
     }
@@ -1094,9 +1348,10 @@ public sealed partial class MainPage : Component
                 Palette = p,
                 Layout = layout,
                 MotionLevel = motionLevel,
-                Stats = StatsSnapshot,
+                Study = StudyState,
+                Cover = _course?.Cover,
                 SampleCourseReady = _sampleCourseReady.Value,
-                OnOpenItem = (item, tab) => RunUiAction(() => OpenCourseAsync(item.CourseId, tab, item.TargetId)),
+                OnOpenItem = (item, tab) => RunUiAction(() => OpenCourseAsync(item.CourseId, tab, planItem: item)),
                 OnChangeBudget = ChangeBudget,
                 OnOpenSampleCourse = TriggerCopySample,
                 OnNavigate = NavigateTo
@@ -1116,6 +1371,7 @@ public sealed partial class MainPage : Component
         root.Children.Add(UiPrimitives.EmptyPanel(
             p,
             layout,
+            motionLevel,
             AppStrings.Get("today.empty_title"),
             sampleText,
             AppStrings.Get("today.open_sample"),
@@ -1192,13 +1448,18 @@ public sealed partial class MainPage : Component
             new Text(stepDetail) { Style = $"font-size: 14px; color: {p.Ink}; line-height: 1.65;" }
         };
 
-        if (step == 2)
+        if (step == 1 && _runtime?.FileDialogs.SupportsDirectorySelection == true)
+        {
+            contentNodes.Add(BuildDataActions(p, layout, onboarding: true));
+        }
+        else if (step == 2)
         {
             contentNodes.Add(BuildModelEditor(p, layout));
         }
         else if (step == 3)
         {
-            contentNodes.Add(UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.probe_mic"), UiButtonVariant.TintInfo, ProbeMicrophone));
+            if (_runtime is not null) contentNodes.Add(BuildLocalModels(p, layout, microphoneOnly: true));
+            contentNodes.Add(BuildSpeechSettings(p, layout, true));
         }
         else if (step == 4)
         {
@@ -1212,11 +1473,11 @@ public sealed partial class MainPage : Component
             Style = "display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 12px; width: 100%;"
         };
         footer.Children.Add(step > 1
-            ? UiPrimitives.Button(p, layout, "← " + AppStrings.Get("onboarding.prev"), UiButtonVariant.Secondary, () => _onboardingStep.Value = step - 1)
+            ? UiPrimitives.Button(p, layout, "← " + AppStrings.Get("onboarding.prev"), UiButtonVariant.Secondary, () => SetOnboardingStep(step - 1))
             : new Div());
 
         footer.Children.Add(step < 5
-            ? UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.next") + " →", UiButtonVariant.Primary, () => _onboardingStep.Value = step + 1)
+            ? UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.next") + " →", UiButtonVariant.Primary, () => SetOnboardingStep(step + 1))
             : UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.finish"), UiButtonVariant.Success, FinishOnboarding));
 
         focus.Children.Add(footer);
@@ -1262,41 +1523,40 @@ public sealed partial class MainPage : Component
             [
                 UiPrimitives.AlignedRow(p, layout, AppStrings.Get("nav.theme.warm") + " / " + AppStrings.Get("nav.theme.pine"), null, UiPrimitives.SegmentedControl(p, layout, themeSegments)),
                 UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.language"), null, UiPrimitives.SegmentedControl(p, layout, langSegments)),
-                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.motion"), null, UiPrimitives.Button(p, layout, $"{AppStrings.Get("settings.motion")}: {_motionLevel.Value}", UiButtonVariant.Secondary, CycleMotionLevel, compact: true))
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.line_height"), null, UiPrimitives.SegmentedControl(p, layout,
+                    UiDesignTokens.ReadingHeights.Select(height => new UiSegmentItem(UiDesignTokens.ReadingLineHeight(height),
+                        _readingHeight.Value == height, () =>
+                        {
+                            _readingHeight.Value = height;
+                            if (_runtime is { } runtime) RunBackgroundSave(() => runtime.SaveThemeAsync(runtime.Theme with { LineHeight = height }));
+                        })).ToList())),
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.motion"), null,
+                    UiPrimitives.SegmentedControl(p, layout, ArcMotionPolicy.Options.Select(option =>
+                        new UiSegmentItem(AppStrings.Get("settings.motion." + option),
+                            _motionLevel.Value == option, () => SetMotionLevel(option))).ToList()))
             ]));
 
         // 3. 本地能力与数据（单层细线列表，彻底消除双重嵌套边框）
-        var embProvider = _runtime?.EmbeddingConfig.ProviderType ?? "disabled";
-        var rerankMode = _runtime?.RerankConfig.Mode ?? "disabled";
-        var hasLocalEmb = _runtime?.DetectedLocalEmbeddingModelDir is not null;
-        var hasLocalRerank = _runtime?.DetectedLocalRerankModelDir is not null;
-        var hasLocalVad = _runtime?.VadService.IsAvailable == true;
-
-        var retrievalDesc = hasLocalEmb || hasLocalRerank
-            ? AppStrings.Get("settings.retrieval.models_detected")
-            : AppStrings.Get("main.retrieval_baseline_note");
-
-        var retrievalControls = new Div
+        if (_runtime is not null) sections.Children.Add(BuildLocalModels(p, layout, microphoneOnly: false));
+        sections.Children.Add(BuildRetrievalSettings(p, layout));
+        sections.Children.Add(BuildSpeechSettings(p, layout, true));
+        sections.Children.Add(BuildSpeechSettings(p, layout, false));
+        sections.Children.Add(new OcrSettingsView
         {
-            Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;"
-        };
-        retrievalControls.Children.Add(UiPrimitives.SegmentedControl(p, layout,
-        [
-            new UiSegmentItem(AppStrings.Get("settings.retrieval.mode_fts"), !string.Equals(embProvider, "local", StringComparison.OrdinalIgnoreCase), () => SetEmbeddingMode("disabled")),
-            new UiSegmentItem(AppStrings.Get("settings.retrieval.mode_local_bge"), string.Equals(embProvider, "local", StringComparison.OrdinalIgnoreCase), () => SetEmbeddingMode("local"))
-        ]));
-        retrievalControls.Children.Add(UiPrimitives.SegmentedControl(p, layout,
-        [
-            new UiSegmentItem(AppStrings.Get("settings.retrieval.rerank_off"), !string.Equals(rerankMode, "local", StringComparison.OrdinalIgnoreCase), () => SetRerankMode("disabled")),
-            new UiSegmentItem(AppStrings.Get("settings.retrieval.rerank_local"), string.Equals(rerankMode, "local", StringComparison.OrdinalIgnoreCase), () => SetRerankMode("local"))
-        ]));
-
-        var speechProbeMsg = _runtime?.Dictation.StatusMessage ?? AppStrings.Get("mic.hold_hint");
-        if (hasLocalVad)
-        {
-            speechProbeMsg = $"{speechProbeMsg} · {AppStrings.Get("settings.speech.vad_ready")}";
-        }
-
+            Palette = p, Layout = layout, Settings = _runtime?.Settings ?? new(),
+            OnMode = mode =>
+            {
+                if (_runtime is not { } runtime) return;
+                RunBackgroundSave(() => runtime.SaveOcrModeAsync(mode));
+                _workflowVersion.Value++;
+            },
+            OnEngine = engine =>
+            {
+                if (_runtime is not { } runtime) return;
+                RunBackgroundSave(() => runtime.SaveOcrEngineAsync(engine));
+                _workflowVersion.Value++;
+            }
+        });
         sections.Children.Add(UiPrimitives.SectionListCard(
             p,
             layout,
@@ -1305,17 +1565,15 @@ public sealed partial class MainPage : Component
             headerRight: null,
             rows:
             [
-                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.retrieval"), retrievalDesc, retrievalControls),
-                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.ocr"), AppStrings.Get("main.ocr_baseline_note"), UiPrimitives.Badge(p, "AVX2", UiTone.Info)),
-                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.speech"), speechProbeMsg, UiPrimitives.Button(p, layout, AppStrings.Get("onboarding.probe_mic"), UiButtonVariant.Secondary, ProbeMicrophone, compact: true)),
-                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.data"), AppStrings.Format("main.data_dir_label", _runtime?.DataDirectory ?? AppStrings.Get("common.default_location")), UiPrimitives.Button(p, layout, AppStrings.Get("settings.restore_sample"), UiButtonVariant.TintSuccess, TriggerCopySample, compact: true))
+                UiPrimitives.AlignedRow(p, layout, AppStrings.Get("settings.section.data"), AppStrings.Format("main.data_dir_label", _runtime?.DataDirectory ?? AppStrings.Get("common.default_location")), UiPrimitives.Button(p, layout, AppStrings.Get("settings.restore_sample"), UiButtonVariant.TintSuccess, TriggerCopySample, compact: true)),
+                BuildDataActions(p, layout, onboarding: false)
             ]));
 
         return sections;
     }
 
     private Node BuildEmptyCard(ThemePalette p, string title, string desc, string ctaLabel, Action onCta) =>
-        UiPrimitives.EmptyPanel(p, CurrentLayout, title, desc, ctaLabel, onCta);
+        UiPrimitives.EmptyPanel(p, CurrentLayout, DecorationMotion, title, desc, ctaLabel, onCta);
 
     private Node BuildStatusFooter(ThemePalette p) =>
         string.IsNullOrWhiteSpace(_statusBanner.Value)
@@ -1361,79 +1619,9 @@ public sealed partial class MainPage : Component
         OnWindowTitleChanged?.Invoke(title);
     }
 
-    private void SetEmbeddingMode(string mode)
+    private void SetMotionLevel(string next)
     {
-        if (_runtime is null)
-        {
-            _statusBanner.Value = AppStrings.Get("main.runtime_not_ready");
-            return;
-        }
-
-        if (string.Equals(mode, "local", StringComparison.OrdinalIgnoreCase))
-        {
-            var detected = _runtime.DetectedLocalEmbeddingModelDir;
-            if (detected is null)
-            {
-                _statusBanner.Value = AppStrings.Get("settings.retrieval.model_missing_notice");
-                _workflowVersion.Value++;
-                return;
-            }
-
-            var next = _runtime.EmbeddingConfig with { ProviderType = "local", LocalModelDir = detected };
-            RunBackgroundSave(() => _runtime.SaveEmbeddingConfigAsync(next));
-            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_embedding", AppStrings.Get("settings.retrieval.mode_local_bge"));
-        }
-        else
-        {
-            var next = _runtime.EmbeddingConfig with { ProviderType = "disabled" };
-            RunBackgroundSave(() => _runtime.SaveEmbeddingConfigAsync(next));
-            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_embedding", AppStrings.Get("settings.retrieval.mode_fts"));
-        }
-
-        _workflowVersion.Value++;
-    }
-
-    private void SetRerankMode(string mode)
-    {
-        if (_runtime is null)
-        {
-            _statusBanner.Value = AppStrings.Get("main.runtime_not_ready");
-            return;
-        }
-
-        if (string.Equals(mode, "local", StringComparison.OrdinalIgnoreCase))
-        {
-            var detected = _runtime.DetectedLocalRerankModelDir;
-            if (detected is null)
-            {
-                _statusBanner.Value = AppStrings.Get("settings.retrieval.model_missing_notice");
-                _workflowVersion.Value++;
-                return;
-            }
-
-            var next = _runtime.RerankConfig with { Mode = "local", LocalModelDir = detected };
-            RunBackgroundSave(() => _runtime.SaveRerankConfigAsync(next));
-            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_rerank", AppStrings.Get("settings.retrieval.rerank_local"));
-        }
-        else
-        {
-            var next = _runtime.RerankConfig with { Mode = "disabled" };
-            RunBackgroundSave(() => _runtime.SaveRerankConfigAsync(next));
-            _statusBanner.Value = AppStrings.Format("settings.retrieval.saved_rerank", AppStrings.Get("settings.retrieval.rerank_off"));
-        }
-
-        _workflowVersion.Value++;
-    }
-
-    private void CycleMotionLevel()
-    {
-        var next = _motionLevel.Value switch
-        {
-            "system" => "full",
-            "full" => "reduced",
-            "reduced" => "off",
-            _ => "system"
-        };
+        if (_motionLevel.Value == next) return;
         _motionLevel.Value = next;
         if (_runtime is not null)
         {
@@ -1449,21 +1637,22 @@ public sealed partial class MainPage : Component
             return;
         }
 
-        var result = _runtime.Dictation.RefreshAvailability();
+        var result = _runtime.Dictation.ProbeDevice();
         _micVersion.Value++;
-        _statusBanner.Value = _runtime.Dictation.StatusMessage;
+        _workflowVersion.Value++;
+        _inputFeedback = result.IsAvailable ? AppStrings.Get("speech.device_found") : DiagnosticLocalizer.Format(result.Diagnostic);
+        _statusBanner.Value = _inputFeedback;
         RunBackgroundSave(() => _runtime.SaveOnboardingAsync(_runtime.Onboarding with { MicChecked = true, MicAvailable = result.IsAvailable }));
     }
 
     private void UndoDictation()
     {
-        if (_runtime?.Dictation.UndoLastCorrection() is not null)
+        if (_runtime is not null && _undoCorrection?.TryUndoCorrection() == true && _runtime.Dictation.UndoLastCorrection() is not null)
         {
             _micVersion.Value++;
-            _undoCorrection?.Invoke();
-            _undoCorrection = null;
+            ResetProofreading();
             _workflowVersion.Value++;
-            _statusBanner.Value = _runtime.Dictation.StatusMessage;
+            _statusBanner.Value = DiagnosticLocalizer.Dictation(_runtime.Dictation);
         }
     }
 

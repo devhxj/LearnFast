@@ -59,6 +59,16 @@ public sealed class HybridRetrievalService : IRetrievalService
         _forceManagedInvertedIndex = forceManagedInvertedIndex;
     }
 
+    /// <summary>同维度的不同模型不共享向量空间。只存非密钥配置的指纹，避免将端点和本地路径写进索引。</summary>
+    private static string Profile(EmbeddingRequestOptions options)
+    {
+        var settings = new[] { options.ProviderType, options.Model, options.Normalize.ToString(),
+            options.ProviderType == "local" ? options.LocalModelDir : options.Endpoint?.TrimEnd('/'),
+            options.MaxSequenceLength.ToString(System.Globalization.CultureInfo.InvariantCulture), options.QueryPrefix };
+        var key = System.Text.Encoding.UTF8.GetBytes(string.Join("\0", settings));
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(key));
+    }
+
     public async Task<int> RebuildCourseIndexAsync(
         string courseId,
         IReadOnlyList<SourceManifestPayload> sources,
@@ -92,7 +102,8 @@ public sealed class HybridRetrievalService : IRetrievalService
                 }
 
                 var batch = await _embeddingClient.EmbedAsync(slice, docOptions, cancellationToken).ConfigureAwait(false);
-                if (batch is null || batch.Vectors.Count != count)
+                if (batch is null || !batch.IsComplete(count) ||
+                    (offset > 0 && (embeddingDim != batch.Dimensions || embeddingModel != batch.Model)))
                 {
                     // 嵌入批次中途失败时整体回退纯词法索引，避免索引内出现半残向量。
                     records.Clear();
@@ -129,24 +140,25 @@ public sealed class HybridRetrievalService : IRetrievalService
         cancellationToken.ThrowIfCancellationRequested();
         var dbPath = Path.Combine(_repository.GetCourseDirectory(courseId), "index.sqlite");
         using var index = CourseSearchIndex.Open(dbPath, embeddingDim, _forceManagedInvertedIndex);
-        index.RebuildAtomically(records, DocumentChunker.CurrentChunkerVersion, fingerprint, embeddingModel);
+        index.RebuildAtomically(records, DocumentChunker.CurrentChunkerVersion, fingerprint, embeddingModel,
+            embeddingProfile: embeddingDim > 0 ? Profile(embeddingOptions) : null);
         return records.Count;
     }
 
     public async Task<IReadOnlyList<RetrievalHit>> SearchAsync(
         string courseId,
         string query,
-        int topK = 8,
-        int candidates = 30,
+        int topK = int.MaxValue,
+        int candidates = int.MaxValue,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(query))
         {
             return [];
         }
 
-        var clampedCandidates = Math.Clamp(candidates, 2, 40);
-        var clampedTopK = Math.Clamp(topK, 1, Math.Min(20, clampedCandidates));
+        var (clampedCandidates, clampedTopK, _) = _rerankService.Window.Limit(candidates, topK);
 
         var dbPath = Path.Combine(_repository.GetCourseDirectory(courseId), "index.sqlite");
         if (!File.Exists(dbPath))
@@ -159,78 +171,83 @@ public sealed class HybridRetrievalService : IRetrievalService
         var usedVector = false;
         var embeddingDim = 0;
 
-        if (_embeddingClient.IsAvailable(embeddingOptions))
+        // 词法索引和尚未重建的旧配置无需向在线服务发送查询。
+        var profile = Profile(embeddingOptions);
+        string? embeddingModel = null;
+        if (_embeddingClient.IsAvailable(embeddingOptions) && HasProfile())
         {
             var qOptions = embeddingOptions with { InputKind = EmbeddingInputKind.Query };
             var emb = await _embeddingClient.EmbedAsync([query], qOptions, cancellationToken).ConfigureAwait(false);
-            if (emb is { Vectors.Count: 1 } && emb.Dimensions > 0)
+            if (emb?.IsComplete(1) == true)
             {
                 queryEmbedding = emb.Vectors[0];
+                embeddingModel = emb.Model;
                 embeddingDim = emb.Dimensions;
             }
+        }
+
+        bool HasProfile()
+        {
+            using var db = CourseSearchIndex.Open(dbPath, readOnly: true);
+            return db.GetMeta("embedding_profile") == profile;
         }
 
         IReadOnlyList<SearchHit> rawHits;
         using (var index = CourseSearchIndex.Open(dbPath, embeddingDim, _forceManagedInvertedIndex, readOnly: true))
         {
-            usedVector = queryEmbedding is not null && index.HasSqliteVec;
+            // 查询嵌入等待期间可发生重建，须在真正使用向量时重新核对批次模型和配置。
+            usedVector = queryEmbedding is not null && index.HasSqliteVec &&
+                index.GetMeta("embedding_model") == embeddingModel && index.GetMeta("embedding_profile") == profile;
             rawHits = index.Search(query, usedVector ? queryEmbedding : null, topK: clampedCandidates, candidates: clampedCandidates);
         }
 
-        if (rawHits.Count == 0)
-        {
-            return [];
-        }
+        var current = await VerifyHitsAsync(courseId, rawHits, usedVector, cancellationToken).ConfigureAwait(false);
+        if (current.Count == 0) return [];
 
-        var ordered = rawHits;
-        var usedRerank = false;
         if (_rerankService.IsAvailable)
         {
-            var docs = new string[rawHits.Count];
-            for (var i = 0; i < rawHits.Count; i++)
-            {
-                docs[i] = rawHits[i].Text;
-            }
-
+            var docs = current.Select(h => h.Text).ToArray();
             var reranked = await _rerankService.ScoreAsync(query, docs, cancellationToken).ConfigureAwait(false);
             if (reranked is { Count: > 0 })
             {
-                var rerankedHits = new List<SearchHit>(reranked.Count);
-                for (var i = 0; i < reranked.Count; i++)
-                {
-                    var item = reranked[i];
-                    if (item.Index >= 0 && item.Index < rawHits.Count)
-                    {
-                        rerankedHits.Add(rawHits[item.Index] with { Score = item.Score });
-                    }
-                }
-
-                if (rerankedHits.Count > 0)
-                {
-                    rerankedHits.Sort(static (a, b) => b.Score.CompareTo(a.Score));
-                    ordered = rerankedHits;
-                    usedRerank = true;
-                }
+                var ordered = reranked.Where(item => item.Index >= 0 && item.Index < current.Count && double.IsFinite(item.Score))
+                    .OrderByDescending(item => item.Score).DistinctBy(item => item.Index)
+                    .Select(item => current[item.Index] with { Score = item.Score, UsedRerank = true })
+                    .Take(clampedTopK).ToList();
+                if (ordered.Count > 0) return ordered;
             }
         }
+        return current.Take(clampedTopK).ToList();
+    }
 
-        var finalCount = Math.Min(clampedTopK, ordered.Count);
-        var result = new List<RetrievalHit>(finalCount);
-        for (var i = 0; i < finalCount; i++)
+    /// <summary>索引只是候选缓存。在任何重排服务读到正文之前，用本次查询的资料清单核实定位、确认态和摘录。</summary>
+    private async Task<List<RetrievalHit>> VerifyHitsAsync(string courseId, IReadOnlyList<SearchHit> hits,
+        bool usedVector, CancellationToken cancellationToken)
+    {
+        var sources = new Dictionary<string, SourceManifestPayload?>(StringComparer.Ordinal);
+        var result = new List<RetrievalHit>(hits.Count);
+        foreach (var hit in hits)
         {
-            var h = ordered[i];
-            result.Add(new RetrievalHit(
-                h.ChunkId,
-                h.SourceId,
-                h.PageOrSegment,
-                ParseLocator(h.LocatorJson),
-                h.HeadingPath,
-                h.Text,
-                h.Score,
-                usedVector,
-                usedRerank));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!sources.TryGetValue(hit.SourceId, out var source))
+            {
+                try
+                {
+                    source = await _repository.LoadSourceAsync(courseId, hit.SourceId, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException
+                    or ArgumentException or InvalidOperationException or JsonException)
+                {
+                    // 删除、迁移或损坏一份资料，只让它自己的旧候选失效。
+                    source = null;
+                }
+                sources[hit.SourceId] = source;
+            }
+            if (source is null || SourceEvidence.Resolve(source, ParseLocator(hit.LocatorJson), hit.PageOrSegment,
+                hit.Text, cancellationToken) is not { } page) continue;
+            result.Add(new(hit.ChunkId, hit.SourceId, page.PageOrSegment, page.Locator, page.HeadingPath, hit.Text,
+                hit.Score, usedVector, false) { CourseId = courseId });
         }
-
         return result;
     }
 

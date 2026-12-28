@@ -8,13 +8,13 @@ public sealed record HotwordCorrectionResult(
     string CorrectedText,
     IReadOnlyList<(string From, string To)> AppliedReplacements)
 {
-    public bool WasModified => AppliedReplacements.Count > 0;
+    public bool WasModified => !string.Equals(OriginalText, CorrectedText, StringComparison.Ordinal);
 }
 
 /// <summary>
 /// 纯逻辑课程术语表热词生成与确定性纠偏器（无网络基线路径，结果可撤销）。
 /// </summary>
-public static class GlossaryHotwordCorrector
+public static partial class GlossaryHotwordCorrector
 {
     /// <summary>从课程术语表提取传给本地 <c>sherpa-onnx</c> 的热词清单。</summary>
     public static IReadOnlyList<string> BuildHotwordList(IReadOnlyList<GlossaryEntryPayload>? glossary)

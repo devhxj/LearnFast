@@ -4,6 +4,12 @@ using LearnFast.Contracts.Course;
 
 namespace LearnFast.Contracts.Cook;
 
+/// <summary>导师独立配置加密保存。未配置或恢复共用时，随主模型变化，不复制其凭据。</summary>
+public sealed record TutorModelSelection
+{
+    public LlmProviderConfigPayload? Override { get; init; }
+}
+
 /// <summary>文本模型配置快照（随 <c>llm/config.enc</c> 加密保存，不含明文密钥到日志/导出）。</summary>
 public sealed record LlmProviderConfigPayload
 {
@@ -33,7 +39,7 @@ public sealed record LlmProviderConfigPayload
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
-/// <summary>做熟规划阶段提交的单个主题条目。</summary>
+/// <summary>课程生成规划阶段提交的单个主题条目。</summary>
 public sealed record CookOutlineTopicPayload
 {
     public required string Id { get; init; }
@@ -52,6 +58,8 @@ public sealed record CookOutlinePayload
     public IReadOnlyList<CookOutlineTopicPayload> Topics { get; init; } = [];
     public IReadOnlyList<GlossaryEntryPayload> Glossary { get; init; } = [];
     public IReadOnlyList<FormulaSheetEntryPayload> FormulaSheet { get; init; } = [];
+    /// <summary>由规划模型从指定样卷提取，须经过来源复核和大纲审批。</summary>
+    public ExamTemplatePayload? ExamTemplate { get; init; }
 }
 
 /// <summary><c>submit_lesson</c> 工具提交的单主题课程草稿。</summary>
@@ -96,13 +104,15 @@ public sealed record CookDraftVerdictPayload
     public string? Reason { get; init; }
 }
 
-/// <summary>做熟运行持久化清单（<c>runs/&lt;runId&gt;/run.json</c>）。</summary>
+/// <summary>课程生成任务持久化清单（<c>runs/&lt;runId&gt;/run.json</c>）。</summary>
 public sealed record CookRunRecordPayload
 {
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
     public required string RunId { get; init; }
     public required string CourseId { get; init; }
-    public string ScaleTier { get; init; } = "compact";
+    public string ScaleTier { get; init; } = LearnFastDomainConstants.CourseScales.Compact;
+    /// <summary>用户指定的考试自然日。旧检查点可省略。仅宿主调度使用，不进入模型输入。</summary>
+    public DateOnly? ExamDate { get; init; }
     public string PromptVersion { get; init; } = "p1";
     public string AlgorithmVersion { get; init; } = "a1";
     public string ModelVersionDigest { get; init; } = "unknown";
@@ -115,6 +125,8 @@ public sealed record CookRunRecordPayload
     public Dictionary<string, string> UnitStatuses { get; init; } = [];
     public IReadOnlyList<string> SourceIds { get; init; } = [];
     public CookOutlinePayload? ApprovedOutline { get; init; }
+    /// <summary>已批准并保存的封面。恢复只读本地图片，不保留描述，也不重新请求生图。</summary>
+    public string? CoverSha256 { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
@@ -133,7 +145,7 @@ public sealed record CookDraftCheckpoint(
 /// <summary>按角色累计的 Token 与费用汇总（<c>runs/&lt;runId&gt;/usage.json</c>）。</summary>
 public sealed record CookRoleUsagePayload(int Calls, long InputTokens, long OutputTokens, long CachedInputTokens);
 
-/// <summary>单次做熟运行的总 Token 与费用汇总（<c>runs/&lt;runId&gt;/usage.json</c>）。</summary>
+/// <summary>单次课程生成任务的总 Token 与费用汇总（<c>runs/&lt;runId&gt;/usage.json</c>）。</summary>
 public sealed record CookUsageSummaryPayload
 {
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentCourseSchemaVersion;
@@ -151,7 +163,7 @@ public sealed record CookUsageSummaryPayload
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
-/// <summary>做熟事件日志条目（<c>runs/&lt;runId&gt;/events.jsonl</c>）。</summary>
+/// <summary>课程生成事件日志条目（<c>runs/&lt;runId&gt;/events.jsonl</c>）。</summary>
 public sealed record CookEventLogEntryPayload(
     long Sequence,
     string Channel,

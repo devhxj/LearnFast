@@ -54,7 +54,7 @@ public static class SmokeTestRunner
 
             Console.WriteLine("[smoke] 6/7 打开内置课、判分、复习撤销与续考...");
             await DistributionChecks.SampleAsync(cancellationToken).ConfigureAwait(false);
-            Console.WriteLine("[smoke] 7/7 主题种子做熟、审批与 Git 快照...");
+            Console.WriteLine("[smoke] 7/7 根据主题生成课程、审批与 Git 快照...");
             await DistributionChecks.CookAsync(cancellationToken).ConfigureAwait(false);
             Console.WriteLine($"[smoke] PASS: 全部 7 项离线自检通过 (headless {width}x{height})。");
             return 0;
@@ -68,14 +68,15 @@ public static class SmokeTestRunner
 
     public static (int Width, int Height) VerifyHeadlessRender()
     {
-        var platform = new HeadlessPlatform();
+        using var session = new HeadlessSession();
+        var platform = session.Platform;
         var options = new WindowOptions
         {
             Title = "LearnFast Smoke",
             Size = new Size(640, 360)
         };
 
-        var window = platform.CreateWindow(options);
+        using var window = (HeadlessWindow)platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
         var textEngine = new TestTextEngine();
         var host = new UIHost(window, backend, textEngine, platform.Dispatcher, platform.HeadlessSettings, options);

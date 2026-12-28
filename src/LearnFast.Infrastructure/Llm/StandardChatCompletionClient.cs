@@ -1,25 +1,31 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LearnFast.Contracts.Cook;
+using LearnFast.Contracts.Serialization;
+using LearnFast.Core.Abstractions;
 using Microsoft.Extensions.AI;
 
 namespace LearnFast.Infrastructure.Llm;
 
 /// <summary>限流（HTTP 429）可重试异常，超过阈值后整次运行暂停等待续跑。</summary>
-public sealed class LlmRateLimitException(string message, TimeSpan? retryAfter = null) : HttpRequestException(message, null, HttpStatusCode.TooManyRequests)
+public sealed class LlmRateLimitException(string message, TimeSpan? retryAfter = null)
+    : HttpRequestException(message, null, HttpStatusCode.TooManyRequests), IModelRequestFailure
 {
+    public bool IsRateLimit => true;
     public TimeSpan? RetryAfter { get; } = retryAfter;
 }
 
 /// <summary>不可逐单元空重试的致命停机异常（鉴权失败、余额不足、额度用尽、配置变更）。</summary>
 public sealed class LlmFatalStopException(string code, string message, HttpStatusCode? statusCode = null)
-    : HttpRequestException(message, null, statusCode)
+    : HttpRequestException(message, null, statusCode), IModelRequestFailure
 {
+    public bool IsRateLimit => false;
     public string Code { get; } = code;
 }
 
@@ -80,13 +86,16 @@ public sealed class ProviderRequestPacer
 /// 3) 同一 <c>provider_key</c> 请求起点默认错开至少 2 秒；
 /// 4) 进程内记忆已拒可选参数与签名推理内容；
 /// 5) 禁止自动重定向以防范 SSRF 绕过；
-/// 6) 区分 429 限流与致命停机（401/402/403/配置变更），避免做熟期间无效重试。
+/// 6) 区分 429 限流与致命停机（401/402/403/配置变更），避免生成课程期间无效重试。
 /// </remarks>
-public sealed class StandardChatCompletionClient : IChatClient
+public sealed partial class StandardChatCompletionClient : IChatClient
 {
     private readonly Func<LlmProviderConfigPayload> _configProvider;
     private readonly string _expectedConfigDigest;
+    private readonly LlmProviderConfigPayload _expectedConfig;
     private readonly ProviderRuntimeMemory _memory;
+    // 回传签名只属于本客户端的一段会话。不同服务或并行任务可产生相同调用编号，不能共用该映射。
+    private readonly ProviderRuntimeMemory _reasoning = new();
     private readonly ProviderRequestPacer _pacer;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -95,11 +104,13 @@ public sealed class StandardChatCompletionClient : IChatClient
         Func<LlmProviderConfigPayload> configProvider,
         ProviderRuntimeMemory? memory = null,
         ProviderRequestPacer? pacer = null,
-        HttpClient? httpClient = null)
+        HttpClient? httpClient = null,
+        LlmProviderConfigPayload? expectedConfig = null)
     {
         ArgumentNullException.ThrowIfNull(configProvider);
         _configProvider = configProvider;
-        _expectedConfigDigest = ComputeConfigDigest(configProvider());
+        _expectedConfig = expectedConfig ?? configProvider();
+        _expectedConfigDigest = ComputeConfigDigest(_expectedConfig);
         _memory = memory ?? new ProviderRuntimeMemory();
         _pacer = pacer ?? new ProviderRequestPacer();
 
@@ -114,7 +125,7 @@ public sealed class StandardChatCompletionClient : IChatClient
             _ownsHttp = false;
         }
 
-        var initial = configProvider();
+        var initial = _expectedConfig;
         Metadata = new ChatClientMetadata($"LearnFast.{initial.Protocol}", LlmEndpoint.TryValidatePublicHttpsUri(initial.Endpoint, out var u) ? u : null, initial.Model);
     }
 
@@ -135,7 +146,7 @@ public sealed class StandardChatCompletionClient : IChatClient
         var jsonText = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         VerifyConfigUnchanged();
 
-        return ParseNonStreamingResponse(protocol, jsonText, config.Model, _memory);
+        return ParseNonStreamingResponse(protocol, jsonText, config.Model, _reasoning);
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -151,56 +162,17 @@ public sealed class StandardChatCompletionClient : IChatClient
         using var req = BuildHttpRequest(config, protocol, msgList, options, stream: true);
         using var resp = await SendWithGuardsAsync(config, protocol, req, msgList, options, stream: true, cancellationToken).ConfigureAwait(false);
         await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-
-        var eventName = string.Empty;
-        var toolArgsBuffers = new Dictionary<int, (string CallId, string Name, StringBuilder Args)>();
-        var sawLengthFinish = false;
-
-        while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        var decoder = new ResponseDecoder(protocol, config.Model, _reasoning);
+        await foreach (var item in SseParser.Create(stream).EnumerateAsync(cancellationToken).ConfigureAwait(false))
         {
             VerifyConfigUnchanged();
-            if (line.StartsWith("event:", StringComparison.OrdinalIgnoreCase))
-            {
-                eventName = line[6..].Trim();
-                continue;
-            }
-
-            if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var data = line[5..].Trim();
-            if (data.Length == 0 || string.Equals(data, "[DONE]", StringComparison.Ordinal))
-            {
-                break;
-            }
-
-            foreach (var update in ParseSseEvent(protocol, eventName, data, config.Model, toolArgsBuffers, _memory))
-            {
-                if (update.FinishReason == ChatFinishReason.Length)
-                {
-                    sawLengthFinish = true;
-                }
-
+            if (string.IsNullOrWhiteSpace(item.Data)) continue;
+            if (item.Data.Trim() == "[DONE]") break;
+            if (decoder.AcceptEvent(item.EventType, item.Data) is { } update)
                 yield return update;
-            }
         }
-
-        // 若 SSE 结束时有累积未刷出的工具调用参数，仅在未因长度上限截断时产出（被截断的残缺参数禁止执行）。
-        if (!sawLengthFinish)
-        {
-            foreach (var (_, (callId, name, argsSb)) in toolArgsBuffers.OrderBy(kv => kv.Key))
-            {
-                var dict = ParseJsonObjectToDict(argsSb.ToString());
-                yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent(callId, name, dict)])
-                {
-                    FinishReason = ChatFinishReason.ToolCalls,
-                    ModelId = config.Model
-                };
-            }
-        }
+        VerifyConfigUnchanged();
+        yield return decoder.FinishStream();
     }
 
     /// <summary>探测当前文本模型是否真实支持工具调用（设置页「检测工具调用」入口复用，纯静态 Schema，NativeAOT 安全）。</summary>
@@ -211,7 +183,11 @@ public sealed class StandardChatCompletionClient : IChatClient
         try
         {
             var resp = await GetResponseAsync(messages, opts, cancellationToken).ConfigureAwait(false);
-            return resp.Messages.SelectMany(m => m.Contents).Any(c => c is FunctionCallContent);
+            var calls = resp.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().ToArray();
+            return resp.FinishReason == ChatFinishReason.ToolCalls && calls is [var call] &&
+                call.Name == ProbeToolInstance.Name && call.Arguments is { Count: 1 } args &&
+                args.TryGetValue("ping", out var value) && value is JsonElement { ValueKind: JsonValueKind.String } ping &&
+                ping.GetString() == "ok";
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -267,15 +243,16 @@ public sealed class StandardChatCompletionClient : IChatClient
     /// <summary>仅用于运行态比对的配置/凭据摘要（绝不写入日志、进度或导出包）。</summary>
     public static string ComputeConfigDigest(LlmProviderConfigPayload cfg)
     {
-        var raw = $"{cfg.ProviderKey}|{cfg.Protocol}|{cfg.Endpoint}|{cfg.ApiKey}|{cfg.Model}|{cfg.ReasoningEffort}";
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(cfg, ContractsJsonContext.Default.LlmProviderConfigPayload);
+        try { return Convert.ToHexStringLower(SHA256.HashData(bytes)); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
     private LlmProviderConfigPayload VerifyConfigUnchanged()
     {
         var current = _configProvider();
-        var digest = ComputeConfigDigest(current);
-        if (!string.Equals(digest, _expectedConfigDigest, StringComparison.Ordinal))
+        // 运行时以不可变记录整份替换配置。流式正文每个事件都核对，但同一份记录只计算一次摘要。
+        if (!ReferenceEquals(current, _expectedConfig) && !string.Equals(ComputeConfigDigest(current), _expectedConfigDigest, StringComparison.Ordinal))
         {
             throw new LlmFatalStopException("config_changed", "模型配置或凭据已发生变化，已立即停止发送请求。");
         }
@@ -297,6 +274,7 @@ public sealed class StandardChatCompletionClient : IChatClient
         bool stream,
         CancellationToken cancellationToken)
     {
+        VerifyConfigUnchanged(); // 节流等待期间配置也可能已切换。
         var resp = await _http.SendAsync(req, stream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
         if (resp.IsSuccessStatusCode)
         {
@@ -317,15 +295,15 @@ public sealed class StandardChatCompletionClient : IChatClient
             resp.Dispose();
         }
 
-        // 若服务端拒收可选参数 reasoning_effort，记住并去参数重试一次（同样遵守配置摘要校验与起点节流）。
-        if (status == HttpStatusCode.BadRequest
-            && !string.IsNullOrWhiteSpace(config.ReasoningEffort)
-            && !_memory.IsParameterRejected(config.ProviderKey, "reasoning_effort")
-            && body.Contains("reasoning", StringComparison.OrdinalIgnoreCase))
+        // 仅在服务明确拒绝请求中携带的可选参数时重试一次，避免对额度不足等错误重复发送。
+        if (status == HttpStatusCode.BadRequest && !IsQuotaExhausted(body)
+            && RejectedOptionalParameter(body, config, protocol, stream) is { } rejected
+            && !_memory.IsParameterRejected(config.ProviderKey, rejected))
         {
-            _memory.MarkParameterRejected(config.ProviderKey, "reasoning_effort");
+            _memory.MarkParameterRejected(config.ProviderKey, rejected);
             var latestConfig = VerifyConfigUnchanged();
             await _pacer.WaitTurnAsync(latestConfig.ProviderKey, cancellationToken).ConfigureAwait(false);
+            VerifyConfigUnchanged();
             using var retryReq = BuildHttpRequest(latestConfig, protocol, messages, options, stream);
             var retryResp = await _http.SendAsync(retryReq, stream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
             if (retryResp.IsSuccessStatusCode)
@@ -345,19 +323,78 @@ public sealed class StandardChatCompletionClient : IChatClient
             }
         }
 
+        // 部分供应商用 429 表示余额耗尽。永久性拒绝优先于按状态码退避。
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.PaymentRequired or HttpStatusCode.Forbidden || IsQuotaExhausted(body))
+        {
+            throw new LlmFatalStopException($"http_{(int)status}", $"模型认证或额度错误 ({(int)status})。", status);
+        }
+
         if (status == HttpStatusCode.TooManyRequests)
         {
-            throw new LlmRateLimitException($"供应商限流 (429)：{TruncateForLog(body)}", retryAfter);
+            throw new LlmRateLimitException("供应商限流 (429)。", retryAfter);
         }
 
-        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.PaymentRequired or HttpStatusCode.Forbidden
-            || body.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase)
-            || body.Contains("insufficient_balance", StringComparison.OrdinalIgnoreCase))
+        if (status == HttpStatusCode.BadRequest && IsContextLimit(body))
+            throw new HttpRequestException("context_length_exceeded", null, status);
+
+        // 网关可能在响应里回显请求、课程资料甚至鉴权头。异常会进入桌面状态和持久化运行记录。
+        throw new HttpRequestException($"模型请求失败 ({(int)status})。", null, status);
+    }
+
+    private static string? RejectedOptionalParameter(string body, LlmProviderConfigPayload config, LlmApiProtocol protocol, bool stream)
+    {
+        try
         {
-            throw new LlmFatalStopException($"http_{(int)status}", $"模型认证或额度错误 ({(int)status})：{TruncateForLog(body)}", status);
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return null;
+            var name = error.TryGetProperty("param", out var param) && param.ValueKind == JsonValueKind.String ? param.GetString() : null;
+            var detail = error.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String ? message.GetString() : null;
+            bool Mentions(string field) => name == field || name is null && detail?.Contains(field, StringComparison.OrdinalIgnoreCase) == true;
+            if (protocol == LlmApiProtocol.ChatCompletions && stream && Mentions("stream_options")) return "stream_options";
+            if (!string.IsNullOrWhiteSpace(config.ReasoningEffort) &&
+                (protocol == LlmApiProtocol.ChatCompletions && Mentions("reasoning_effort")
+                || protocol == LlmApiProtocol.Responses && (Mentions("reasoning.effort") || Mentions("reasoning")))) return "reasoning_effort";
+            return null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static bool IsContextLimit(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+                error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&
+                code.GetString() is "context_length_exceeded" or "context_window_exceeded";
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>只解释协议的错误字段，消息里引用的用户输入不能改变重试决策。</summary>
+    private static bool IsQuotaExhausted(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            var error = root.TryGetProperty("error", out var nested) ? nested : root;
+            if (error.ValueKind == JsonValueKind.String) return IsQuotaCode(error);
+            return error.ValueKind == JsonValueKind.Object &&
+                ((error.TryGetProperty("code", out var code) && IsQuotaCode(code))
+                 || (error.TryGetProperty("type", out var type) && IsQuotaCode(type)));
+        }
+        catch (JsonException)
+        {
+            // HTML 网关错误等非结构化响应仅按 HTTP 状态码处理。
+            return false;
         }
 
-        throw new HttpRequestException($"模型请求失败 ({(int)status})：{TruncateForLog(body)}", null, status);
+        static bool IsQuotaCode(JsonElement field) => field.ValueKind == JsonValueKind.String &&
+            field.GetString() is "insufficient_quota" or "insufficient_balance";
     }
 
     private static TimeSpan? ExtractRetryAfter(RetryConditionHeaderValue? header)
@@ -388,32 +425,25 @@ public sealed class StandardChatCompletionClient : IChatClient
         ChatOptions? options,
         bool stream)
     {
-        var uri = LlmEndpoint.BuildUri(config.Endpoint, protocol, config.Model);
+        var uri = LlmEndpoint.BuildUri(config.Endpoint, protocol, config.Model, stream);
         if (stream && protocol == LlmApiProtocol.GoogleGenerateContent)
         {
             var builder = new UriBuilder(uri) { Query = "alt=sse" };
             uri = builder.Uri;
         }
 
-        var req = new HttpRequestMessage(HttpMethod.Post, uri);
-        switch (protocol)
+        var req = AuthorizedRequest(HttpMethod.Post, uri, config, protocol);
+        // 即使改课和导师有自己的预算，也必须遵守用户配置的输出上限。
+        if (config.MaxOutputTokens > 0 && (options?.MaxOutputTokens is not { } requested || requested > config.MaxOutputTokens))
         {
-            case LlmApiProtocol.AnthropicMessages:
-                req.Headers.Add("x-api-key", config.ApiKey);
-                req.Headers.Add("anthropic-version", "2023-06-01");
-                break;
-            case LlmApiProtocol.GoogleInteractions:
-            case LlmApiProtocol.GoogleGenerateContent:
-                req.Headers.Add("x-goog-api-key", config.ApiKey);
-                break;
-            default:
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiKey);
-                break;
+            options = options?.Clone() ?? new ChatOptions();
+            options.MaxOutputTokens = config.MaxOutputTokens;
         }
 
         var allowReasoning = !string.IsNullOrWhiteSpace(config.ReasoningEffort)
             && !_memory.IsParameterRejected(config.ProviderKey, "reasoning_effort");
-        var utf8Body = WriteRequestBodyUtf8(protocol, config.Model, messages, options, stream, allowReasoning ? config.ReasoningEffort : null, _memory);
+        var utf8Body = WriteRequestBodyUtf8(protocol, config.Model, messages, options, stream, allowReasoning ? config.ReasoningEffort : null, _reasoning,
+            !_memory.IsParameterRejected(config.ProviderKey, "stream_options"));
         req.Content = new ByteArrayContent(utf8Body);
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
         return req;
@@ -426,7 +456,8 @@ public sealed class StandardChatCompletionClient : IChatClient
         ChatOptions? options,
         bool stream,
         string? reasoningEffort,
-        ProviderRuntimeMemory? memory = null)
+        ProviderRuntimeMemory? memory = null,
+        bool includeUsage = true)
     {
         using var ms = new MemoryStream();
         using var w = new Utf8JsonWriter(ms);
@@ -434,7 +465,7 @@ public sealed class StandardChatCompletionClient : IChatClient
         switch (protocol)
         {
             case LlmApiProtocol.ChatCompletions:
-                WriteChatCompletionsBody(w, model, messages, options, stream, reasoningEffort);
+                WriteChatCompletionsBody(w, model, messages, options, stream, reasoningEffort, memory, includeUsage);
                 break;
             case LlmApiProtocol.Responses:
                 WriteResponsesBody(w, model, messages, options, stream, reasoningEffort, memory);
@@ -443,10 +474,10 @@ public sealed class StandardChatCompletionClient : IChatClient
                 WriteAnthropicBody(w, model, messages, options, stream);
                 break;
             case LlmApiProtocol.GoogleInteractions:
-                WriteGoogleInteractionsBody(w, model, messages, options, stream);
+                WriteGoogleInteractionsBody(w, model, messages, options, stream, memory);
                 break;
             case LlmApiProtocol.GoogleGenerateContent:
-                WriteGoogleGenerateContentBody(w, messages, options);
+                WriteGoogleGenerateContentBody(w, messages, options, memory);
                 break;
         }
 
@@ -454,12 +485,19 @@ public sealed class StandardChatCompletionClient : IChatClient
         return ms.ToArray();
     }
 
-    private static void WriteChatCompletionsBody(Utf8JsonWriter w, string model, IReadOnlyList<ChatMessage> messages, ChatOptions? options, bool stream, string? reasoningEffort)
+    private static void WriteChatCompletionsBody(Utf8JsonWriter w, string model, IReadOnlyList<ChatMessage> messages, ChatOptions? options, bool stream, string? reasoningEffort,
+        ProviderRuntimeMemory? memory, bool includeUsage)
     {
         w.WriteStartObject();
         w.WriteString("model", model);
         w.WriteBoolean("stream", stream);
         if (options?.MaxOutputTokens is { } maxTok) w.WriteNumber("max_tokens", maxTok);
+        if (stream && includeUsage)
+        {
+            w.WriteStartObject("stream_options");
+            w.WriteBoolean("include_usage", true);
+            w.WriteEndObject();
+        }
         if (reasoningEffort is not null) w.WriteString("reasoning_effort", reasoningEffort);
 
         w.WriteStartArray("messages");
@@ -485,6 +523,8 @@ public sealed class StandardChatCompletionClient : IChatClient
             var calls = msg.Contents.OfType<FunctionCallContent>().ToList();
             if (calls.Count > 0)
             {
+                if (memory?.TryGetSignedReasoning(calls[0].CallId, out var trace) == true)
+                    w.WriteString("reasoning_content", trace);
                 w.WriteStartArray("tool_calls");
                 foreach (var c in calls)
                 {
@@ -533,6 +573,10 @@ public sealed class StandardChatCompletionClient : IChatClient
         w.WriteStartObject();
         w.WriteString("model", model);
         w.WriteBoolean("stream", stream);
+        w.WriteBoolean("store", false);
+        w.WriteStartArray("include");
+        w.WriteStringValue("reasoning.encrypted_content");
+        w.WriteEndArray();
         if (options?.MaxOutputTokens is { } maxTok) w.WriteNumber("max_output_tokens", maxTok);
         if (reasoningEffort is not null)
         {
@@ -567,6 +611,8 @@ public sealed class StandardChatCompletionClient : IChatClient
                 {
                     w.WriteStartObject();
                     w.WriteString("type", "reasoning");
+                    w.WriteStartArray("summary");
+                    w.WriteEndArray();
                     w.WriteString("encrypted_content", sig);
                     w.WriteEndObject();
                 }
@@ -590,22 +636,7 @@ public sealed class StandardChatCompletionClient : IChatClient
 
         w.WriteEndArray();
 
-        if (options?.Tools is { Count: > 0 } tools)
-        {
-            w.WriteStartArray("tools");
-            foreach (var fn in tools.OfType<AIFunction>())
-            {
-                w.WriteStartObject();
-                w.WriteString("type", "function");
-                w.WriteString("name", fn.Name);
-                w.WriteString("description", fn.Description);
-                w.WritePropertyName("parameters");
-                fn.JsonSchema.WriteTo(w);
-                w.WriteEndObject();
-            }
-
-            w.WriteEndArray();
-        }
+        WriteFunctionDeclarations(w, options);
 
         w.WriteEndObject();
     }
@@ -684,385 +715,8 @@ public sealed class StandardChatCompletionClient : IChatClient
         w.WriteEndObject();
     }
 
-    private static void WriteGoogleInteractionsBody(Utf8JsonWriter w, string model, IReadOnlyList<ChatMessage> messages, ChatOptions? options, bool stream)
-    {
-        w.WriteStartObject();
-        w.WriteString("model", model);
-        w.WriteBoolean("stream", stream);
-        var sys = string.Join("\n", messages.Where(m => m.Role == ChatRole.System).Select(m => m.Text));
-        if (!string.IsNullOrEmpty(sys)) w.WriteString("system_instruction", sys);
-        var userText = string.Join("\n\n", messages.Where(m => m.Role != ChatRole.System).Select(m => m.Text));
-        w.WriteString("input", userText);
-        if (options?.MaxOutputTokens is { } maxTok)
-        {
-            w.WriteStartObject("generation_config");
-            w.WriteNumber("max_output_tokens", maxTok);
-            w.WriteEndObject();
-        }
-
-        w.WriteEndObject();
-    }
-
-    private static void WriteGoogleGenerateContentBody(Utf8JsonWriter w, IReadOnlyList<ChatMessage> messages, ChatOptions? options)
-    {
-        w.WriteStartObject();
-        var sys = string.Join("\n", messages.Where(m => m.Role == ChatRole.System).Select(m => m.Text));
-        if (!string.IsNullOrEmpty(sys))
-        {
-            w.WriteStartObject("systemInstruction");
-            w.WriteStartArray("parts");
-            w.WriteStartObject();
-            w.WriteString("text", sys);
-            w.WriteEndObject();
-            w.WriteEndArray();
-            w.WriteEndObject();
-        }
-
-        w.WriteStartArray("contents");
-        foreach (var msg in messages.Where(m => m.Role != ChatRole.System))
-        {
-            w.WriteStartObject();
-            w.WriteString("role", msg.Role == ChatRole.Assistant ? "model" : "user");
-            w.WriteStartArray("parts");
-            if (!string.IsNullOrEmpty(msg.Text))
-            {
-                w.WriteStartObject();
-                w.WriteString("text", msg.Text);
-                w.WriteEndObject();
-            }
-
-            foreach (var call in msg.Contents.OfType<FunctionCallContent>())
-            {
-                w.WriteStartObject();
-                w.WriteStartObject("functionCall");
-                w.WriteString("name", call.Name);
-                w.WritePropertyName("args");
-                WriteRawJsonObject(w, SerializeArgumentsJson(call.Arguments));
-                w.WriteEndObject();
-                w.WriteEndObject();
-            }
-
-            foreach (var res in msg.Contents.OfType<FunctionResultContent>())
-            {
-                w.WriteStartObject();
-                w.WriteStartObject("functionResponse");
-                w.WriteString("name", res.CallId);
-                w.WriteStartObject("response");
-                w.WriteString("content", res.Result?.ToString() ?? string.Empty);
-                w.WriteEndObject();
-                w.WriteEndObject();
-                w.WriteEndObject();
-            }
-
-            w.WriteEndArray();
-            w.WriteEndObject();
-        }
-
-        w.WriteEndArray();
-
-        if (options?.MaxOutputTokens is { } maxTok)
-        {
-            w.WriteStartObject("generationConfig");
-            w.WriteNumber("maxOutputTokens", maxTok);
-            w.WriteEndObject();
-        }
-
-        w.WriteEndObject();
-    }
-
-    private static ChatResponse ParseNonStreamingResponse(LlmApiProtocol protocol, string jsonText, string model, ProviderRuntimeMemory memory)
-    {
-        using var doc = JsonDocument.Parse(jsonText);
-        var root = doc.RootElement;
-        var contents = new List<AIContent>();
-        UsageDetails? usage = null;
-        var finish = ChatFinishReason.Stop;
-
-        switch (protocol)
-        {
-            case LlmApiProtocol.ChatCompletions:
-                if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
-                {
-                    var ch = choices[0];
-                    if (ch.TryGetProperty("message", out var msg))
-                    {
-                        if (msg.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String)
-                            contents.Add(new TextContent(c.GetString() ?? string.Empty));
-                        if (msg.TryGetProperty("tool_calls", out var tcs) && tcs.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var tc in tcs.EnumerateArray())
-                            {
-                                var id = tc.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-                                var fn = tc.GetProperty("function");
-                                var name = fn.GetProperty("name").GetString() ?? string.Empty;
-                                var args = ParseJsonObjectToDict(fn.GetProperty("arguments").GetString());
-                                contents.Add(new FunctionCallContent(id, name, args));
-                            }
-                        }
-                    }
-
-                    finish = MapFinishReason(ch.TryGetProperty("finish_reason", out var fr) ? fr.GetString() : null);
-                }
-
-                usage = ParseOpenAiUsage(root);
-                break;
-
-            case LlmApiProtocol.Responses:
-                if (root.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.Array)
-                {
-                    string? lastReasoningSig = null;
-                    foreach (var item in output.EnumerateArray())
-                    {
-                        var t = item.TryGetProperty("type", out var tp) ? tp.GetString() : null;
-                        if (t == "reasoning" && item.TryGetProperty("encrypted_content", out var enc))
-                        {
-                            lastReasoningSig = enc.GetString();
-                        }
-                        else if (t == "function_call")
-                        {
-                            var callId = item.GetProperty("call_id").GetString() ?? Guid.NewGuid().ToString("N");
-                            var name = item.GetProperty("name").GetString() ?? string.Empty;
-                            var args = ParseJsonObjectToDict(item.GetProperty("arguments").GetString());
-                            if (!string.IsNullOrEmpty(lastReasoningSig))
-                            {
-                                memory.SaveSignedReasoning(callId, lastReasoningSig);
-                            }
-
-                            contents.Add(new FunctionCallContent(callId, name, args));
-                            finish = ChatFinishReason.ToolCalls;
-                        }
-                        else if (t == "message" && item.TryGetProperty("content", out var mcs))
-                        {
-                            foreach (var mc in mcs.EnumerateArray())
-                            {
-                                if (mc.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
-                                    contents.Add(new TextContent(txt.GetString() ?? string.Empty));
-                            }
-                        }
-                    }
-                }
-
-                usage = ParseOpenAiUsage(root);
-                break;
-
-            case LlmApiProtocol.AnthropicMessages:
-                if (root.TryGetProperty("content", out var anthContent) && anthContent.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var blk in anthContent.EnumerateArray())
-                    {
-                        var bt = blk.TryGetProperty("type", out var btp) ? btp.GetString() : null;
-                        if (bt == "text" && blk.TryGetProperty("text", out var txt))
-                            contents.Add(new TextContent(txt.GetString() ?? string.Empty));
-                        else if (bt == "tool_use")
-                        {
-                            var id = blk.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-                            var name = blk.GetProperty("name").GetString() ?? string.Empty;
-                            var args = blk.TryGetProperty("input", out var inp) ? ParseJsonObjectToDict(inp.GetRawText()) : new Dictionary<string, object?>();
-                            contents.Add(new FunctionCallContent(id, name, args));
-                        }
-                    }
-                }
-
-                finish = MapFinishReason(root.TryGetProperty("stop_reason", out var sr) ? sr.GetString() : null);
-                if (root.TryGetProperty("usage", out var au))
-                {
-                    usage = new UsageDetails
-                    {
-                        InputTokenCount = au.TryGetProperty("input_tokens", out var it) ? it.GetInt64() : null,
-                        OutputTokenCount = au.TryGetProperty("output_tokens", out var ot) ? ot.GetInt64() : null,
-                        CachedInputTokenCount = au.TryGetProperty("cache_read_input_tokens", out var ct) ? ct.GetInt64() : null
-                    };
-                }
-
-                break;
-
-            case LlmApiProtocol.GoogleInteractions:
-            case LlmApiProtocol.GoogleGenerateContent:
-                ParseGeminiContent(root, contents, ref finish, ref usage);
-                break;
-        }
-
-        return new ChatResponse(new ChatMessage(ChatRole.Assistant, contents))
-        {
-            FinishReason = finish,
-            Usage = usage,
-            ModelId = model
-        };
-    }
-
-    private static IEnumerable<ChatResponseUpdate> ParseSseEvent(
-        LlmApiProtocol protocol,
-        string eventName,
-        string data,
-        string model,
-        Dictionary<int, (string CallId, string Name, StringBuilder Args)> toolBuffers,
-        ProviderRuntimeMemory memory)
-    {
-        using var doc = JsonDocument.Parse(data);
-        var root = doc.RootElement;
-
-        if (protocol == LlmApiProtocol.ChatCompletions)
-        {
-            if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
-            {
-                var ch = choices[0];
-                if (ch.TryGetProperty("delta", out var delta))
-                {
-                    if (delta.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String)
-                        yield return new ChatResponseUpdate(ChatRole.Assistant, c.GetString()) { ModelId = model };
-
-                    if (delta.TryGetProperty("tool_calls", out var tcs) && tcs.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var tc in tcs.EnumerateArray())
-                        {
-                            var idx = tc.TryGetProperty("index", out var ix) ? ix.GetInt32() : 0;
-                            if (!toolBuffers.TryGetValue(idx, out var entry))
-                            {
-                                entry = (string.Empty, string.Empty, new StringBuilder());
-                            }
-
-                            if (tc.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
-                                entry.CallId = idEl.GetString() ?? entry.CallId;
-                            if (tc.TryGetProperty("function", out var fn))
-                            {
-                                if (fn.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String)
-                                    entry.Name += nEl.GetString();
-                                if (fn.TryGetProperty("arguments", out var aEl) && aEl.ValueKind == JsonValueKind.String)
-                                    entry.Args.Append(aEl.GetString());
-                            }
-
-                            toolBuffers[idx] = entry;
-                        }
-                    }
-                }
-
-                if (ch.TryGetProperty("finish_reason", out var fr) && fr.ValueKind == JsonValueKind.String)
-                {
-                    yield return new ChatResponseUpdate(ChatRole.Assistant, [])
-                    {
-                        FinishReason = MapFinishReason(fr.GetString()),
-                        ModelId = model
-                    };
-                }
-            }
-
-            if (ParseOpenAiUsage(root) is { } usage)
-            {
-                yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(usage)]) { ModelId = model };
-            }
-
-            yield break;
-        }
-
-        if (protocol == LlmApiProtocol.Responses)
-        {
-            if (eventName == "response.output_text.delta" && root.TryGetProperty("delta", out var dTxt))
-            {
-                yield return new ChatResponseUpdate(ChatRole.Assistant, dTxt.GetString()) { ModelId = model };
-            }
-            else if (eventName == "response.output_item.done" && root.TryGetProperty("item", out var item))
-            {
-                var t = item.TryGetProperty("type", out var tp) ? tp.GetString() : null;
-                if (t == "function_call")
-                {
-                    var callId = item.GetProperty("call_id").GetString() ?? Guid.NewGuid().ToString("N");
-                    var name = item.GetProperty("name").GetString() ?? string.Empty;
-                    var args = ParseJsonObjectToDict(item.GetProperty("arguments").GetString());
-                    yield return new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent(callId, name, args)]) { ModelId = model };
-                }
-                else if (t == "reasoning" && item.TryGetProperty("id", out var rid) && item.TryGetProperty("encrypted_content", out var enc))
-                {
-                    memory.SaveSignedReasoning(rid.GetString() ?? string.Empty, enc.GetString() ?? string.Empty);
-                }
-            }
-            else if (eventName == "response.completed" && root.TryGetProperty("response", out var respEl) && ParseOpenAiUsage(respEl) is { } ru)
-            {
-                yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(ru)]) { FinishReason = ChatFinishReason.Stop, ModelId = model };
-            }
-
-            yield break;
-        }
-
-        if (protocol == LlmApiProtocol.AnthropicMessages)
-        {
-            if (eventName == "content_block_delta" && root.TryGetProperty("delta", out var d))
-            {
-                if (d.TryGetProperty("text", out var txt))
-                    yield return new ChatResponseUpdate(ChatRole.Assistant, txt.GetString()) { ModelId = model };
-                else if (d.TryGetProperty("partial_json", out var pj) && root.TryGetProperty("index", out var ix) && toolBuffers.TryGetValue(ix.GetInt32(), out var tb))
-                {
-                    tb.Args.Append(pj.GetString());
-                    toolBuffers[ix.GetInt32()] = tb;
-                }
-            }
-            else if (eventName == "content_block_start" && root.TryGetProperty("content_block", out var cb) && cb.TryGetProperty("type", out var cbt) && cbt.GetString() == "tool_use")
-            {
-                var idx = root.TryGetProperty("index", out var ix) ? ix.GetInt32() : toolBuffers.Count;
-                toolBuffers[idx] = (cb.GetProperty("id").GetString() ?? string.Empty, cb.GetProperty("name").GetString() ?? string.Empty, new StringBuilder());
-            }
-            else if (eventName == "message_delta")
-            {
-                var reason = root.TryGetProperty("delta", out var md) && md.TryGetProperty("stop_reason", out var sr) ? MapFinishReason(sr.GetString()) : ChatFinishReason.Stop;
-                var contents = new List<AIContent>();
-                if (root.TryGetProperty("usage", out var u) && u.TryGetProperty("output_tokens", out var ot))
-                {
-                    contents.Add(new UsageContent(new UsageDetails { OutputTokenCount = ot.GetInt64() }));
-                }
-
-                yield return new ChatResponseUpdate(ChatRole.Assistant, contents) { FinishReason = reason, ModelId = model };
-            }
-
-            yield break;
-        }
-
-        // Google Interactions / GenerateContent SSE 统一提取文本与用量。
-        var gContents = new List<AIContent>();
-        ChatFinishReason gFinish = ChatFinishReason.Stop;
-        UsageDetails? gUsage = null;
-        ParseGeminiContent(root, gContents, ref gFinish, ref gUsage);
-        if (gUsage is not null) gContents.Add(new UsageContent(gUsage));
-        if (gContents.Count > 0)
-        {
-            yield return new ChatResponseUpdate(ChatRole.Assistant, gContents) { FinishReason = gFinish, ModelId = model };
-        }
-    }
-
-    private static void ParseGeminiContent(JsonElement root, List<AIContent> contents, ref ChatFinishReason finish, ref UsageDetails? usage)
-    {
-        if (root.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
-        {
-            var c0 = cands[0];
-            if (c0.TryGetProperty("content", out var content) && content.TryGetProperty("parts", out var parts))
-            {
-                foreach (var p in parts.EnumerateArray())
-                {
-                    if (p.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
-                        contents.Add(new TextContent(txt.GetString() ?? string.Empty));
-                    else if (p.TryGetProperty("functionCall", out var fc))
-                    {
-                        var name = fc.GetProperty("name").GetString() ?? string.Empty;
-                        var args = fc.TryGetProperty("args", out var a) ? ParseJsonObjectToDict(a.GetRawText()) : new Dictionary<string, object?>();
-                        contents.Add(new FunctionCallContent(Guid.NewGuid().ToString("N"), name, args));
-                        finish = ChatFinishReason.ToolCalls;
-                    }
-                }
-            }
-        }
-        else if (root.TryGetProperty("text", out var flatText) && flatText.ValueKind == JsonValueKind.String)
-        {
-            contents.Add(new TextContent(flatText.GetString() ?? string.Empty));
-        }
-
-        if (root.TryGetProperty("usageMetadata", out var um))
-        {
-            usage = new UsageDetails
-            {
-                InputTokenCount = um.TryGetProperty("promptTokenCount", out var pt) ? pt.GetInt64() : null,
-                OutputTokenCount = um.TryGetProperty("candidatesTokenCount", out var ct) ? ct.GetInt64() : null,
-                CachedInputTokenCount = um.TryGetProperty("cachedContentTokenCount", out var cct) ? cct.GetInt64() : null
-            };
-        }
-    }
+    private static ChatResponse ParseNonStreamingResponse(LlmApiProtocol protocol, string jsonText, string model, ProviderRuntimeMemory memory) =>
+        new ResponseDecoder(protocol, model, memory).ReadResponse(jsonText);
 
     private static UsageDetails? ParseOpenAiUsage(JsonElement root)
     {
@@ -1075,7 +729,7 @@ public sealed class StandardChatCompletionClient : IChatClient
             : u.TryGetProperty("input_tokens", out var it) ? it.GetInt64() : null;
         long? output = u.TryGetProperty("completion_tokens", out var ct) ? ct.GetInt64()
             : u.TryGetProperty("output_tokens", out var ot) ? ot.GetInt64() : null;
-        long? cached = null;
+        long? cached = u.TryGetProperty("prompt_cache_hit_tokens", out var hits) && hits.ValueKind == JsonValueKind.Number ? hits.GetInt64() : null;
         if (u.TryGetProperty("prompt_tokens_details", out var ptd) && ptd.TryGetProperty("cached_tokens", out var c1))
             cached = c1.GetInt64();
         else if (u.TryGetProperty("input_tokens_details", out var itd) && itd.TryGetProperty("cached_tokens", out var c2))
@@ -1088,7 +742,7 @@ public sealed class StandardChatCompletionClient : IChatClient
     {
         "length" or "max_tokens" or "max_output_tokens" => ChatFinishReason.Length,
         "tool_calls" or "tool_use" => ChatFinishReason.ToolCalls,
-        "content_filter" => ChatFinishReason.ContentFilter,
+        "content_filter" or "safety" or "recitation" or "prohibited_content" or "blocklist" or "refusal" => ChatFinishReason.ContentFilter,
         _ => ChatFinishReason.Stop
     };
 
@@ -1134,34 +788,18 @@ public sealed class StandardChatCompletionClient : IChatClient
         doc.RootElement.WriteTo(w);
     }
 
-    private static Dictionary<string, object?> ParseJsonObjectToDict(string? json)
+    private static Dictionary<string, object?> ParseJsonObjectToDict(string json)
     {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("工具调用参数必须是对象。");
         var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (string.IsNullOrWhiteSpace(json))
+        foreach (var prop in doc.RootElement.EnumerateObject())
         {
-            return dict;
+            if (!dict.TryAdd(prop.Name, prop.Value.Clone()))
+                throw new InvalidDataException("工具调用包含重复参数。");
         }
-
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return dict;
-            }
-
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                dict[prop.Name] = prop.Value.Clone();
-            }
-        }
-        catch (JsonException)
-        {
-            // 残缺参数交由宿主上层拦截校验。
-        }
-
         return dict;
     }
 
-    private static string TruncateForLog(string text) => text.Length <= 240 ? text : text[..240];
 }

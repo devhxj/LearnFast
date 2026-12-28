@@ -24,6 +24,8 @@ namespace LearnFast.IntegrationTests;
 /// <summary>
 /// 验证本地嵌入/重排/Silero VAD 运行时接线、加密配置持久化、旧词法库安全切换、动态窗口标题同步以及真实本地 ONNX 权重端到端验收。
 /// </summary>
+// 本组包含实权重计时，并会短暂改变进程的语言。避免同时运行渲染测试，让帧和断言读到不同语言。
+[Collection("G5")]
 public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
 {
     [Fact]
@@ -61,6 +63,7 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
                         new SourcePagePayload { PageNumber = 2, Status = LearnFastDomainConstants.SourcePageStatuses.Confirmed, Text = "光合作用将光能转化为化学能储存在有机物中。" }
                     ]
                 };
+                await runtime.CourseRepository.SaveSourceAsync(courseId, source, ct);
                 await runtime.RetrievalService.RebuildCourseIndexAsync(courseId, [source], cancellationToken: ct);
 
                 // 保存含密钥的在线配置（落盘必须加密且不含明文密钥）
@@ -145,7 +148,8 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
     [Fact]
     public void SwitchingLanguageUpdatesHostWindowTitleImmediatelyWithoutRestart()
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "Initial", Size = new Size(1024, 680) };
         var window = Assert.IsType<HeadlessWindow>(platform.CreateWindow(options));
         using var backend = new SoftwareRenderBackend();
@@ -294,6 +298,7 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
                 Pages = pages
             };
 
+            await runtime.CourseRepository.SaveSourceAsync(courseId, source, ct);
             var swIndex = Stopwatch.StartNew();
             var count = await runtime.RetrievalService.RebuildCourseIndexAsync(courseId, [source], cancellationToken: ct);
             swIndex.Stop();
@@ -326,7 +331,9 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
                 PageNumber = i, Status = LearnFastDomainConstants.SourcePageStatuses.Confirmed,
                 Text = $"正方形边长 {i}，周长 {4 * i}。"
             }).ToArray();
-            var built = await runtime.RetrievalService.RebuildCourseIndexAsync(courseId, [source with { Pages = notes }], cancellationToken: ct);
+            source = source with { Pages = notes };
+            await runtime.CourseRepository.SaveSourceAsync(courseId, source, ct);
+            var built = await runtime.RetrievalService.RebuildCourseIndexAsync(courseId, [source], cancellationToken: ct);
             Assert.Equal(1000, built);
             foreach (var withRerank in new[] { true, false })
             {

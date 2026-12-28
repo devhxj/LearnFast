@@ -17,6 +17,8 @@ public sealed record CourseManifestPayload
     public string Language { get; init; } = "zh-Hans";
     public string Origin { get; init; } = LearnFastDomainConstants.CourseOrigins.Local;
     public string? ExamDate { get; init; }
+    /// <summary>用户选定的装饰图摘要。与正文证据引用分离，缺省使用内置水彩画。</summary>
+    public string? CoverSha256 { get; init; }
     public IReadOnlyList<TopicSummaryPayload> Topics { get; init; } = [];
     public Dictionary<string, CitationPayload> Citations { get; init; } = new(StringComparer.Ordinal);
     public IReadOnlyList<GlossaryEntryPayload> Glossary { get; init; } = [];
@@ -90,12 +92,24 @@ public sealed record ContentBlockPayload
     public string? Expression { get; init; }
     public double? XMin { get; init; }
     public double? XMax { get; init; }
+    /// <summary>多曲线与滑杆载荷。旧课程继续使用 expression、x_min、x_max，读取时统一解析为同一份坐标范围。</summary>
+    public IReadOnlyList<string>? Expressions { get; init; }
+    public double[]? XRange { get; init; }
+    public double[]? YRange { get; init; }
+    public IReadOnlyList<PlotParameterPayload>? Parameters { get; init; }
+    public string? Mermaid { get; init; }
+    /// <summary>指向本块 refs 中已确认的资料页，不接受文件路径或外部 URL。</summary>
+    public string? ImageRef { get; init; }
+    public string? Caption { get; init; }
     public IReadOnlyList<DiagramPartPayload>? Primitives { get; init; }
     public IReadOnlyList<FilmScenePayload>? Scenes { get; init; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
+
+/// <summary>图像滑杆的变量、闭区间、初值和步长。实际选值是浏览状态，不改写课件。</summary>
+public sealed record PlotParameterPayload(string Name, double Min, double Max, double Value, double Step);
 
 /// <summary>封闭原语。坐标依次表示端点、包围盒或圆心和半径，多边形使用连续的 x,y 对。</summary>
 public sealed record DiagramPartPayload(string Type, IReadOnlyList<double> Coordinates, string? PartId = null,
@@ -136,6 +150,8 @@ public sealed record ExercisePayload
     public string Solution { get; init; } = string.Empty;
     public IReadOnlyList<string> Refs { get; init; } = [];
     public ExerciseReviewPayload Review { get; init; } = new();
+    /// <summary>由宿主记录模板变式来源，错题快照可直接复现，模板更新后仍保留当时的题面。</summary>
+    public TemplateInstancePayload? TemplateInstance { get; init; }
     public IReadOnlyList<RubricCriterionPayload>? RubricCriteria { get; init; }
     public IReadOnlyList<DiagramLabelTargetPayload>? LabelTargets { get; init; }
     public IReadOnlyList<double>? PredictionSamplePoints { get; init; }
@@ -171,6 +187,10 @@ public sealed record CardPayload
     public required string Id { get; init; }
     public required string Front { get; init; }
     public required string Back { get; init; }
+    /// <summary>题干后显示的填空句，按片段顺序揭示隐藏的内容。普通卡省略。</summary>
+    public IReadOnlyList<ClozePartPayload>? Cloze { get; init; }
+    public CardMediaPayload? FrontMedia { get; init; }
+    public CardMediaPayload? BackMedia { get; init; }
     public required string TopicId { get; init; }
     public IReadOnlyList<string> Refs { get; init; } = [];
 
@@ -178,13 +198,24 @@ public sealed record CardPayload
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
-/// <summary>二期参数化练习模板（固定种子确定性生成，不调用模型）。</summary>
+/// <summary>片段直接存放原文。重复词、组合字符和多语言句子均不依赖字符下标或标记解析。</summary>
+public sealed record ClozePartPayload(string Text, bool Hidden = false);
+
+/// <summary>正反面均可附公式和资料页图。ImageRef 是本卡 Refs 内的编号，模型不可提交文件路径。</summary>
+public sealed record CardMediaPayload(string? Latex = null, string? ImageRef = null);
+
+/// <summary>实际取样使用的模板编号与种子。</summary>
+public sealed record TemplateInstancePayload(string TemplateId, int Seed);
+
+/// <summary>二期参数化练习模板（固定种子确定性生成，不调用模型）。只有附本次证据的模板才能生成可练习的变式。</summary>
 public sealed record ExerciseTemplatePayload
 {
     public required string Id { get; init; }
     public required string TopicId { get; init; }
     public required string Pattern { get; init; }
     public int DefaultSeed { get; init; }
+    public int Difficulty { get; init; } = 3;
+    public IReadOnlyList<string> Refs { get; init; } = [];
     public string? ExerciseType { get; init; }
     public string? AnswerExpression { get; init; }
     public double? Tolerance { get; init; }
@@ -207,6 +238,8 @@ public sealed record TemplateParameterSpecPayload
 public sealed record CitationPayload
 {
     public required string SourceId { get; init; }
+    /// <summary>由宿主按确认页写入。精简分享包没有原件，也须能区分基于大纲的推演与讲义摘录。</summary>
+    public string? SourceKind { get; init; }
     public required SourceLocatorPayload Locator { get; init; }
     public string? Quote { get; init; }
 }
@@ -217,6 +250,8 @@ public sealed record SourceLocatorPayload
     public required string Kind { get; init; }
     public int? Page { get; init; }
     public int? Slide { get; init; }
+    /// <summary>时间片在原资料内的稳定编号。旧包缺少该字段时按完整起止时间定位。</summary>
+    public int? Segment { get; init; }
     public double? Start { get; init; }
     public double? End { get; init; }
     public string? Url { get; init; }
@@ -237,7 +272,10 @@ public sealed record ExamTemplatePayload
     public required string Title { get; init; }
     public int DurationMinutes { get; init; } = 60;
     public IReadOnlyList<ExamSectionBlueprintPayload> Sections { get; init; } = [];
+    /// <summary>由样卷提取的模板须给出当次已读的样卷页引用。内置模板和旧版课程可缺省。</summary>
+    public IReadOnlyList<string> SourceRefs { get; init; } = [];
 }
 
-/// <summary>模拟考分节蓝图。</summary>
-public sealed record ExamSectionBlueprintPayload(string Title, IReadOnlyList<string> TopicIds, int QuestionCount, int PointsPerQuestion);
+/// <summary>模拟考分节蓝图。空主题范围表示全课，未指定题型表示可混合抽题。</summary>
+public sealed record ExamSectionBlueprintPayload(string Title, IReadOnlyList<string> TopicIds, int QuestionCount, int PointsPerQuestion,
+    string? ExerciseType = null);

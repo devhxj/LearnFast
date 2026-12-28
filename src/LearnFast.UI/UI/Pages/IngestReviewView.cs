@@ -1,4 +1,3 @@
-using System.Globalization;
 using AwAUI.UI;
 using LearnFast.App.State;
 using LearnFast.App.UI.Components;
@@ -7,7 +6,10 @@ using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Ingest;
+using LearnFast.Core.Abstractions;
+using LearnFast.Core.Chunking;
 using LearnFast.Core.Layout;
+using Status = LearnFast.Contracts.LearnFastDomainConstants.SourcePageStatuses;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -17,11 +19,18 @@ namespace LearnFast.App.UI.Pages;
 public sealed partial class IngestReviewView : Component
 {
     public required IngestReviewState ReviewState { get; init; }
+    public ISourcePageReader? SourceReader { get; init; }
+    public string? CourseId { get; init; }
+    public string? AttachmentTitle { get; init; }
+    public Action? OnDiscardAttachment { get; init; }
     public required ThemePalette Palette { get; init; }
-    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
+    /// <summary>同一份材料的编辑版本。更换 ReviewState 才重建编辑器，逐字修改只更新内容。</summary>
+    public int Revision { get; set; }
+    public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
     public Action? OnStateChanged { get; init; }
     public Action? OnProceedToOutline { get; init; }
-    public Action<string, int>? OnVisionPage { get; init; }
+    public Action<string, int, ReviewRegionKey?>? OnProofreadPage { get; set; }
+    public Action<string, int, ReviewRegionKey?>? OnVisionPage { get; set; }
     public Action<string, int>? OnReOcrPage { get; init; }
 
     protected override Node Build()
@@ -29,7 +38,10 @@ public sealed partial class IngestReviewView : Component
         var p = Palette;
         var layout = Layout;
         var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 2}px; width: 100%;" };
-        root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("ingest.title"), leadingIcon: UiIconKind.Camera, iconTone: UiTone.Warning));
+        root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("ingest.title"),
+            trailing: AttachmentTitle is not null && OnDiscardAttachment is not null
+                ? UiPrimitives.Button(p, layout, AppStrings.Get("ingest.discard_attachment"), UiButtonVariant.Secondary, OnDiscardAttachment) : null,
+            leadingIcon: UiIconKind.Camera, iconTone: UiTone.Warning));
 
         var layoutBox = new Div
         {
@@ -37,65 +49,80 @@ public sealed partial class IngestReviewView : Component
         };
         layoutBox.Children.Add(BuildSourceListColumn(p, layout));
         layoutBox.Children.Add(BuildPageOverlayColumn(p, layout));
-        root.Children.Add(layoutBox);
         root.Children.Add(BuildFooterBar(p, layout));
+        root.Children.Add(layoutBox);
         return root;
     }
 
+    // 同一次检查可以调序、编辑和替换页面，资料和各自的页数不变。只缓存位置，每次渲染从当前快照读内容。
+    // 这样在千页讲义内逐字校对时，AwAUI 可复用列表和滚动位置，不必为所有行重复建树。
+    private sealed record SourceRow(int Source, int? Page);
+    private SourceRow[]? _rows;
+
     private Node BuildSourceListColumn(ThemePalette p, AdaptiveLayoutProfile layout)
     {
-        var widthRule = layout.UseSplitIngestReview ? $"width: {layout.IngestListWidthPx}px; flex-shrink: 0;" : "width: 100%;";
-        var col = new Div
+        var widthRule = layout.UseSplitIngestReview ? $"width:{layout.IngestListWidthPx}px; flex-shrink:0;" : "width:100%;";
+        var rowHeight = layout.IsTouchLayout ? 46 : 40;
+        _rows ??= ReviewState.Sources.SelectMany((src, i) =>
+            Enumerable.Range(0, src.Pages.Count).Select(j => new SourceRow(i, j)).Prepend(new(i, null))).ToArray();
+        return new AwAUI.Controls.ItemsControl
         {
-            Style = $"{widthRule} display: flex; flex-direction: column; gap: 12px; box-sizing: border-box;"
+            Style = $"{widthRule} max-height:{(layout.UseSplitIngestReview ? 560 : 200)}px; overflow:auto; box-sizing:border-box; border:1px solid {p.BorderSoft}; background-color:{p.CardGlass}; border-radius:{UiDesignTokens.RadiusLg}px;",
+            IsVirtualized = true,
+            // 标题和低置信度提示可能换行，使用实测高度，避免遮住下一项。
+            ItemHeight = null, EstimatedItemHeight = rowHeight,
+            ItemsSource = _rows,
+            ItemTemplate = item => BuildSourceRow((SourceRow)item!, p, layout, rowHeight)
+        };
+    }
+
+    private Node BuildSourceRow(SourceRow row, ThemePalette p, AdaptiveLayoutProfile layout, int rowHeight)
+    {
+        var src = ReviewState.Sources[row.Source];
+        if (row.Page is not { } index)
+            return UiPrimitives.SectionListCard(p, layout, AppStrings.Format("ingest.source_pages", src.Title, src.Pages.Count),
+                ReadingMethod(src), headerRight: null, rows: []);
+        var page = src.Pages[index];
+        var isSelected = ReviewState.SelectedSourceId == src.SourceId && ReviewState.SelectedPageNumber == page.PageNumber;
+        var (tone, badgeText) = page.Status switch
+        {
+            Status.Confirmed => (UiTone.Success, AppStrings.Get("ingest.status_confirmed")),
+            Status.Excluded => (UiTone.Neutral, AppStrings.Get("ingest.status_excluded")),
+            Status.Failed => (UiTone.Danger, AppStrings.Get("ingest.status_failed")),
+            _ when !SourceEvidence.HasContent(page) => (UiTone.Warning, AppStrings.Get("ingest.blank")),
+            Status.PendingOcr => (UiTone.Warning, AppStrings.Get("ingest.status_pending_ocr")),
+            _ => (UiTone.Warning, AppStrings.Get("ingest.status_pending_check"))
         };
 
-        foreach (var src in ReviewState.Sources)
+        var flags = new List<string>();
+        if (page.Status is not (Status.Failed or Status.Excluded))
         {
-            var pageRows = new List<Node>(src.Pages.Count);
-            foreach (var page in src.Pages)
-            {
-                var isSelected = ReviewState.SelectedSourceId == src.SourceId && ReviewState.SelectedPageNumber == page.PageNumber;
-                var (tone, badgeText) = page.Status switch
-                {
-                    LearnFastDomainConstants.SourcePageStatuses.Confirmed => (UiTone.Success, AppStrings.Get("ingest.status_confirmed")),
-                    LearnFastDomainConstants.SourcePageStatuses.Excluded => (UiTone.Neutral, AppStrings.Get("ingest.status_excluded")),
-                    LearnFastDomainConstants.SourcePageStatuses.Failed => (UiTone.Danger, AppStrings.Get("ingest.status_failed")),
-                    LearnFastDomainConstants.SourcePageStatuses.PendingOcr => (UiTone.Warning, AppStrings.Get("ingest.status_pending_ocr")),
-                    _ => (UiTone.Warning, AppStrings.Get("ingest.status_pending_check"))
-                };
-
-                var rowHeight = layout.IsTouchLayout ? 46 : 40;
-                pageRows.Add(new Div
-                {
-                    Style = $"height: {rowHeight}px; padding: 0 14px; cursor: pointer; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; background-color: {(isSelected ? p.IndigoTint : "transparent")}; border-left: 3px solid {(isSelected ? p.Indigo : "transparent")}; box-sizing: border-box;",
-                    OnClick = _ =>
-                    {
-                        ReviewState.SelectedSourceId = src.SourceId;
-                        ReviewState.SelectedPageNumber = page.PageNumber;
-                        OnStateChanged?.Invoke();
-                    },
-                    Children =
-                    {
-                        new Text(AppStrings.Format("ingest.page_item", page.PageNumber))
-                        {
-                            Style = $"font-size: 13px; font-weight: {(isSelected ? "600" : "400")}; color: {(isSelected ? p.Indigo : p.Ink)};"
-                        },
-                        UiPrimitives.Badge(p, badgeText, tone)
-                    }
-                });
-            }
-
-            col.Children.Add(UiPrimitives.SectionListCard(
-                p,
-                layout,
-                title: AppStrings.Format("ingest.source_pages", src.Title, src.Pages.Count),
-                subtitle: null,
-                headerRight: null,
-                rows: pageRows));
+            if (page.Recognition is { OrientationDegrees: not 0 }) flags.Add(AppStrings.Get("ingest.direction"));
+            var count = page.Lines.Count(IngestReviewState.IsLowConfidenceLine);
+            if (count > 0) flags.Add(AppStrings.Format("ingest.low_count", count));
         }
-
-        return col;
+        var details = new Div { Style = "display:flex; flex-direction:column; min-width:0; gap:3px;" };
+        details.Children.Add(new Text(SourceLabel.Location(SourceEvidence.Locate(src, page)))
+        {
+            Style = $"font-size:13px; font-weight:{(isSelected ? "600" : "400")}; color:{(isSelected ? p.Indigo : p.Ink)};"
+        });
+        if (flags.Count > 0)
+            details.Children.Add(new Text(string.Join(" · ", flags)) { Style = $"font-size:12px; color:{p.Cinnabar};" });
+        return new Div
+        {
+            Style = $"border-bottom: 1px solid {p.DividerSoft}; min-height: {rowHeight}px; padding: 6px 12px; cursor: pointer; display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; background-color: {(isSelected ? p.IndigoTint : "transparent")}; border-left: 3px solid {(isSelected ? p.Indigo : "transparent")}; box-sizing: border-box;",
+            OnClick = _ =>
+            {
+                ReviewState.SelectedSourceId = src.SourceId;
+                ReviewState.SelectedPageNumber = page.PageNumber;
+                OnStateChanged?.Invoke();
+            },
+            Children =
+            {
+                details,
+                UiPrimitives.Badge(p, badgeText, tone)
+            }
+        };
     }
 
     private Node BuildPageOverlayColumn(ThemePalette p, AdaptiveLayoutProfile layout)
@@ -112,86 +139,102 @@ public sealed partial class IngestReviewView : Component
             return card;
         }
 
-        var srcId = ReviewState.SelectedSource.SourceId;
+        var source = ReviewState.SelectedSource;
+        var srcId = source.SourceId;
         var pageNo = page.PageNumber;
-        card.Children.Add(new TextArea
+        var isExcluded = page.Status == Status.Excluded;
+        var actions = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; align-items:center; gap:8px; width:100%;" };
+        void AddAction(string label, Action click, UiButtonVariant variant = UiButtonVariant.Secondary) =>
+            actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(label), variant, click, compact: true));
+        if (AttachmentTitle is null && source.SourceKind != LearnFastDomainConstants.SourceKinds.TopicSeed)
         {
-            Value = page.Text,
-            Style = $"min-height:120px; width:100%; padding:12px; border-radius:8px; color:{p.Ink}; background-color:{p.Paper}; border:1px solid {p.Border};",
-            OnInput = ev =>
+            AddAction(source.IsExamPaper ? "ingest.unset_paper" : "ingest.set_paper", () =>
             {
-                ReviewState.ReplaceText(srcId, pageNo, ev.Value ?? string.Empty);
+                ReviewState.ToggleExamPaper(srcId);
                 OnStateChanged?.Invoke();
-            }
-        });
-
-        // 叠框预览区：盒模型显式 box-sizing + 合理内边距与 overflow: hidden，彻底消除文字顶破虚线框。
-        var canvas = new Div
+            }, source.IsExamPaper ? UiButtonVariant.TintSuccess : UiButtonVariant.Secondary);
+            if (source.IsExamPaper)
+                card.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("ingest.paper_hint"), UiTone.Info));
+        }
+        void Move(int delta)
         {
-            Style = $"position: relative; width: 100%; height: 280px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; overflow: hidden; box-sizing: border-box;"
-        };
-
-        static string FmtPct(double value) => Math.Clamp(value, 0.0, 100.0).ToString("F1", CultureInfo.InvariantCulture);
-
-        foreach (var line in page.Lines.Take(16))
+            ReviewState.MovePageOrder(srcId, pageNo, delta);
+            OnStateChanged?.Invoke();
+        }
+        if (source.Pages[0].PageNumber != pageNo) AddAction("ingest.move_up", () => Move(-1));
+        if (source.Pages[^1].PageNumber != pageNo) AddAction("ingest.move_down", () => Move(1));
+        if (ReviewState.Recognizing)
+            AddAction("ingest.cancel_recognition", () => { ReviewState.DiscardRecognition(); OnStateChanged?.Invoke(); });
+        if (ReviewState.CanEdit && !ReviewState.Recognizing && ReviewState.Candidate is null && !string.IsNullOrEmpty(page.ImagePath))
         {
-            if (line.Box.Length < 4) continue;
-            var lowConf = IngestReviewState.IsLowConfidenceLine(line);
-            var stroke = lowConf ? p.Cinnabar : p.Indigo;
-            var bg = lowConf ? p.CinnabarTint : p.Card;
-            var left = line.Box[0] * 100.0;
-            var top = line.Box[1] * 100.0;
-            var width = Math.Max(6.0, line.Box[2] * 100.0);
-            var height = Math.Max(9.0, line.Box[3] * 100.0);
-
-            canvas.Children.Add(new Div
+            if (OnProofreadPage is not null && page.Lines.Any(l => !l.EditedByUser && !l.IsTable))
+                AddAction("ingest.proofread", () => OnProofreadPage(srcId, pageNo, null));
+            if (OnVisionPage is not null)
+                AddAction("ingest.send_page", () => OnVisionPage(srcId, pageNo, null));
+            if (OnReOcrPage is not null)
+                AddAction("ingest.reocr", () => OnReOcrPage(srcId, pageNo));
+        }
+        AddAction(isExcluded ? "ingest.restore" : "ingest.exclude", () =>
+        {
+            ReviewState.ToggleExcludePage(srcId, pageNo);
+            OnStateChanged?.Invoke();
+        }, isExcluded ? UiButtonVariant.Secondary : UiButtonVariant.TintDanger);
+        if (source.OriginalUnavailable)
+        {
+            card.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("source.original_changed"), UiTone.Warning));
+            AddAction("source.detach", () =>
             {
-                Style = $"position: absolute; left: {FmtPct(left)}%; top: {FmtPct(top)}%; width: {FmtPct(width)}%; height: {FmtPct(height)}%; border: 1px solid {stroke}; background-color: {bg}; border-radius: 4px; padding: 3px 6px; box-sizing: border-box; overflow: hidden; display: flex; align-items: center;",
-                Children = { new Text(line.Text) { Style = $"font-size: 11px; color: {(lowConf ? p.Cinnabar : p.Ink)}; white-space: nowrap;" } }
+                ReviewState.DetachUnavailableOriginal(srcId);
+                OnStateChanged?.Invoke();
             });
         }
-
-        foreach (var f in page.FormulaRegions)
-        {
-            if (f.Box.Length < 4) continue;
-            canvas.Children.Add(new Div
+        if (!source.OriginalUnavailable && SourceEvidence.CanConfirm(page))
+            AddAction("ingest.confirm_page", () =>
             {
-                Style = $"position: absolute; left: {FmtPct(f.Box[0] * 100)}%; top: {FmtPct(f.Box[1] * 100)}%; width: {FmtPct(Math.Max(12.0, f.Box[2] * 100))}%; height: {FmtPct(Math.Max(12.0, f.Box[3] * 100))}%; border: 1px dashed {p.Indigo}; background-color: {p.IndigoTint}; border-radius: 4px; padding: 4px 8px; box-sizing: border-box; overflow: hidden; display: flex; align-items: center;",
-                Children = { new Text(string.IsNullOrWhiteSpace(f.Latex) ? AppStrings.Get("ingest.formula_pending") : UiPrimitives.FormatMathDisplay(f.Latex)) { Style = $"font-size: 12px; font-weight: 600; color: {p.Indigo};" } }
-            });
-        }
-
-        foreach (var fig in page.FigureRegions)
-        {
-            if (fig.Box.Length < 4) continue;
-            canvas.Children.Add(new Div
-            {
-                Style = $"position: absolute; left: {FmtPct(fig.Box[0] * 100)}%; top: {FmtPct(fig.Box[1] * 100)}%; width: {FmtPct(Math.Max(12.0, fig.Box[2] * 100))}%; height: {FmtPct(Math.Max(12.0, fig.Box[3] * 100))}%; border: 1px dashed {p.Ochre}; background-color: {p.OchreTint}; border-radius: 4px; padding: 6px 8px; box-sizing: border-box; overflow: hidden; display: flex; align-items: flex-start;",
-                Children = { new Text(string.IsNullOrWhiteSpace(fig.Caption) ? AppStrings.Get("ingest.figure_pending") : fig.Caption) { Style = $"font-size: 11px; font-weight: 500; color: {p.OchreText}; line-height: 1.35;" } }
-            });
-        }
-
-        card.Children.Add(canvas);
-
-        var lowCount = page.Lines.Count(IngestReviewState.IsLowConfidenceLine);
-        card.Children.Add(new Text(AppStrings.Format("ingest.page_metrics", page.Lines.Count, lowCount, page.FormulaRegions.Count, page.FigureRegions.Count))
-        {
-            Style = $"font-size: 12px; color: {p.MutedInk}; font-variant-numeric: tabular-nums;"
-        });
-
-        var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; width: 100%;" };
-        var leftGroup = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;" };
-        leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.move_up"), UiButtonVariant.Secondary, () => { ReviewState.MovePageOrder(srcId, pageNo, -1); OnStateChanged?.Invoke(); }, compact: true));
-        leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.move_down"), UiButtonVariant.Secondary, () => { ReviewState.MovePageOrder(srcId, pageNo, +1); OnStateChanged?.Invoke(); }, compact: true));
-        if (OnVisionPage is not null)
-            leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.vision_title"), UiButtonVariant.Secondary, () => OnVisionPage(srcId, pageNo), compact: true));
-        leftGroup.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.reocr"), UiButtonVariant.Secondary, () => OnReOcrPage?.Invoke(srcId, pageNo), compact: true));
-        var isExcluded = page.Status == LearnFastDomainConstants.SourcePageStatuses.Excluded;
-        leftGroup.Children.Add(UiPrimitives.Button(p, layout, isExcluded ? AppStrings.Get("ingest.restore") : AppStrings.Get("ingest.exclude"), UiButtonVariant.TintDanger, () => { ReviewState.ToggleExcludePage(srcId, pageNo); OnStateChanged?.Invoke(); }, compact: true));
-
-        actions.Children.Add(leftGroup);
-        actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.confirm_page"), UiButtonVariant.Success, () => { ReviewState.ConfirmPage(srcId, pageNo); OnStateChanged?.Invoke(); }, compact: true));
+                ReviewState.ConfirmPage(srcId, pageNo);
+                OnStateChanged?.Invoke();
+            }, UiButtonVariant.Success);
         card.Children.Add(actions);
+        if (!isExcluded && CourseId is { } course && SourceReader is ISourceAudioReader { SupportsAudioClips: true } audio &&
+            SourceAudioClip.FromPage(course, source, page) is { } clip)
+            card.Children.Add(new SourceAudioPlayer { Key = clip, Reader = audio, Clip = clip, Palette = p, Layout = layout });
+        if (!isExcluded && !source.OriginalUnavailable && source.CompanionSubtitle is not null)
+            card.Children.Add(UiPrimitives.Badge(p, AppStrings.Get("source.companion"), UiTone.Info));
+
+        if (page.Status == Status.Failed)
+            card.Children.Add(UiPrimitives.AlertBanner(p, page.Text, UiTone.Danger));
+        else if (!isExcluded)
+        {
+            if (page.Recognition is { } recognition) ShowRecognition(card, p, recognition);
+            if (ReviewState.Recognizing)
+                card.Children.Add(UiPrimitives.Badge(p, AppStrings.Get("ingest.reading"), UiTone.Info));
+            if (ReviewState.Candidate is { Request.Annotation: null } candidate) card.Children.Add(BuildCandidate(candidate, p, layout));
+            if (!SourceEvidence.HasContent(page))
+                card.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get(
+                    source.SourceKind == LearnFastDomainConstants.SourceKinds.Audio ? "ingest.no_speech" : "ingest.no_content"), UiTone.Warning));
+
+            card.Children.Add(new PageCorrectionEditor
+            {
+                Key = (srcId, pageNo), Review = ReviewState, Page = page, SourceId = srcId, CourseId = CourseId,
+                Reader = SourceReader, Layout = layout, Palette = p, OnChanged = OnStateChanged
+            });
+            if (ReviewState.Candidate is { Request.Annotation: not null } proposal)
+                card.Children.Add(BuildCandidate(proposal, p, layout));
+            else if (ReviewState.CanEdit && !ReviewState.Recognizing && ReviewState.Candidate is null &&
+                     SourceAnnotation.Resolve(page, ReviewState.SelectedRegion) is { } annotation)
+            {
+                var tools = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px; width:100%;" };
+                if (annotation.HasContext && OnProofreadPage is { } suggest)
+                    tools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(annotation.Key.Kind == ReviewRegionKind.Formula
+                        ? "ingest.suggest_formula" : "ingest.suggest_caption"), UiButtonVariant.Secondary,
+                        () => suggest(srcId, pageNo, annotation.Key), compact: true));
+                if (annotation.HasImage && OnVisionPage is { } vision)
+                    tools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(annotation.Key.Kind == ReviewRegionKind.Formula
+                        ? "ingest.read_formula" : "ingest.read_caption"), UiButtonVariant.Secondary,
+                        () => vision(srcId, pageNo, annotation.Key), compact: true));
+                if (tools.Children.Count > 0) card.Children.Add(tools);
+            }
+        }
 
         return card;
     }
@@ -212,8 +255,10 @@ public sealed partial class IngestReviewView : Component
 
         // 两个底部动作按钮共用 UiPrimitives.Button 同一规格，确保像素级等高齐平。
         var right = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
-        right.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.confirm_all"), UiButtonVariant.Secondary, () => { ReviewState.ConfirmAllEligiblePages(); OnStateChanged?.Invoke(); }));
-        right.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.to_outline") + " →", UiButtonVariant.Success, () => OnProceedToOutline?.Invoke(), enabled: canProceed));
+        if (ReviewState.HasEligiblePages)
+            right.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("ingest.confirm_all"), UiButtonVariant.Secondary, () => { ReviewState.ConfirmAllEligiblePages(); OnStateChanged?.Invoke(); }));
+        var next = AttachmentTitle is null ? AppStrings.Get("ingest.to_outline") + " →" : AppStrings.Format("ingest.attach", AttachmentTitle);
+        right.Children.Add(UiPrimitives.Button(p, layout, next, UiButtonVariant.Success, () => OnProceedToOutline?.Invoke(), enabled: canProceed));
         bar.Children.Add(right);
         return bar;
     }

@@ -5,17 +5,126 @@ using AwAUI.Platform;
 using AwAUI.Render;
 using AwAUI.Text.Testing;
 using AwAUI.UI;
+using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Pages;
+using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.App;
+using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Learning;
 using LearnFast.Contracts.Serialization;
+using LearnFast.Core.Grading;
+using LearnFast.Infrastructure.Cook;
+using LearnFast.Infrastructure.Grading;
 using Xunit;
+using Types = LearnFast.Contracts.LearnFastDomainConstants.ExerciseTypes;
 
 namespace LearnFast.IntegrationTests;
 
 public sealed class LocalizationCjkEnTests
 {
+    [Theory]
+    [InlineData("zh-Hans", "生成课程", "课程生成进度", "继续生成课程")]
+    [InlineData("en", "Generate course", "Course generation progress", "Resume")]
+    public void CourseGenerationUsesConsistentActionsInANarrowWindow(string locale, string action, string title, string resume)
+    {
+        using var scope = AppStrings.PushScopedCulture(locale);
+        Assert.Equal(action, AppStrings.Get("outline.start_cook"));
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
+        var options = new WindowOptions { Size = new Size(420, 840) };
+        using var window = Assert.IsType<HeadlessWindow>(platform.CreateWindow(options));
+        using var backend = new SoftwareRenderBackend();
+        var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        var panel = new CookPanelState();
+        panel.Finish(LearnFastDomainConstants.RunEndReasons.Paused);
+        var resumed = 0;
+        host.Mount(new CookMonitorView
+        {
+            Palette = ThemePalette.WarmPaper, PanelState = panel, OnResume = () => resumed++,
+            Layout = LearnFast.Core.Layout.AdaptiveLayoutProfile.Resolve(LearnFast.Core.Layout.ViewportMetrics.DesktopDefault
+                with { WidthDp = 420, HeightDp = 840 })
+        });
+        Frame();
+        Assert.NotNull(host.Root.Accessibility.FindFirstByName(title));
+        var target = host.Root.Accessibility.FindFirstByName(resume);
+        Assert.NotNull(target);
+        var rect = target.Element.GetBoundingClientRect();
+        Assert.InRange(rect.X, 0, 420 - rect.Width);
+        Assert.InRange(rect.Y, 0, 840 - rect.Height);
+        var point = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1,
+            point, PointerButtons.Left, PointerButtons.Left, default, TimeSpan.FromMilliseconds(20)));
+        window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1,
+            point, PointerButtons.Left, PointerButtons.None, default, TimeSpan.FromMilliseconds(40)));
+        Frame();
+        Assert.Equal(1, resumed);
+
+        void Frame()
+        {
+            platform.RunFrame();
+            host.RunFrame();
+            platform.RunFrame();
+            host.RunFrame();
+        }
+    }
+
+    [Theory]
+    [InlineData("en", "Correct.")]
+    [InlineData("zh-Hans", "回答正确。")]
+    [InlineData("ja", "正解です。")]
+    [InlineData("ko", "정답입니다.")]
+    public void GradeFeedbackUsesScreenLanguageAndPreservesCourseAndModelText(string locale, string correct)
+    {
+        using var scope = AppStrings.PushScopedCulture(locale);
+        var engine = new GradingEngine();
+        using var answer = JsonDocument.Parse("30");
+        var numeric = new ExercisePayload { Id = "n", TopicId = "t", Type = Types.Numeric, Prompt = "x?", Answer = answer.RootElement };
+        var card = new ExerciseCardState(numeric, engine);
+        Assert.Equal(correct, DiagnosticLocalizer.FormatGrade(card.Submit("30")));
+        Assert.Contains("kg", DiagnosticLocalizer.FormatGrade(engine.Grade(numeric with { Unit = "kg" }, "30")));
+        Assert.Contains("kg", DiagnosticLocalizer.FormatGrade(engine.Grade(numeric with { Unit = "kg" }, "30 km")));
+
+        var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
+        var study = new StudyPageState(manifest, topics[0], topics[0].Lessons[0]);
+        Assert.True(study.TryNextStep());
+        var ask = Assert.Single(study.CurrentBlocks, b => b.Type == LearnFastDomainConstants.BlockTypes.Ask);
+        study.AnswerAsk(ask, 1);
+        Assert.Equal(ask.Diagnosis!["1"], DiagnosticLocalizer.FormatGrade(study.AnswerFor(ask)!));
+        study.AnswerAsk(ask, 0);
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
+        var options = new WindowOptions { Title = "Grades", Size = new Size(1280, 1000) };
+        using var backend = new SoftwareRenderBackend();
+        var host = new UIHost(platform.CreateWindow(options), backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        host.Mount(new StudyView { State = study, Palette = ThemePalette.WarmPaper, PracticeCards = [card] });
+        host.RunFrame();
+        Assert.Equal(2, host.Root.Accessibility.FindByName(correct).Count);
+        card.InputText = "30";
+        Assert.NotNull(card.LastResult);
+        card.InputText = "31";
+        Assert.Null(card.LastResult);
+        Assert.Equal(1, card.AttemptsUsed);
+        Assert.Contains("31", card.GetLiveParsePreview());
+
+        using var multiAnswer = JsonDocument.Parse("[0,1]");
+        var multi = numeric with { Type = Types.MultiChoice, Options = ["A", "B", "C"], Answer = multiAnswer.RootElement };
+        Assert.Equal(AppStrings.Format("diag.wrong_choice_set", 2, 1), DiagnosticLocalizer.FormatGrade(engine.Grade(multi, "2")));
+        const string courseFeedback = "课程原文 {2} / diag.correct";
+        Assert.Equal(courseFeedback, DiagnosticLocalizer.FormatGrade(engine.Grade(multi with { Diagnosis = new() { ["2"] = courseFeedback } }, "2")));
+        using var key = JsonDocument.Parse("[0,1,2]");
+        var order = multi with { Type = Types.Ordering, Answer = key.RootElement };
+        Assert.Equal(AppStrings.Format("diag.partial_order", 1, 3), DiagnosticLocalizer.FormatGrade(engine.Grade(order, "1,0,2")));
+        var open = numeric with { Type = Types.OpenEnded, RubricCriteria = [new("r", "Reasoning", 4)] };
+        var self = OpenEndedGradingService.CreateSelfGraded(open, new Dictionary<string, double> { ["r"] = 3 });
+        Assert.Equal(AppStrings.Format("diag.self_points", 3.0, 4.0), DiagnosticLocalizer.FormatGrade(GradingEngine.FromRubric(self)));
+        var feedback = new OpenEndedGradePayload(0.75, true, true, false, [0.5, 0.75, 1], courseFeedback) { JudgeFeedback = "{Judge}" };
+        var displayed = DiagnosticLocalizer.FormatGrade(GradingEngine.FromRubric(feedback));
+        Assert.Contains(courseFeedback, displayed);
+        Assert.Contains("{Judge}", displayed);
+    }
+
     [Fact]
     public void AllFourCjkEnCatalogsHaveExactKeyParityAndNoEmptyValues()
     {
@@ -80,7 +189,8 @@ public sealed class LocalizationCjkEnTests
     [InlineData("en", MainPage.TabSettings, "pine_ink")]
     public void HeadlessRendersMainPageInAllFourCjkEnLocales(string locale, string tab, string themeMode)
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast i18n", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();

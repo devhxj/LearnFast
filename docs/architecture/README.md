@@ -1,6 +1,6 @@
 # LearnFast 文档导航
 
-LearnFast（中文名「学得快」）是本地优先的桌面学习应用。把讲义、幻灯片、照片、PDF、讲课录音等原始资料「做熟」成打开就能学的课程包：能点的课、能答的题、能刷的卡、能模考的卷，每段内容都能追溯到原资料的那一页、那一秒。
+LearnFast（中文名「学得快」）是本地优先的桌面学习应用。它能根据讲义、幻灯片、照片、PDF 和讲课录音生成课程包：能点的课、能答的题、能刷的卡、能模考的卷，每段内容都能追溯到原资料的那一页、那一秒。
 
 - 运行时与界面：.NET 11、AwAUI、AwA.Arc、NativeAOT
 - 代理与编排：Microsoft Agent Framework（MAF）的 Harness 与 Workflows
@@ -25,19 +25,19 @@ LearnFast（中文名「学得快」）是本地优先的桌面学习应用。�
 ## 方案的三条主线
 
 1. **模型能力分级。** 所有功能只靠「文本模型 + 本地能力 + SVG 生成」就必须可用。视觉、生图、语音等模型是逐项开启的增强，缺了不影响功能能否使用。见 [01 · 模型能力分级](01-product-design-and-principles.md#模型能力分级)。
-2. **做熟流水线。** 规划、写作（课与练拆分）、审题与裁判、装配、定稿五个阶段，由 MAF Harness 的隔离运行实例和 Workflows 编排，收尾优先占位并支持主题级渐进可用，带检查点、预算和事件流。见 [04 · 做熟流水线](04-module-architecture-and-boundaries.md#做熟流水线)。
+2. **课程生成流程。** 规划、写作（课与练拆分）、审题与裁判、装配、定稿五个阶段，由 MAF Harness 的隔离运行实例和 Workflows 编排，收尾优先占位并支持主题级渐进可用，带检查点、预算和事件流。见 [04 · 课程生成流程](04-module-architecture-and-boundaries.md#课程生成流程)。
 3. **内容是数据，渲染在本地。** 课程包只存结构化数据，不存脚本和可执行内容。公式、图表、插画和水彩动画都由本地引擎从数据渲染；默认优先使用内置对象与封闭绘图原语，库外对象才回退受限 SVG 生成，可选模型只替换素材来源。见 [04 · 渲染](04-module-architecture-and-boundaries.md#渲染)。
 
 ## 事实基线
 
-初次核对于 2026-12-25，2026-12-27 按 NuGet 索引与实际还原图更新。首发为 [Linux x64 v0.1.0](../verification/linux-0.1.0.md)。标「待验证」的条目已列入 [06 的 M0 清单](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证)。
+初次核对于 2026-12-25，2026-12-28 按 NuGet 索引与实际还原图复核。首发为 [Linux x64 v0.1.0](../verification/linux-0.1.0.md)。后续窗口修复、资料读取、本地模型、测试与性能数据见 [Ubuntu 开发版验证记录](../verification/linux-development-2026-12-28.md)。标「待验证」的条目已列入 [06 的 M0 清单](06-verification-roadmap-and-acceptance-gates.md#m0-技术验证)。
 
 | 组件 | 版本 | 许可 | 核对结论 |
 |---|---|---|---|
 | .NET SDK | 11.0.101，本机已安装 | — | AwAUI、AwA.Arc、MAF 都以 net11.0 为目标 |
-| AwAUI | 0.3.27 | MIT | 自绘 UI 引擎，`.awaui` 加 CSS 动画，支持 NativeAOT。自带无窗口离屏后端 `AwAUI.Headless`，以及安全存储、文件选择、托盘、全局快捷键和媒体播放等平台服务 |
+| AwAUI | 0.3.28 | MIT | 自绘 UI 引擎，`.awaui` 加 CSS 动画，支持 NativeAOT。自带无窗口离屏后端 `AwAUI.Headless`，以及安全存储、文件选择、托盘、全局快捷键和媒体播放等平台服务 |
 | AwAUI.Svg | 随 AwAUI 发布 | MIT | 支持图形、路径、线性与径向渐变、裁剪、透明度、变换、`use`/`symbol` 和位图。不支持文本、滤镜、蒙版、图案、标记 |
-| AwA.Arc | 0.3.11 | MIT | 与 AwAUI 0.3.27 一同通过 Linux x64 NativeAOT 构建 |
+| AwA.Arc | 0.3.11 | MIT | 与 AwAUI 0.3.28 一同通过 Linux x64 NativeAOT 构建 |
 | Arc StreamMark 与 Mermaid | 0.3.11 | MIT | 流式 Markdown 引擎。纯托管 Mermaid 引擎，24 种图表输出 SVG，不依赖浏览器和 Skia |
 | Arc StreamMark.RaTeX | 0.3.11 | MIT | LaTeX 公式排版的托管层，内嵌 KaTeX 字体（SIL OFL），需要原生库 `libratex_ffi`。Arc 官方只发布了 macOS arm64 的原生包 |
 | 上游 RaTeX | 1.0.0，Sylinko/RaTeX.Net | MIT | Linux 使用 `libratex_ffi.so`，主程序自检包括原生公式排版 |
@@ -53,7 +53,7 @@ LearnFast（中文名「学得快」）是本地优先的桌面学习应用。�
 
 | 项目 | 取 | 不取 |
 |---|---|---|
-| [aula](https://github.com/luumlabs/aula) | 功能形态，做熟的角色分工，水彩动画的数据化设计，FSRS 与错题重现的间隔。详见 [aula 分析](../research/2026-12-25-aula-analysis.md) | 代码、提示词、素材、名称与图标 |
+| [aula](https://github.com/luumlabs/aula) | 功能形态，生成课程时的角色分工，水彩动画的数据化设计，FSRS 与错题重现的间隔。详见 [aula 分析](../research/2026-12-25-aula-analysis.md) | 代码、提示词、素材、名称与图标 |
 | [novelist](https://github.com/devhxj/novelist) | 工程分层，MAF Harness 的用法，多协议模型客户端，嵌入、重排与索引的实现，事件总线，验收与发布流程。与 LearnFast 同一作者，代码可以直接沿用 | 写作领域的逻辑 |
 | [AwA.Code](https://github.com/AwAUI/AwA.Code) | Git 与 Markdown 放在不依赖界面的核心层的思路 | 代码 |
 
@@ -62,8 +62,7 @@ LearnFast（中文名「学得快」）是本地优先的桌面学习应用。�
 以下决策需要作者确认，当前按括号里的默认值推进。完整的清单在 [06 · 待确认的决策](06-verification-roadmap-and-acceptance-gates.md#待确认的决策)。
 
 - 「event harness」的含义（按「事件驱动的 Harness」理解：隔离的 Harness 运行实例加进程内事件总线）
-- x64 安装包是否默认要求 AVX2（默认要求，另出不要求 AVX2 的核心包）
+- 其他平台的 x64 安装包是否默认要求 AVX2（Linux x64 当前不强制）
 - 朗读排在哪一期（默认二期，本地语音合成）
 - 课程包结构（默认 `course.json` 清单加 `topics/<topicId>.json` 分文件）
 - 插画与动画路线（默认内置对象加封闭绘图原语为主，库外对象回退受限 SVG，待 V11/V12 对照确定）
-- 读取隔离方式（默认同二进制 `--ingest-worker` 子进程，待 V7 验证）

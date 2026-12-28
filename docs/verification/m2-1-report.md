@@ -33,8 +33,8 @@
   - [ScriptedTutorFakeChatClient.cs](../../src/LearnFast.Infrastructure/Tutor/ScriptedTutorFakeChatClient.cs)：离线 G7 假模型，覆盖 `search_sources` 工具调用、练习提示、临时旁问、出题与记忆建议。
   - [TutorService.cs](../../src/LearnFast.Infrastructure/Tutor/TutorService.cs)：串接词法/混合检索、共用记忆挑选、回合信任升级、一次性审批（默认 2 分钟超时）、外部不可信/敏感/批量清除强制二次确认、`baseline_conflict` 防并发覆盖与 `LibGit2Sharp` 快照提交；旁问仅保留内存，显式 `PromoteSideQuestionAsync` 后才落盘。
 - **App 组合根与 UI**：
-  - [DesktopAppRuntime.cs](../../src/LearnFast.App/Composition/DesktopAppRuntime.cs) 接线 `MemoryStore`、`TutorConversations`、`RetrievalService`、`TutorService`（`LEARNFAST_FAKE_AI=1` 自动切换 `ScriptedTutorFakeChatClient`）。
-  - [TutorPageState.cs](../../src/LearnFast.App/State/TutorPageState.cs)、[TutorView.cs](../../src/LearnFast.App/UI/Pages/TutorView.cs)、[AppStrings.cs](../../src/LearnFast.App/UI/Localization/AppStrings.cs)、[MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)：接入顶部「导师」入口，含主对话（引用角标、`大纲推演` 区分、不可信回合警告、审批卡片）、临时旁问（另存/关闭丢弃）与三层记忆预览（仅原因代码、批量清除二次确认）。
+  - [DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs) 接线 `MemoryStore`、`TutorConversations`、`RetrievalService`、`TutorService`（`LEARNFAST_FAKE_AI=1` 自动切换 `ScriptedTutorFakeChatClient`）。
+  - [TutorPageState.cs](../../src/LearnFast.UI/State/TutorPageState.cs)、[TutorView.cs](../../src/LearnFast.UI/UI/Pages/TutorView.cs)、[AppStrings.cs](../../src/LearnFast.UI/UI/Localization/AppStrings.cs)、[MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)：接入顶部「导师」入口，含主对话（引用角标、`大纲推演` 区分、不可信回合警告、审批卡片）、临时旁问（另存/关闭丢弃）与三层记忆预览（仅原因代码、批量清除二次确认）。
 - **自动化测试**（[TutorM21Tests.cs](../../tests/LearnFast.Tests/TutorM21Tests.cs)、[M21TutorEndToEndAndUiTests.cs](../../tests/LearnFast.IntegrationTests/M21TutorEndToEndAndUiTests.cs)）：
   - 新增 3 项 Core 单测与 5 项集成/无头 UI 用例（涵盖 G7 离线工具/无工具回退、引用过滤、练习提示、旁问隔离与另存、预览==实际挑选、外部课程污点强制二次确认、审批超时/重放/基线冲突/Git 快照/高版本 `memory.json` 拒存，以及 3 组 `1024×680` 双主题 `AwAUI.Headless` 渲染）。
 

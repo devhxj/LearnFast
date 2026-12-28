@@ -5,6 +5,7 @@ using LearnFast.App.State;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Capabilities;
@@ -19,6 +20,7 @@ using LearnFast.Infrastructure.History;
 using LearnFast.Infrastructure.Ingest;
 using LearnFast.Infrastructure.Llm;
 using LearnFast.Infrastructure.Lms;
+using LearnFast.Infrastructure.LocalModels;
 using LearnFast.Infrastructure.Packaging;
 using LearnFast.Infrastructure.Persistence;
 using LearnFast.Infrastructure.Retrieval;
@@ -31,8 +33,12 @@ namespace LearnFast.App.Composition;
 /// <summary>
 /// 应用组合根：集中管理配置目录、数据目录、加密存储、共享 SSRF 安全 <see cref="HttpClient"/>、仓储、事件总线、口述控制器与示例课程初始化。
 /// </summary>
-public sealed class DesktopAppRuntime : IDisposable
+public sealed partial class DesktopAppRuntime : IDisposable
 {
+    /// <summary>桌面宿主先锁定这个目录，再读取配置指针，避免另一实例同时切换工作区。</summary>
+    public static string DefaultConfigDirectory =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LearnFast");
+
     /// <summary>默认文件选择对话框工厂（桌面头工程经模块初始化器注册 Win32 实现，Android 端注入 SAF 实现）。</summary>
     public static Func<IPlatformFileDialogService> DefaultFileDialogFactory { get; set; } =
         static () => new LearnFast.App.Platform.UnsupportedFileDialogService();
@@ -63,10 +69,10 @@ public sealed class DesktopAppRuntime : IDisposable
         ICourseGitService? historyService = null,
         IPlatformMediaCaptureService? mediaCapture = null,
         IIngestJobRunner? ingestWorker = null,
-        bool? useFakeAi = null)
+        bool? useFakeAi = null,
+        ITutorWebSearch? webSearch = null)
     {
-        ConfigDirectory = configDirectory
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LearnFast");
+        ConfigDirectory = configDirectory ?? DefaultConfigDirectory;
         var defaultDataDir = dataDirectory
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LearnFast");
 
@@ -104,17 +110,22 @@ public sealed class DesktopAppRuntime : IDisposable
         EventBus = new InProcessEventBus(uiDispatcher);
         CourseRepository = new FileSystemCourseRepository(DataDirectory);
         if (ingestWorker is null) ingestWorker = _inProcessWorker = new InProcessIngestJobRunner();
-        Ingest = new FileSystemIngestService(CourseRepository, ingestWorker);
         GitHistory = historyService ?? DefaultHistoryServiceFactory();
         HistoryReader = GitHistory as ICourseHistoryReader ?? new FileSnapshotCourseHistoryService();
         Grading = new GradingEngine();
-        Validator = new CourseValidator(Grading, formulaCheck: OperatingSystem.IsAndroid() ? null : UI.Components.FormulaView.CanRender);
+        Validator = new CourseValidator(Grading, formulaCheck: OperatingSystem.IsAndroid() ? null : UI.Components.FormulaView.CanRender,
+            mermaidCheck: source => BuiltinWatercolorObjects.TryRenderMermaidOrFallback(source).Ok);
         Fsrs = new Fsrs6Scheduler();
         Mastery = new BetaMasteryCalculator();
         DailyPlan = new DailyPlanScheduler(Mastery);
 
         Settings = LoadJsonSync(Path.Combine(ConfigDirectory, "app_settings.json"), ContractsJsonContext.Default.AppSettingsPayload)
             ?? new AppSettingsPayload();
+        Ingest = new FileSystemIngestService(CourseRepository, ingestWorker, ocr: () =>
+        {
+            var settings = Settings;
+            return (settings.OcrMode, OcrEngineProfile.Resolve(settings.OcrEngine));
+        });
         Theme = LoadJsonSync(Path.Combine(ConfigDirectory, "ui-theme.json"), ContractsJsonContext.Default.UiThemePayload)
             ?? new UiThemePayload();
         if (!string.Equals(Theme.Language, LearnFast.Contracts.LearnFastDomainConstants.UiLocales.System, StringComparison.OrdinalIgnoreCase))
@@ -136,16 +147,12 @@ public sealed class DesktopAppRuntime : IDisposable
             ?? LoadEncryptedSync(Path.Combine(ConfigDirectory, "rerank.enc"), ContractsJsonContext.Default.RerankConfigPayload)
             ?? new RerankConfigPayload();
         LlmConfig = LoadEncryptedSync(Path.Combine(ConfigDirectory, "llm", "config.enc"), ContractsJsonContext.Default.LlmProviderConfigPayload)
-            ?? new LlmProviderConfigPayload
-            {
-                ProviderKey = "deepseek",
-                Protocol = "chat_completions",
-                Endpoint = "https://api.deepseek.com",
-                Model = "deepseek-chat"
-            };
+            ?? DefaultLlm;
+        TutorModel = LoadEncryptedSync(Path.Combine(ConfigDirectory, "tutor_model", "config.enc"),
+            ContractsJsonContext.Default.TutorModelSelection) ?? new();
 
-        Dictation = new DictationController(audioProbe ?? DesktopAudio.CreateProbe(), EffectiveAsr);
-        SpeechRecognizer = new HybridSpeechRecognizer(EffectiveAsr, _sharedHttpClient, DataDirectory, EffectiveFileAsr);
+        Dictation = new DictationController(audioProbe ?? DesktopAudio.CreateProbe(), () => AsrConfig, DataDirectory);
+        SpeechRecognizer = new HybridSpeechRecognizer(() => AsrConfig, _sharedHttpClient, DataDirectory, EffectiveFileAsr);
         VadService = new SileroVadService(() => DetectedLocalVadModelPath);
 
         MemoryStore = new FileSystemMemoryStoreRepository(DataDirectory);
@@ -157,7 +164,10 @@ public sealed class DesktopAppRuntime : IDisposable
             _embeddingClient,
             BuildEffectiveEmbeddingOptions,
             _rerankService);
+        LibrarySearch = new LibrarySearchService(CourseRepository, RetrievalService);
         var tutorRoleRunner = new TutorRoleRunner(CreateTutorChatClient, Grading);
+        CourseEdits = new CourseEditService(CourseRepository, Grading, GitHistory,
+            () => UseLocalEditRules ? null : CreatePrimaryChatClient(), Validator);
         TutorService = new TutorService(
             CourseRepository,
             RetrievalService,
@@ -165,17 +175,29 @@ public sealed class DesktopAppRuntime : IDisposable
             TutorConversations,
             tutorRoleRunner,
             Grading,
-            BuildCapabilitySnapshot,
-            GitHistory);
-        CourseEdits = new CourseEditService(CourseRepository, Grading, GitHistory);
+            BuildTutorCapabilities,
+            GitHistory, edits: CourseEdits);
         LocalSpeech = new LocalSpeechWorker(() => EnhancersConfig.Tts.LocalModelDir, DataDirectory);
         Tts = new TtsService(() => EnhancersConfig.Tts, DataDirectory, LocalSpeech, _sharedHttpClient);
         AudioTranscriber = new AudioIngestTranscriber(SpeechRecognizer, CourseRepository);
+        Materials = new MaterialBatchReader(Ingest, AudioTranscriber);
+        TextMaterials = new TextMaterialReader(CourseRepository);
+        WebMaterials = new WebMaterialReader(TextMaterials, _sharedHttpClient);
         Enhancers = new EnhancerClients(() => EnhancersConfig, _sharedHttpClient);
-        Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService);
+        Exports = new ExportFileStore(CourseRepository, ConfigDirectory);
+        LearningData = new LearningDataStore(DataDirectory, ConfigDirectory, Exports);
+        LocalModels = new LocalModelInstaller(DataDirectory, _sharedHttpClient);
+        WebSearch = webSearch ?? new CrossrefWebSearch(_sharedHttpClient);
+        Lfpack = new LfpackArchiveService(CourseRepository, RetrievalService, Exports, Validator);
+        OcrCorrection = new OcrCorrectionService(() => UseFakeAi
+            ? new FakeChatClient([FakeChatTurn.Text("[]")]) : CreatePrimaryChatClient());
+        Annotations = new AnnotationRecognizer(Ingest, Enhancers, (context, kind) => UseFakeAi
+            ? context.CreateOfflineClient(kind) : CreatePrimaryChatClient());
+        DictationProofreader = new DictationProofreader(() => UseFakeAi
+            ? new FakeChatClient([FakeChatTurn.Text("[]")]) : CreatePrimaryChatClient());
         OpenEndedGrader = new OpenEndedGradingService(() => UseFakeAi
             ? new FakeChatClient([FakeChatTurn.Text("""{"score":0.5,"feedback":"Fake AI · 50%"}""")])
-            : CreateTutorChatClient());
+            : CreatePrimaryChatClient());
         LmsSync = new LmsReadOnlySyncService(CourseRepository);
         FileDialogs = fileDialogs ?? DefaultFileDialogFactory();
         MediaCapture = mediaCapture ?? new LearnFast.App.Platform.UnsupportedMediaCaptureService();
@@ -195,6 +217,10 @@ public sealed class DesktopAppRuntime : IDisposable
     public string ConfigDirectory { get; }
     public string DataDirectory { get; }
     public bool UseFakeAi { get; }
+    /// <summary>预览界面与计划生成器共享同一选择，避免把离线的结构化修改描述成自然语言改写。</summary>
+    public bool UseLocalEditRules => UseFakeAi || !HasTextModel;
+    /// <summary>文本模型操作在离线演示中使用脚本客户端，日常使用需配置主模型。</summary>
+    public bool HasTextModel => UseFakeAi || !string.IsNullOrWhiteSpace(LlmConfig.ApiKey);
     public InProcessEventBus EventBus { get; }
     public FileSystemCourseRepository CourseRepository { get; }
     private readonly InProcessIngestJobRunner? _inProcessWorker;
@@ -212,26 +238,34 @@ public sealed class DesktopAppRuntime : IDisposable
     public FileSystemMemoryStoreRepository MemoryStore { get; }
     public FileSystemTutorConversationRepository TutorConversations { get; }
     public HybridRetrievalService RetrievalService { get; }
+    public LibrarySearchService LibrarySearch { get; }
     public TutorService TutorService { get; }
     public CourseEditService CourseEdits { get; }
     public LocalSpeechWorker LocalSpeech { get; }
-    private AsrConfigPayload EffectiveAsr() => AsrConfig with
-    {
-        LocalModelDir = LocalModelLocator.ResolveStreamingModelDir(AsrConfig.LocalModelDir, DataDirectory)
-    };
-    /// <summary>文件转写按用户单独授权切换。在线卡不改变 F9 本地麦克风的路由。</summary>
+    /// <summary>文件转写和麦克风口述各自授权，绝不沿用另一个入口的凭据或启用状态。</summary>
     private AsrConfigPayload EffectiveFileAsr()
     {
         var card = EnhancersConfig.OnlineAsr;
-        if (!card.Enabled) return EffectiveAsr();
-        return AsrConfig with { ProviderType = "online", Endpoint = card.Endpoint, Model = card.Model,
+        var config = new AsrConfigPayload { Language = AsrConfig.Language, OfflineModelDir = AsrConfig.OfflineModelDir };
+        if (!card.Enabled) return config;
+        return config with { ProviderType = "online", Endpoint = card.Endpoint, Model = card.Model,
             ApiKey = card.ApiKey, OnlineConsent = EnhancerClients.IsCardReady(card) };
     }
 
     public TtsService Tts { get; }
     public AudioIngestTranscriber AudioTranscriber { get; }
+    public MaterialBatchReader Materials { get; }
+    public TextMaterialReader TextMaterials { get; }
+    public WebMaterialReader WebMaterials { get; }
     public EnhancerClients Enhancers { get; }
+    public ExportFileStore Exports { get; }
+    public LearningDataStore LearningData { get; }
+    public LocalModelInstaller LocalModels { get; }
+    public ITutorWebSearch WebSearch { get; }
     public LfpackArchiveService Lfpack { get; }
+    public OcrCorrectionService OcrCorrection { get; }
+    public AnnotationRecognizer Annotations { get; }
+    public DictationProofreader DictationProofreader { get; }
     public OpenEndedGradingService OpenEndedGrader { get; }
     public LmsReadOnlySyncService LmsSync { get; }
 
@@ -256,39 +290,53 @@ public sealed class DesktopAppRuntime : IDisposable
     public bool IsEmbeddingActive => _embeddingClient.IsAvailable(BuildEffectiveEmbeddingOptions());
     public bool IsRerankActive => _rerankService.IsAvailable;
 
-    public CapabilityProfile BuildCapabilitySnapshot() => new()
+    public CapabilityProfile BuildCapabilitySnapshot() => BuildCapabilities(LlmConfig);
+
+    public CapabilityProfile BuildTutorCapabilities() => BuildCapabilities(EffectiveTutorModel);
+
+    /// <summary>供页图和封面操作使用的视觉能力。两个开关取自同一次已保存的配置，不访问模型目录。</summary>
+    /// <remarks>页面构建在界面线程上，不能因校对文字探测本地语音或检索文件。生成任务仍须获取完整快照。</remarks>
+    public CapabilityProfile BuildVisualCapabilities()
     {
-        SupportsTools = UseFakeAi || LlmConfig.SupportsTools,
-        SupportsStructuredOutput = LlmConfig.SupportsStructuredOutput,
-        SupportsReasoningEffort = LlmConfig.SupportsReasoningEffort,
-        ContextWindowTokens = LlmConfig.ContextWindowTokens,
+        var cards = EnhancersConfig;
+        return new()
+        {
+            VisionAvailable = EnhancerClients.IsCardReady(cards.Vision),
+            ImageGenerationAvailable = EnhancerClients.IsCardReady(cards.ImageGeneration)
+        };
+    }
+
+    private CapabilityProfile BuildCapabilities(LlmProviderConfigPayload config) => BuildVisualCapabilities() with
+    {
+        SupportsTools = UseFakeAi || config.SupportsTools,
+        SupportsStructuredOutput = config.SupportsStructuredOutput,
+        SupportsReasoningEffort = config.SupportsReasoningEffort,
+        ContextWindowTokens = config.ContextWindowTokens,
         EmbeddingAvailable = IsEmbeddingActive,
         RerankAvailable = IsRerankActive,
-        LocalAsrAvailable = SherpaOnnxRuntimeProbe.Probe(EffectiveAsr().LocalModelDir).IsReady,
+        LocalOcrAvailable = true, // 桌面发行包随附文字模型，按需在读取进程中加载。
+        LocalAsrAvailable = SherpaOnnxRuntimeProbe.Probe(AsrConfig, DataDirectory).IsReady,
         OnlineAsrAvailable = EffectiveFileAsr() is { ProviderType: "online", OnlineConsent: true },
-        VisionAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Vision),
-        ImageGenerationAvailable = EnhancerClients.IsCardReady(EnhancersConfig.ImageGeneration),
-        LocalTtsAvailable = LocalSpeech.IsReady && EnhancersConfig.Tts.Enabled && string.Equals(EnhancersConfig.Tts.ProviderType, "local", StringComparison.OrdinalIgnoreCase),
+        LocalTtsAvailable = EnhancersConfig.Tts.Enabled && string.Equals(EnhancersConfig.Tts.ProviderType, "local", StringComparison.OrdinalIgnoreCase) && LocalSpeech.IsReady,
         OnlineTtsAvailable = EnhancerClients.IsCardReady(EnhancersConfig.Tts) && string.Equals(EnhancersConfig.Tts.ProviderType, "online", StringComparison.OrdinalIgnoreCase)
     };
 
-    public string PreviewLlmRequestUri()
-    {
-        try
-        {
-            var protocol = StandardChatCompletionClient.ParseProtocol(LlmConfig.Protocol);
-            return LlmEndpoint.BuildUri(LlmConfig.Endpoint, protocol, LlmConfig.Model).ToString();
-        }
-        catch (Exception ex)
-        {
-            return $"Invalid endpoint: {ex.Message}";
-        }
-    }
+    public string PreviewLlmRequestUri() => LlmEndpoint.Preview(LlmConfig.Endpoint, LlmConfig.Protocol, LlmConfig.Model) ?? "";
 
     /// <summary>持久化跨课程的每日时间预算，保留现有模型与审批配置。</summary>
-    public async Task SaveBudgetAsync(int minutes)
+    public Task SaveBudgetAsync(int minutes) =>
+        SaveSettingsAsync(Settings with { DailyStudyBudgetMinutes = Math.Max(5, minutes) });
+
+    /// <summary>模式只影响之后的导入，不能在用户校正后变更既有页图的坐标系。</summary>
+    public Task SaveOcrModeAsync(string mode) => SaveSettingsAsync(Settings with { OcrMode = mode });
+
+    /// <summary>模型切换影响后续导入与明确发起的区域重识别，不改动已经确认的文字。</summary>
+    public Task SaveOcrEngineAsync(OcrEngineProfile engine) =>
+        SaveSettingsAsync(Settings with { OcrEngine = OcrEngineProfile.Resolve(engine) });
+
+    private async Task SaveSettingsAsync(AppSettingsPayload settings)
     {
-        Settings = Settings with { DailyStudyBudgetMinutes = Math.Max(5, minutes) };
+        Settings = settings;
         await AtomicJsonStore.WriteAsync(Path.Combine(ConfigDirectory, "app_settings.json"), Settings,
             ContractsJsonContext.Default.AppSettingsPayload, LearnFast.Contracts.LearnFastDomainConstants.CurrentConfigSchemaVersion,
             Settings.SchemaVersion).ConfigureAwait(false);
@@ -320,49 +368,63 @@ public sealed class DesktopAppRuntime : IDisposable
 
     public async Task SaveLlmConfigAsync(LlmProviderConfigPayload config, CancellationToken cancellationToken = default)
     {
-        LlmConfig = config;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.LlmProviderConfigPayload);
-        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "llm", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
+        await SaveProviderAsync("llm", config, ContractsJsonContext.Default.LlmProviderConfigPayload, saved => LlmConfig = saved, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task SaveAsrConfigAsync(AsrConfigPayload config, CancellationToken cancellationToken = default)
+    private readonly SemaphoreSlim _enhancerChanges = new(1, 1);
+
+    /// <summary>基于最近成功落盘的配置更新单张卡片，同时点击多个开关不会丢掉先前的变更。</summary>
+    public async Task UpdateEnhancerAsync(string id, Func<EnhancerProviderCardPayload, EnhancerProviderCardPayload> update,
+        CancellationToken cancellationToken = default)
     {
-        AsrConfig = config;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.AsrConfigPayload);
-        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "asr", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
+        await _enhancerChanges.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var current = EnhancersConfig;
+            await SaveEnhancersConfigAsync(current.WithCard(id, update(current.Card(id))), cancellationToken).ConfigureAwait(false);
+        }
+        finally { _enhancerChanges.Release(); }
     }
 
-    public async Task SaveEnhancersConfigAsync(EnhancersConfigPayload config, CancellationToken cancellationToken = default)
-    {
-        EnhancersConfig = config;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.EnhancersConfigPayload);
-        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "enhancers", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
-    }
+    public Task SaveAsrConfigAsync(AsrConfigPayload config, CancellationToken cancellationToken = default) =>
+        SaveProviderAsync("asr", config, ContractsJsonContext.Default.AsrConfigPayload, saved => AsrConfig = saved, cancellationToken);
+
+    public Task SaveEnhancersConfigAsync(EnhancersConfigPayload config, CancellationToken cancellationToken = default) =>
+        SaveProviderAsync("enhancers", config, ContractsJsonContext.Default.EnhancersConfigPayload, saved => EnhancersConfig = saved, cancellationToken);
 
     public async Task SaveEmbeddingConfigAsync(EmbeddingConfigPayload config, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(config);
-        EmbeddingConfig = config;
-        if (string.Equals(config.ProviderType, "disabled", StringComparison.OrdinalIgnoreCase))
+        await SaveProviderAsync("embedding", config, ContractsJsonContext.Default.EmbeddingConfigPayload, saved =>
         {
-            _embeddingClient.ReleaseSession();
-        }
-
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.EmbeddingConfigPayload);
-        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "embedding", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
+            EmbeddingConfig = saved;
+            if (saved.ProviderType != "local") _embeddingClient.ReleaseSession();
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SaveRerankConfigAsync(RerankConfigPayload config, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(config);
-        RerankConfig = config;
-        if (string.Equals(config.Mode, "disabled", StringComparison.OrdinalIgnoreCase))
+        await SaveProviderAsync("rerank", config, ContractsJsonContext.Default.RerankConfigPayload, saved =>
         {
-            _rerankService.ReleaseSession();
-        }
+            RerankConfig = saved;
+            if (saved.Mode != "local") _rerankService.ReleaseSession();
+        }, cancellationToken).ConfigureAwait(false);
+    }
 
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(config, ContractsJsonContext.Default.RerankConfigPayload);
-        await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, "rerank", "config.enc"), bytes, cancellationToken).ConfigureAwait(false);
+    private readonly SemaphoreSlim _providerWrites = new(1, 1);
+
+    // 先落盘再切换运行时配置。密钥环拒绝或磁盘写入失败时，查询仍使用上次保存的服务和授权。
+    private async Task SaveProviderAsync<T>(string name, T config, JsonTypeInfo<T> type, Action<T> apply, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        await _providerWrites.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(config, type);
+            try { await _encryptedStore.SaveEncryptedAsync(Path.Combine(ConfigDirectory, name, "config.enc"), bytes, ct).ConfigureAwait(false); }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+            apply(config);
+        }
+        finally { _providerWrites.Release(); }
     }
 
     /// <summary>打开时优先复用本地副本，保留用户对示例课的增量修改。</summary>
@@ -376,14 +438,15 @@ public sealed class DesktopAppRuntime : IDisposable
     }
 
     /// <summary>索引包内可用的原始资料。仅分享课程内容的包可以没有原始文件。</summary>
-    public async Task IndexSourcesAsync(CourseManifestPayload manifest, CancellationToken cancellationToken = default)
+    public async Task<int> IndexSourcesAsync(CourseManifestPayload manifest, CancellationToken cancellationToken = default)
     {
         var sources = new List<LearnFast.Contracts.Ingest.SourceManifestPayload>();
-        foreach (var id in manifest.Citations.Values.Select(c => c.SourceId).Distinct(StringComparer.Ordinal))
+        foreach (var id in CourseRepository.ListSourceIds(manifest.Id))
         {
             if (await CourseRepository.LoadSourceAsync(manifest.Id, id, cancellationToken) is { } source) sources.Add(source);
         }
-        if (sources.Count > 0) await RetrievalService.RebuildCourseIndexAsync(manifest.Id, sources, cancellationToken: cancellationToken);
+        // 所有原件都已移除时也要提交空索引，不能继续返回先前的资料片段。
+        return await RetrievalService.RebuildCourseIndexAsync(manifest.Id, sources, cancellationToken: cancellationToken);
     }
 
     public async Task<CourseManifestPayload> EnsureOrRestoreSampleCourseAsync(CancellationToken cancellationToken = default)
@@ -411,9 +474,10 @@ public sealed class DesktopAppRuntime : IDisposable
         }
     }
 
-    private EmbeddingRequestOptions BuildEffectiveEmbeddingOptions()
+    private EmbeddingRequestOptions BuildEffectiveEmbeddingOptions() => BuildEffectiveEmbeddingOptions(EmbeddingConfig);
+
+    private EmbeddingRequestOptions BuildEffectiveEmbeddingOptions(EmbeddingConfigPayload cfg)
     {
-        var cfg = EmbeddingConfig;
         var resolvedDir = string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase)
             ? LocalModelLocator.ResolveEmbeddingModelDir(cfg.LocalModelDir, DataDirectory)
             : cfg.LocalModelDir;
@@ -433,9 +497,10 @@ public sealed class DesktopAppRuntime : IDisposable
         };
     }
 
-    private RerankConfigPayload BuildEffectiveRerankConfig()
+    private RerankConfigPayload BuildEffectiveRerankConfig() => BuildEffectiveRerankConfig(RerankConfig);
+
+    private RerankConfigPayload BuildEffectiveRerankConfig(RerankConfigPayload cfg)
     {
-        var cfg = RerankConfig;
         if (!string.Equals(cfg.Mode, "local", StringComparison.OrdinalIgnoreCase))
         {
             return cfg;
@@ -447,38 +512,26 @@ public sealed class DesktopAppRuntime : IDisposable
             : cfg with { LocalModelDir = resolvedDir };
     }
 
-    /// <summary>按当前配置创建运行实例。模拟模型也走相同的检索工具、审批和宿主校验。</summary>
-    public CookOrchestrator CreateCookOrchestrator(IReadOnlyList<LearnFast.Contracts.Ingest.SourceManifestPayload> sources)
+    /// <summary>按启动配置创建运行实例。角色间模型配置变化时停止后续请求，模拟模型也走真实检索、审批和校验。</summary>
+    public CookOrchestrator CreateCookOrchestrator(IReadOnlyList<LearnFast.Contracts.Ingest.SourceManifestPayload> sources,
+        LlmProviderConfigPayload? initialModel = null)
     {
-        var first = sources.SelectMany(s => s.Pages.Select(p => (Source: s, Page: p)))
-            .First(row => row.Page.Status == LearnFast.Contracts.LearnFastDomainConstants.SourcePageStatuses.Confirmed);
+        var snapshot = initialModel ?? LlmConfig;
         int.TryParse(Environment.GetEnvironmentVariable("LEARNFAST_FAKE_DELAY_MS"), out var delay);
         IChatClient CreateClient() => UseFakeAi
-            ? new ScriptedCookFakeChatClient($"cit_{first.Source.SourceId}_p{first.Page.PageNumber}",
-                first.Source.SourceId, first.Page.Text, TimeSpan.FromMilliseconds(Math.Clamp(delay, 0, 10000)))
-            : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
+            ? new ScriptedCookFakeChatClient(TimeSpan.FromMilliseconds(Math.Clamp(delay, 0, 10000)))
+            : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient, snapshot);
         return new CookOrchestrator(CourseRepository, RetrievalService, new CookPipelineRoleRunner(CreateClient, Validator),
-            Grading, GitHistory, EventBus, Validator);
+            Grading, GitHistory, EventBus, Validator, Ingest);
     }
 
-    /// <summary>用户主动检测时才发送工具探测请求。失败时保留上次可用配置。</summary>
-    public async Task<bool> ConfigureModelAsync(LlmProviderConfigPayload config, bool probe, CancellationToken cancellationToken = default)
-    {
-        _ = LlmEndpoint.BuildUri(config.Endpoint, StandardChatCompletionClient.ParseProtocol(config.Protocol), config.Model);
-        var supportsTools = config.SupportsTools;
-        if (probe && !UseFakeAi)
-        {
-            using var client = new StandardChatCompletionClient(() => config, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
-            supportsTools = await client.ProbeToolSupportAsync(cancellationToken);
-        }
-        await SaveLlmConfigAsync(config with { SupportsTools = supportsTools }, cancellationToken);
-        return UseFakeAi || supportsTools;
-    }
+    private IChatClient CreatePrimaryChatClient() =>
+        new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
 
     private IChatClient CreateTutorChatClient() =>
         UseFakeAi
             ? new ScriptedTutorFakeChatClient(supportsTools: true)
-            : new StandardChatCompletionClient(() => LlmConfig, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
+            : new StandardChatCompletionClient(() => EffectiveTutorModel, _llmRuntimeMemory, _llmPacer, _sharedHttpClient);
 
     private static string ResolveDataDirectory(string configDir, string fallback)
     {

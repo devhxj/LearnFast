@@ -314,7 +314,8 @@ public sealed class M23AndM24EndToEndAndUiTests
     [InlineData(MainPage.TabShare, "warm_paper")]
     public void HeadlessRendersM23AndM24ViewsAcrossThemes(string tab, string themeMode)
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast M2.3/M2.4", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();

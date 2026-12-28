@@ -5,7 +5,15 @@ using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Events;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Core.Cook;
+using LearnFast.Core.Calendar;
+using LearnFast.Core.Chunking;
+using LearnFast.Infrastructure.Persistence;
+using LearnFast.Core.Validation;
 using LearnFast.Infrastructure.Cook;
+using LearnFast.Infrastructure.Enhancers;
+using LearnFast.Infrastructure.Ingest;
+using EndReasons = LearnFast.Contracts.LearnFastDomainConstants.RunEndReasons;
+using Stages = LearnFast.Contracts.LearnFastDomainConstants.CookStages;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -15,11 +23,18 @@ public sealed partial class MainPage
     private IngestReviewState? _review;
     private CookPanelState? _panel;
     private string? _draftCourseId;
+    private DateOnly? _draftExamDate;
+    private string _examDateInput = "";
+    private int? _targetDifficulty;
     private string _seed = string.Empty;
+    private string _pasted = string.Empty;
+    private string _webAddress = string.Empty;
+    private bool _usePaste;
+    private bool _useWeb;
     private readonly List<string> _files = [];
     private CancellationTokenSource? _cooking;
-    private bool _reading;
-    private bool _pauseRequested;
+    private bool _cookPresentationPending;
+    private volatile bool _pauseRequested;
     private bool _outlineApproved;
     private int _concurrency = 3;
 
@@ -29,22 +44,40 @@ public sealed partial class MainPage
     public async Task RestoreCookAsync(CookRunRecordPayload run)
     {
         EnsureInitializedFromProps();
-        if (_runtime is null || _reading || _cooking is not null) return;
+        if (_runtime is null || MaterialsBusy || _cooking is not null || EndReasons.IsTerminal(run.EndReason)) return;
+        var previous = _panel;
+        // 列表渲染以后运行可能刚好定稿，旧按钮不能再次激活已结束的运行。
+        var saved = (await _runtime.CourseRepository.ListPendingRunsAsync())
+            .FirstOrDefault(item => item.CourseId == run.CourseId && item.RunId == run.RunId);
+        if (saved is null) return;
+        run = saved;
+        var cover = run.CoverSha256 is null ? null : await Task.Run(() =>
+            CourseArtwork.TryLoadAsync(_runtime.CourseRepository.GetCourseDirectory(run.CourseId), run.CoverSha256));
         var sources = new List<SourceManifestPayload>();
         foreach (var sourceId in run.SourceIds)
             sources.Add(await _runtime.CourseRepository.LoadSourceAsync(run.CourseId, sourceId) ?? throw new InvalidDataException(sourceId));
         DispatchUi(() =>
         {
-            if (_cooking is not null || _reading) return;
+            if (_cooking is not null || MaterialsBusy || !ReferenceEquals(previous, _panel)
+                || (_panel?.RunId == run.RunId && _panel.IsTerminal)) return;
             _scaleTier.Value = run.ScaleTier;
+            DiscardAttachment();
             _review = new IngestReviewState(sources);
             _draftCourseId = run.CourseId;
-            _editableOutline = run.ApprovedOutline;
+            _draftExamDate = run.ExamDate;
+            var revision = OutlineApproval.RevisionOf(run.UnitReuseKeys.GetValueOrDefault("plan"), run.ApprovedOutline);
+            OutlineEditor = run.ApprovedOutline is null ? null :
+                new(run.ApprovedOutline, revision, CourseScaleProfile.Resolve(run.ScaleTier), _review.Sources, _runtime.Validator, cover);
             _outlineApproved = false;
             _concurrency = _runtime.Settings.MaxTopicConcurrency;
             _panel = new CookPanelState { RunId = run.RunId, MaxWriteConcurrency = _concurrency };
+            if (OutlineEditor is not null)
+            {
+                _panel.RegisterOutlineTopics(OutlineEditor.Draft);
+                _panel.Finish(EndReasons.AwaitingOutlineApproval);
+            }
             _runtime.Lifecycle.ActiveCookPanel = _panel;
-            NavigateTo(_editableOutline is null || !_review.CanEnterPlanning() ? TabIngestReview : TabOutline);
+            NavigateTo(OutlineEditor is null || !_review.CanEnterPlanning() ? TabIngestReview : TabOutline);
         });
     }
 
@@ -52,111 +85,160 @@ public sealed partial class MainPage
     {
         if (_runtime is null) return;
         var path = await _runtime.FileDialogs.PickOpenFileAsync(AppStrings.Get("new_course.mode_files"),
-            ["pdf", "pptx", "docx", "jpg", "jpeg", "png", "webp", "bmp", "srt", "vtt", .. LearnFast.Infrastructure.Speech.AudioIngestTranscriber.Extensions]);
+            SourceFileFormats.Extensions);
         if (path is not null) DispatchUi(() => AddFile(path));
     }
 
     private void AddFile(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || _reading) return;
+        if (string.IsNullOrWhiteSpace(path) || MaterialsBusy || !SourceFileFormats.SupportsPath(path)) return;
+        path = Path.GetFullPath(path);
         if (!_files.Contains(path, StringComparer.Ordinal)) _files.Add(path);
         _workflowVersion.Value++;
     }
 
     /// <summary>读取本地用户选择的资料，或创建主题种子。源文件路径不写入课程清单。</summary>
-    public async Task PrepareMaterialsAsync(string? seed, IReadOnlyList<string> files)
+    public async Task PrepareMaterialsAsync(string? seed, IReadOnlyList<string> files, string? examDate = null,
+        int? targetDifficulty = null, string? pasted = null, string? webAddress = null)
     {
         EnsureInitializedFromProps();
-        if (_runtime is null || _reading || _cooking is not null) return;
-        if (string.IsNullOrWhiteSpace(seed) && files.Count == 0)
+        if (_runtime is null || MaterialsBusy || _cooking is not null) return;
+        if (string.IsNullOrWhiteSpace(seed) && files.Count == 0 && string.IsNullOrWhiteSpace(pasted) && string.IsNullOrWhiteSpace(webAddress))
         {
             SetStatusAndRefresh(AppStrings.Get("ingest.blocked_hint"));
             return;
         }
-        _reading = true;
-        var id = $"c-{Guid.NewGuid():N}";
-        var sources = new List<SourceManifestPayload>();
-        try
+        if (!string.IsNullOrWhiteSpace(webAddress) && WebMaterialReader.PublicPage(webAddress) is null)
         {
-            if (!string.IsNullOrWhiteSpace(seed))
-            {
-                var title = seed.Split('\n', 2)[0].Trim();
-                sources.Add(await _runtime.Ingest.CreateTopicSeedAsync(id, "seed", title, seed));
-            }
-            foreach (var file in files)
-            {
-                if (LearnFast.Infrastructure.Speech.AudioIngestTranscriber.Extensions.Contains(Path.GetExtension(file).TrimStart('.'), StringComparer.OrdinalIgnoreCase))
-                {
-                    sources.Add(await _runtime.AudioTranscriber.TranscribeToSourceAsync(id, $"s{sources.Count + 1}", file));
-                    continue;
-                }
-                sources.Add(await _runtime.Ingest.IngestSourceAsync(id, $"s{sources.Count + 1}", file,
-                    onProgress: (page, total, _) => SetStatusAndRefresh($"{Path.GetFileName(file)} · {page}/{total}")));
-            }
-            BeginReview(id, sources);
-        }
-        finally { DispatchUi(() => _reading = false); }
-    }
-
-    private void BeginReview(string id, List<SourceManifestPayload> sources)
-    {
-        if (_runtime is null) return;
-        DispatchUi(() =>
-        {
-            _review = new IngestReviewState(sources);
-            _draftCourseId = id;
-            _editableOutline = null;
-            _outlineApproved = false;
-            _concurrency = _runtime.Settings.MaxTopicConcurrency;
-            _panel = new CookPanelState { RunId = $"run-{Guid.NewGuid():N}", MaxWriteConcurrency = _concurrency };
-            _runtime.Lifecycle.ActiveCookPanel = _panel;
-            NavigateTo(TabIngestReview);
-        });
-    }
-
-    private async Task RecognizePageAsync(string sourceId, int pageNo, bool vision = false)
-    {
-        if (_runtime is null || _draftCourseId is null || _review is not { } review) return;
-        var before = review.SelectedPage;
-        if (vision)
-        {
-            if (before?.ImagePath is not { } image || !_runtime.BuildCapabilitySnapshot().VisionAvailable) return;
-            var courseDir = _runtime.CourseRepository.GetCourseDirectory(_draftCourseId);
-            var path = LearnFast.Core.Security.PathSandbox.ResolveSafePath(courseDir, $"sources/{sourceId}/{image}");
-            var text = await _runtime.Enhancers.TranscribePageAsync(await File.ReadAllBytesAsync(path));
-            if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException(AppStrings.Get("share.vision_title"));
-            DispatchUi(() =>
-            {
-                if (review != _review || !ReferenceEquals(before, review.SelectedPage)) return;
-                review.ReplaceText(sourceId, pageNo, text);
-                _workflowVersion.Value++;
-            });
+            SetStatusAndRefresh(AppStrings.Get("new_course.bad_address"));
             return;
         }
-        var lines = await _runtime.Ingest.ReOcrRegionAsync(_draftCourseId, sourceId, pageNo);
-        DispatchUi(() =>
+        var exam = StudyDate.Parse(examDate?.Trim());
+        if (!string.IsNullOrWhiteSpace(examDate) && exam is null)
         {
-            // OCR 完成前用户可能已经修改正文，不让迟到的识别结果覆盖手动更正。
-            if (before is null || !ReferenceEquals(before, review.SelectedPage) || lines.Count == 0) return;
-            review.ReplaceText(sourceId, pageNo, string.Join('\n', lines.Select(line => line.Text)), lines);
-            _workflowVersion.Value++;
-        });
+            SetStatusAndRefresh(AppStrings.Get("new_course.invalid_date"));
+            return;
+        }
+        // 文本规范化、切片与序列化可能在第一个异步文件操作前全部完成。文件选择留在 UI 线程。
+        var selected = files.ToArray();
+        await ReadMaterialsAsync((id, ct) => Task.Run<PreparedSources?>(async () =>
+        {
+            var sources = new List<SourceManifestPayload>();
+            if (!string.IsNullOrWhiteSpace(seed))
+            {
+                var goal = seed.Trim();
+                var title = goal.Split('\n', 2)[0].Trim();
+                sources.Add(await _runtime.Ingest.CreateTopicSeedWithDifficultyAsync(id, "seed", title, goal, targetDifficulty, cancellationToken: ct));
+            }
+            if (!string.IsNullOrWhiteSpace(pasted))
+                sources.Add(await _runtime.TextMaterials.PasteAsync(id, "paste", pasted, AppStrings.Get("new_course.paste"), ct));
+            if (!string.IsNullOrWhiteSpace(webAddress))
+            {
+                try
+                {
+                    sources.Add(await _runtime.WebMaterials.ReadAsync(id, "web", webAddress, ct));
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or InvalidDataException
+                    or OperationCanceledException or IOException or ArgumentException)
+                {
+                    // 原地址或网络异常可能包含私有路径。只显示可操作的本地化提示。
+                    throw new InvalidDataException(AppStrings.Get("new_course.web_error"), ex);
+                }
+            }
+            sources.AddRange(await _runtime.Materials.ReadAsync(id, selected, sources.Count + 1,
+                progress: (file, page, total) => ReportReadProgress(ct, file, page, total), cancellationToken: ct));
+            return new(sources, ExamDate: exam);
+        }, ct));
+    }
+
+    private async Task RecognizePageAsync(string sourceId, int pageNo, RecognitionMethod method, ReviewRegionKey? target = null)
+    {
+        if (_runtime is not { } runtime || ReviewCourseId is not { } id || IngestState is not { } review
+            || review.SelectedSource is not { } source || source.SourceId != sourceId
+            || review.SelectedPageNumber != pageNo || ActiveTabId != TabIngestReview) return;
+        if (method == RecognitionMethod.Vision && !runtime.BuildVisualCapabilities().VisionAvailable) return;
+        if (method == RecognitionMethod.Proofread && !runtime.HasTextModel) return;
+        if (review.BeginRecognition(method, target) is not { } request) return;
+        _workflowVersion.Value++;
+        try
+        {
+            string text;
+            IReadOnlyList<OcrLinePayload>? lines = null;
+            if (request.Annotation is { } annotation)
+            {
+                text = method == RecognitionMethod.Vision
+                    ? await runtime.Annotations.ReadImageAsync(id, sourceId, annotation, request.Token)
+                    : await runtime.Annotations.SuggestAsync(annotation, request.Token);
+            }
+            else if (method == RecognitionMethod.Vision)
+            {
+                var png = await runtime.Ingest.ReadPagePngAsync(new(id, sourceId, request.Page.ImagePath!), request.Token);
+                text = await runtime.Enhancers.TranscribePageAsync(png, request.Token) ?? throw new InvalidDataException();
+            }
+            else
+            {
+                lines = method == RecognitionMethod.Proofread
+                    ? await runtime.OcrCorrection.SuggestAsync(source.Title, request.Page.Lines, request.Token)
+                    : await runtime.Ingest.ReOcrRegionAsync(id, sourceId, pageNo, cancellationToken: request.Token);
+                text = string.Join('\n', lines.Select(line => line.Text));
+            }
+            DispatchUi(() =>
+            {
+                if (review != IngestState || !review.IsRecognizing(request)) return;
+                if (!review.OfferRecognition(request, text, lines))
+                    _statusBanner.Value = AppStrings.Get("ingest.no_changes");
+                _workflowVersion.Value++;
+            });
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            // 失败仍可使用原页。供应商响应可能包含材料内容，不将原始异常写入状态栏。
+            DispatchUi(() =>
+            {
+                if (review != IngestState || !review.IsRecognizing(request)) return;
+                review.DiscardRecognition();
+                _statusBanner.Value = AppStrings.Get("ingest.recognition_failed");
+                _workflowVersion.Value++;
+            });
+        }
+    }
+
+    private async Task GenerateCoverAsync(CourseCoverDraft draft)
+    {
+        if (_runtime is not { } runtime || ActiveTabId != TabOutline || OutlineEditor?.Cover != draft || _cooking is not null
+            || !runtime.BuildVisualCapabilities().ImageGenerationAvailable || draft.Begin() is not { } request) return;
+        _workflowVersion.Value++;
+        CourseArtwork? image = null;
+        try { image = await runtime.Enhancers.GenerateArtworkAsync(draft.Description, request.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        finally
+        {
+            DispatchUi(() =>
+            {
+                draft.Complete(request, image);
+                request.Dispose();
+                if (OutlineEditor?.Cover == draft && ActiveTabId == TabOutline) _workflowVersion.Value++;
+            });
+        }
     }
 
     private void StopCook(bool pause)
     {
-        if (_cooking is null) return;
+        if (_cooking is not { IsCancellationRequested: false }) return;
         _pauseRequested = pause;
+        _panel?.MarkStopping();
         _cooking.Cancel();
+        _workflowVersion.Value++;
     }
 
-    /// <summary>把读取检查快照交给宿主。等待大纲确认时返回控制权，续跑时只提交已选权重。</summary>
+    /// <summary>交给宿主的批准快照包含原规划版本、标题和有序的主题，宿主复核后才会启动写作。</summary>
     public async Task RunCookAsync(bool approve)
     {
-        if (_runtime is not { } runtime || _panel is not { } panel || _draftCourseId is not { } id
-            || _review is not { } review || _cooking is not null || !review.CanEnterPlanning()) return;
-        if (approve && _editableOutline is null) return;
-        if (!runtime.UseFakeAi && string.IsNullOrWhiteSpace(runtime.LlmConfig.ApiKey))
+        if (_attachment is not null || MaterialsBusy || _runtime is not { } runtime || _panel is not { } panel || _draftCourseId is not { } id
+            || _review is not { } review || _cooking is not null || panel.IsTerminal || !review.CanEnterPlanning()) return;
+        if (approve && (OutlineEditor is null || OutlineEditor.Cover.Generating || OutlineEditor.Scale.Tier != _scaleTier.Value || OutlineEditor.FirstIssue is not null)) return;
+        if (!runtime.HasTextModel)
         {
             NavigateTo(TabSettings);
             SetStatusAndRefresh(AppStrings.Get("main.probe_tools_offline"));
@@ -168,95 +250,131 @@ public sealed partial class MainPage
         var request = new CookPipelineRequest
         {
             RunId = panel.RunId, CourseId = id, Sources = sources, ScaleTier = _scaleTier.Value,
-            CapabilitiesProvider = runtime.BuildCapabilitySnapshot, OutlineApproved = approve,
-            ApprovedWeights = approve ? _editableOutline!.Topics.ToDictionary(t => t.Id, t => t.Weight) : null,
+            ExamDate = _draftExamDate,
+            CapabilitiesProvider = runtime.BuildCapabilitySnapshot, MaxOutputTokens = config.MaxOutputTokens,
+            Approval = approve ? OutlineEditor!.Approve() : null,
+            Cover = approve ? OutlineEditor!.Cover.Selected : null,
             ModelVersionDigest = runtime.UseFakeAi ? "fake-baseline-v1" :
-                ReuseKeyCalculator.ComputeTextSha256($"{config.Protocol}|{config.Endpoint}|{config.Model}"),
-            ReasoningEffort = config.ReasoningEffort, ConcurrencyProvider = () => Volatile.Read(ref _concurrency)
+                ReuseKeyCalculator.ComputeTextSha256($"{config.Protocol}|{config.Endpoint}|{config.Model}|{config.MaxOutputTokens}"),
+            ReasoningEffort = config.ReasoningEffort, ConcurrencyProvider = () => Volatile.Read(ref _concurrency),
+            PauseOnCancellation = () => _pauseRequested
         };
         var cancellation = _cooking = new CancellationTokenSource();
+        _cookPresentationPending = false;
         _pauseRequested = false;
-        panel.IsPaused = false;
-        panel.IsRunning = true;
-        panel.PauseReason = null;
+        if (approve) panel.RegisterOutlineTopics(OutlineEditor!.Draft);
+        panel.Begin(Stages.Plan);
+        panel.PauseRequested = () => StopCook(true);
         NavigateTo(TabCookPanel);
         var subscriptions = new List<IDisposable>();
         BudgetLedger? budget = null;
         void ShowUsage()
         {
             if (budget is null) return;
-            panel.TotalInputTokens = budget.TotalInputTokens;
-            panel.TotalOutputTokens = budget.TotalOutputTokens;
-            panel.HasUnknownPriceUsage = budget.HasUnknownPriceUsage;
-            panel.KnownCostSpent = budget.KnownCostSpent;
+            var totals = budget.ReadTotals();
+            panel.TotalInputTokens = totals.InputTokens;
+            panel.TotalOutputTokens = totals.OutputTokens;
+            panel.KnownCostSpent = totals.Cost;
         }
         void Subscribe<T>(string channel, Func<T, bool> apply) =>
             subscriptions.Add(runtime.EventBus.Subscribe<T>(channel, evt => DispatchUi(() =>
             {
-                if (ReferenceEquals(panel, _panel) && apply(evt)) { ShowUsage(); _workflowVersion.Value++; }
+                if (ReferenceEquals(cancellation, _cooking) && ReferenceEquals(panel, _panel) && apply(evt))
+                {
+                    ShowUsage();
+                    // 面板按 UI 时钟批量呈现。用户已经开始学习时，后台课程进度不能触发课文重建。
+                    _cookPresentationPending = true;
+                }
             })));
         try
         {
             Subscribe<CookProgressEventPayload>(LearnFastDomainConstants.EventChannels.CookProgress,
                 evt => evt.RunId == panel.RunId && panel.ApplyProgressEvent(evt));
-            Subscribe<CookStageEventPayload>(LearnFastDomainConstants.EventChannels.CookStarted,
-                evt => evt.RunId == panel.RunId && panel.ApplyStageEvent(evt));
-            Subscribe<CookStageEventPayload>(LearnFastDomainConstants.EventChannels.CookCompleted,
-                evt => evt.RunId == panel.RunId && panel.ApplyStageEvent(evt));
+            foreach (var channel in LearnFastDomainConstants.EventChannels.CookStageChannels)
+                Subscribe<CookStageEventPayload>(channel, evt => evt.RunId == panel.RunId && panel.ApplyStageEvent(evt));
             var keys = new List<string> { "plan" };
-            foreach (var topic in _editableOutline?.Topics ?? [])
+            foreach (var topic in OutlineEditor?.Draft.Topics ?? [])
                 foreach (var lane in new[] { "lesson", "exercises", "cards" }) keys.Add($"topic:{topic.Id}:{lane}");
             foreach (var key in keys)
-                Subscribe<CookAgentEventPayload>(LearnFastDomainConstants.EventChannels.CookAgent(key),
-                    evt => evt.RunId == panel.RunId && panel.ApplyAgentEvent(evt));
+                subscriptions.Add(runtime.EventBus.Subscribe<CookAgentEventPayload>(LearnFastDomainConstants.EventChannels.CookAgent(key),
+                    evt =>
+                    {
+                        // 监视器只展示最近的工具。未校验的文本和工具结果留给事件日志，不逐字派发到 UI。
+                        if (evt.RunId != panel.RunId || evt.Kind != "tool_call") return;
+                        DispatchUi(() =>
+                        {
+                            if (cancellation == _cooking && panel == _panel && panel.ApplyAgentEvent(evt))
+                                _cookPresentationPending = true;
+                        });
+                    }));
 
-            foreach (var source in sources) await runtime.CourseRepository.SaveSourceAsync(id, source, cancellation.Token);
-            var date = CourseWorkspace.LocalDate(DateTimeOffset.UtcNow);
-            var other = config.MaxDailyCost.HasValue
-                ? await runtime.CourseRepository.ReadOtherRunCostsAsync(date, id, panel.RunId, cancellation.Token) : 0;
-            var pricing = new ModelPricing(config.InputPricePerMillion, config.OutputPricePerMillion,
-                config.CachedInputPricePerMillion, config.PriceSource, config.PriceVerifiedDate);
-            budget = new BudgetLedger(pricing, config.MaxRunTokens, config.MaxRunCost, config.MaxDailyCost, other, date);
-            request = request with { Budget = budget };
-            var runner = runtime.CreateCookOrchestrator(sources);
-            var result = await runner.RunAsync(request, cancellation.Token);
+            // 资料已在 UI 线程取快照。序列化、重新验原件和规划均可同步命中缓存，不能阻塞面板首帧。
+            // 即使一进入面板就点击取消，仍要让编排器读到令牌，保存恢复检查点和明确终态。
+            var result = await Task.Run(async () =>
+            {
+                foreach (var source in sources) await runtime.CourseRepository.SaveSourceAsync(id, source, CancellationToken.None);
+                var date = CourseWorkspace.LocalDate(DateTimeOffset.UtcNow);
+                var other = config.MaxDailyCost.HasValue
+                    ? await runtime.CourseRepository.ReadOtherRunCostsAsync(date, id, request.RunId, CancellationToken.None) : 0;
+                var pricing = new ModelPricing(config.InputPricePerMillion, config.OutputPricePerMillion,
+                    config.CachedInputPricePerMillion, config.PriceSource, config.PriceVerifiedDate);
+                budget = new BudgetLedger(pricing, config.MaxRunTokens, config.MaxRunCost, config.MaxDailyCost, other, date);
+                var runner = runtime.CreateCookOrchestrator(sources, config);
+                return await runner.RunAsync(request with { Budget = budget }, cancellation.Token);
+            }).ConfigureAwait(false);
             DispatchUi(() =>
             {
                 ShowUsage();
                 if (result.Outline is { } outline)
                 {
-                    _editableOutline = outline;
+                    OutlineEditor = new(outline, result.OutlineRevision, CourseScaleProfile.Resolve(request.ScaleTier), sources, runtime.Validator,
+                        result.EndReason == EndReasons.Completed ? null : request.Cover);
                     panel.RegisterOutlineTopics(outline);
                 }
-                panel.IsPaused = result.EndReason != LearnFastDomainConstants.RunEndReasons.Completed;
-                panel.PauseReason = _pauseRequested ? AppStrings.Get("cook.pause") : result.PauseReason;
-                if (result.EndReason == "awaiting_outline_approval") { _outlineApproved = false; NavigateTo(TabOutline); }
-                else if (result.TopicsReady > 0)
+                panel.Finish(result.EndReason, result.PauseReason);
+                if (result.EndReason == EndReasons.AwaitingOutlineApproval)
                 {
-                    RunUiAction(LoadLibraryAsync);
-                    if (result.EndReason == LearnFastDomainConstants.RunEndReasons.Completed)
-                    {
-                        _files.Clear();
-                        _seed = string.Empty;
-                    }
+                    _outlineApproved = false;
+                    if (_activeTab.Value == TabCookPanel) NavigateTo(TabOutline);
                 }
-                if (panel.IsPaused) RunUiAction(LoadLibraryAsync);
-                _workflowVersion.Value++;
+                else if (result.EndReason == EndReasons.Completed)
+                {
+                    _files.Clear();
+                    _seed = string.Empty;
+                    _pasted = _webAddress = string.Empty;
+                    _usePaste = _useWeb = false;
+                    _examDateInput = string.Empty;
+                    _targetDifficulty = null;
+                }
+                RunUiAction(LoadLibraryAsync);
+            });
+        }
+        catch (SourceOriginalChangedException changed)
+        {
+            DispatchUi(() =>
+            {
+                review.MarkOriginalUnavailable(changed.SourceId);
+                OutlineEditor = null;
+                _outlineApproved = false;
+                panel.Finish(EndReasons.Paused);
+                NavigateTo(TabIngestReview);
             });
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            DispatchUi(() => panel.IsPaused = true);
+            DispatchUi(() => panel.Finish(_pauseRequested ? EndReasons.Paused : EndReasons.Cancelled));
         }
         finally
         {
             foreach (var subscription in subscriptions) subscription.Dispose();
             DispatchUi(() =>
             {
-                panel.IsRunning = false;
+                if (panel.IsRunning) panel.Finish(EndReasons.Failed);
+                panel.PauseRequested = null;
+                _cookPresentationPending = false;
                 _cooking = null;
                 cancellation.Dispose();
-                _workflowVersion.Value++;
+                if (ActiveTabId is TabCookPanel or TabOutline or TabNewCourse or TabIngestReview) _workflowVersion.Value++;
             });
         }
     }

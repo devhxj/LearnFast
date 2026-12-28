@@ -196,7 +196,8 @@ public sealed class M22EditAndUiPolishTests
     [InlineData(MainPage.TabStudy, "warm_paper")]
     public void HeadlessRendersCourseEditAndStudyWithEmbeddedTutor(string tab, string themeMode)
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast M2.2", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();

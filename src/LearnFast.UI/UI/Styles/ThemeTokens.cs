@@ -85,16 +85,6 @@ public sealed record ThemePalette(
     /// <summary>移动端/平板侧轨与底栏半透明轻纱底色。</summary>
     public string ChromeGlass => IsDark ? "rgba(17, 25, 38, 0.74)" : "rgba(250, 250, 245, 0.72)";
 
-    /// <summary>
-    /// 全屏水印木刻天水留白底画：
-    /// - 暖纸晴岚：顶部柔和天青水彩微光 → 中部大片温润宣纸月白留白（吸引沉思与无限遐想）→ 底部淡淡青蓝湖雾；
-    /// - 松墨月岚：深邃靛青冬夜星空渐变，微透暖金远灯与月华晕染。
-    /// 同步确保 (1000, 650) 采样点在暖纸下明净亮雅（R > 0.78, G > 0.78），在松墨下深沉静谧（R < 0.25, G < 0.25）。
-    /// </summary>
-    public string CanvasGradient => IsDark
-        ? "radial-gradient(circle at 76% 74%, rgba(244, 198, 98, 0.14) 0%, rgba(244, 198, 98, 0) 36%), radial-gradient(circle at 22% 16%, rgba(62, 114, 162, 0.30) 0%, rgba(62, 114, 162, 0) 52%), linear-gradient(180deg, #0F1A2C 0%, #162438 36%, #142032 70%, #111A27 100%)"
-        : "radial-gradient(circle at 22% 10%, rgba(92, 198, 206, 0.26) 0%, rgba(92, 198, 206, 0) 44%), radial-gradient(circle at 78% 12%, rgba(124, 196, 224, 0.24) 0%, rgba(124, 196, 224, 0) 46%), radial-gradient(circle at 46% 92%, rgba(78, 152, 184, 0.20) 0%, rgba(78, 152, 184, 0) 50%), linear-gradient(180deg, #DCF1F0 0%, #F2F6F1 17%, #FAF7EE 46%, #F5F2E7 78%, #EAEFE9 100%)";
-
     /// <summary>特色横幅/空状态的轻透水彩晕染底纹。</summary>
     public string HeroGradient => IsDark
         ? "linear-gradient(135deg, rgba(24, 38, 56, 0.66) 0%, rgba(22, 34, 48, 0.56) 55%, rgba(36, 34, 52, 0.62) 100%)"
@@ -152,8 +142,19 @@ public sealed record ThemePalette(
     public string CinnabarTint => IsDark ? "#362022" : "#FAEAE6";
     public string LavenderTint => IsDark ? "#28223A" : "#EFEBF7";
 
-    public static ThemePalette Resolve(string? mode) =>
-        string.Equals(mode, "pine_ink", StringComparison.OrdinalIgnoreCase) ? PineInk : WarmPaper;
+    private bool DisableBlur { get; init; }
+    private static readonly ThemePalette ClearPaper = WarmPaper with { DisableBlur = true };
+    private static readonly ThemePalette ClearInk = PineInk with { DisableBlur = true };
+
+    /// <summary>关闭模糊时沿用半透明纸面，避免重采样背景阻断局部重绘。</summary>
+    public string BackdropBlur(int pixels) => DisableBlur ? string.Empty : $"backdrop-filter: blur({pixels}px);";
+
+    public static ThemePalette Resolve(string? mode, bool disableBlur = false)
+    {
+        var dark = string.Equals(mode, "pine_ink", StringComparison.OrdinalIgnoreCase);
+        if (disableBlur) return dark ? ClearInk : ClearPaper;
+        return dark ? PineInk : WarmPaper;
+    }
 
     /// <summary>WCAG 2.1 相对亮度对比度计算（供 G4 无头测试自动断言 ≥ 4.5:1）。</summary>
     public static double ContrastRatio(string foregroundHex, string backgroundHex)

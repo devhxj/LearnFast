@@ -8,6 +8,9 @@ public sealed record DataDirPointerPayload
 {
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentConfigSchemaVersion;
     public required string DataDirectory { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 }
 
 /// <summary>应用通用设置（<c>app_settings.json</c>）。</summary>
@@ -19,6 +22,8 @@ public sealed record AppSettingsPayload
     public string ApprovalMode { get; init; } = "manual";
     public int MaxTopicConcurrency { get; init; } = 3;
     public int DailyStudyBudgetMinutes { get; init; } = 45;
+    public string OcrMode { get; init; } = LearnFastDomainConstants.OcrModes.Fast;
+    public Ingest.OcrEngineProfile OcrEngine { get; init; } = new();
     public decimal? GlobalDailyCostLimit { get; init; }
 
     [JsonExtensionData]
@@ -31,7 +36,8 @@ public sealed record UiThemePayload
     public int SchemaVersion { get; init; } = LearnFastDomainConstants.CurrentConfigSchemaVersion;
     public string Mode { get; init; } = "warm_paper";
     public string MotionLevel { get; init; } = "system";
-    public double LineHeight { get; init; } = 1.65;
+    public const double DefaultLineHeight = 1.65;
+    public double LineHeight { get; init; } = DefaultLineHeight;
     public string Language { get; init; } = LearnFastDomainConstants.UiLocales.System;
 
     [JsonExtensionData]

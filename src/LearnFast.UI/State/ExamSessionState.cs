@@ -1,0 +1,132 @@
+using LearnFast.Contracts.Course;
+using LearnFast.Contracts.Learning;
+using LearnFast.Core.Abstractions;
+using LearnFast.Core.Exercises;
+using LearnFast.Core.Grading;
+
+namespace LearnFast.App.State;
+
+/// <summary>模拟考会话。题库包含未考题供专项练习使用，导航、草稿与判分只允许试卷列出的题目。</summary>
+public sealed class ExamSessionState
+{
+    public ExamInstancePayload Instance { get; private set; }
+    public IReadOnlyDictionary<string, ExercisePayload> Exercises { get; }
+    public ExamReportSummary? Report { get; private set; }
+    public int CurrentIndex { get; private set; }
+    /// <summary>仅换题或修改答案使口述失效，每秒倒计时不影响正在录入的答案。</summary>
+    public long EditorRevision { get; private set; }
+    public int UnansweredCount => Instance.QuestionIds.Count(id => !HasAnswer(id));
+    public bool ConfirmingSubmission { get; private set; }
+    public bool InProgress => Instance.Status == "in_progress";
+    /// <summary>前台时钟在 UI 线程推进时间。只有倒计时组件订阅，答题区与题号无需每秒重建。</summary>
+    public event Action? CountdownChanged;
+
+    public ExamSessionState(ExamInstancePayload instance, IReadOnlyDictionary<string, ExercisePayload> exercises)
+    {
+        // 当前试卷的打分只看开考时的题。题库中没有入卷的部分仍可供报告推荐。
+        if (instance.QuestionSnapshot is null && instance.Status != "submitted" && instance.QuestionIds.All(exercises.ContainsKey))
+            instance = instance with { QuestionSnapshot = instance.QuestionIds.ToDictionary(id => id, id => exercises[id], StringComparer.Ordinal) };
+        Instance = instance;
+        if (instance.QuestionSnapshot is { } snapshot)
+        {
+            var pool = new Dictionary<string, ExercisePayload>(exercises, StringComparer.Ordinal);
+            foreach (var (id, question) in snapshot) pool[id] = question;
+            Exercises = pool;
+        }
+        else Exercises = exercises;
+        if (instance.CurrentQuestionId is { } current)
+            CurrentIndex = Math.Max(0, instance.QuestionIds.ToList().IndexOf(current));
+    }
+
+    public static ExamSessionState CreateFromTemplate(
+        string examId, string courseId, ExamTemplatePayload template, IReadOnlyList<ExercisePayload> pool, int seed = 42) =>
+        new(ExamPlanner.Plan(examId, courseId, template, pool, seed).Instance, pool.ToDictionary(e => e.Id, StringComparer.Ordinal));
+
+    public bool HasAnswer(string exerciseId) => !string.IsNullOrWhiteSpace(Instance.DraftAnswers.GetValueOrDefault(exerciseId));
+
+    /// <summary>导航越界或已交卷时不修改草稿。恢复时按题目 ID 回到上次所在位置。</summary>
+    public bool SelectQuestion(int index)
+    {
+        if (!InProgress || index < 0 || index >= Instance.QuestionIds.Count || index == CurrentIndex) return false;
+        EditorRevision++;
+        CurrentIndex = index;
+        ConfirmingSubmission = false;
+        Instance = Instance with { CurrentQuestionId = Instance.QuestionIds[index] };
+        return true;
+    }
+
+    public void SetDraftAnswer(string exerciseId, string answer)
+    {
+        if (!InProgress || !Instance.QuestionIds.Contains(exerciseId)) return;
+        ConfirmingSubmission = false;
+        EditorRevision++;
+        Instance = Instance with { DraftAnswers = new(Instance.DraftAnswers, StringComparer.Ordinal) { [exerciseId] = answer } };
+    }
+
+    public void TickSeconds(int elapsedSeconds)
+    {
+        if (!InProgress || elapsedSeconds <= 0 || Instance.RemainingSeconds <= 0) return;
+        Instance = Instance with { RemainingSeconds = Math.Max(0, Instance.RemainingSeconds - elapsedSeconds) };
+        CountdownChanged?.Invoke();
+    }
+
+    public void ToggleMark(string exerciseId)
+    {
+        if (!InProgress || !Instance.QuestionIds.Contains(exerciseId)) return;
+        ConfirmingSubmission = false;
+        var marked = Instance.FlaggedQuestionIds.ToList();
+        if (!marked.Remove(exerciseId)) marked.Add(exerciseId);
+        Instance = Instance with { FlaggedQuestionIds = marked };
+    }
+
+    /// <summary>有未答或标记题时需再次确认。确认只属于本次交互，修改答案、换题、重开后自动失效。</summary>
+    public bool RequestSubmission()
+    {
+        if (!InProgress) return false;
+        if (ConfirmingSubmission || (UnansweredCount == 0 && Instance.FlaggedQuestionIds.Count == 0)) return true;
+        ConfirmingSubmission = true;
+        return false;
+    }
+
+    public void ContinueAnswering() => ConfirmingSubmission = false;
+
+    /// <summary>交卷先冻结作答。未完成评分的开放题在重开后继续自评，不按错题写入进度。</summary>
+    public IReadOnlyList<string> PendingRubrics => ExamScoring.PendingRubrics(Instance, Exercises);
+
+    public Dictionary<string, ExerciseCardState> AssessmentCards { get; } = new(StringComparer.Ordinal);
+
+    public bool BeginAssessment()
+    {
+        ConfirmingSubmission = false;
+        if (PendingRubrics.Count == 0) return false;
+        Instance = Instance with { Status = "grading" };
+        return true;
+    }
+
+    public void ScoreRubric(string id, OpenEndedGradePayload assessment)
+    {
+        if (Instance.Status != "grading" || !PendingRubrics.Contains(id)) throw new InvalidOperationException(id);
+        var grade = GradingEngine.FromRubric(assessment);
+        var max = ExamScoring.Points(Instance, id);
+        Instance = Instance with { Results = new(Instance.Results, StringComparer.Ordinal)
+            { [id] = new(Exercises[id].TopicId, grade.Outcome, grade.Score * max) } };
+    }
+
+    public ExamReportSummary Submit(IGradingEngine grading)
+    {
+        if (Report is not null) return Report;
+        var report = ExamScoring.Score(Instance, Exercises, grading);
+        ConfirmingSubmission = false;
+        Instance = Instance with
+        {
+            Status = "submitted", TotalScore = report.TotalScore, TopicScores = new(report.TopicScoreRatios, StringComparer.Ordinal),
+            Results = report.Items.ToDictionary(i => i.ExerciseId, i => new ExamResultPayload(i.TopicId, i.Outcome, i.Score))
+        };
+        return Report = report;
+    }
+
+    public IReadOnlyList<ExercisePayload> GetWeakestTopicExercises(int maxCount = 5) =>
+        Report?.Practice(Exercises, maxCount) ?? [];
+
+    public IReadOnlyList<ExercisePayload> GetWrongExercises() => Report?.WrongQuestions(Exercises) ?? [];
+}

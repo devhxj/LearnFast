@@ -1,5 +1,6 @@
 using AwA.Arc;
 using AwAUI.UI;
+using LearnFast.App.State;
 using LearnFast.App.UI.Components;
 using LearnFast.App.UI.Illustrations;
 using LearnFast.App.UI.Localization;
@@ -21,7 +22,8 @@ public sealed partial class TodayPlanView : Component
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public ArcMotionLevel MotionLevel { get; init; } = ArcMotionLevel.Full;
-    public LearningStatsPayload? Stats { get; init; }
+    public StudyPageState? Study { get; init; }
+    public PagePreviewPixels? Cover { get; init; }
     public bool SampleCourseReady { get; init; }
     public Action<int>? OnChangeBudget { get; init; }
     public Action<DailyPlanItemPayload, string>? OnOpenItem { get; init; }
@@ -39,8 +41,8 @@ public sealed partial class TodayPlanView : Component
             .Select(mins => new UiSegmentItem($"{mins}m", Plan.BudgetMinutes == mins, () => OnChangeBudget?.Invoke(mins)))
             .ToList();
 
-        var progressRatio = Plan.BudgetMinutes > 0 ? Math.Clamp((double)Plan.PlannedMinutes / Plan.BudgetMinutes, 0.0, 1.0) : 0.0;
-        var pctLabel = $"{progressRatio * 100:F0}%";
+        var progressRatio = Plan.BudgetMinutes > 0 ? Math.Clamp(Plan.Study.SecondsToday / (60.0 * Plan.BudgetMinutes), 0.0, 1.0) : 0.0;
+        var pctLabel = $"{Math.Floor(progressRatio * 100)}%";
 
         var heroLeft = new Div
         {
@@ -76,7 +78,9 @@ public sealed partial class TodayPlanView : Component
             Children =
             {
                 WatercolorIllustrations.ProgressRing(p, progressRatio, p.Moss, pctLabel, sizePx: layout.IsCompactPhone ? 58 : 68),
-                UiPrimitives.Button(p, layout, AppStrings.Get("today.continue_cta"), UiButtonVariant.Success, () => OnNavigate?.Invoke(MainPage.TabStudy), icon: UiIconKind.Play)
+                UiPrimitives.Button(p, layout, AppStrings.Get(Study is null ? "nav.courses" : "today.continue_cta"),
+                    UiButtonVariant.Success, () => OnNavigate?.Invoke(Study is null ? MainPage.TabCourses : MainPage.TabStudy),
+                    icon: Study is null ? UiIconKind.Book : UiIconKind.Play)
             }
         };
 
@@ -89,14 +93,25 @@ public sealed partial class TodayPlanView : Component
         // 2. 通栏轻透水墨细线指标带（取代 4 个独立白框仪表盘卡片，让空气感与艺术画卷贯通全局）
         var metricItems = new List<UiMetricItem>
         {
-            new(AppStrings.Get("today.budget_label"), AppStrings.Format("today.minutes_short", Plan.BudgetMinutes), UiTone.Info, Icon: UiIconKind.Clock),
-            new(AppStrings.Get("stats.streak"), AppStrings.Format("stats.days_fmt", Stats?.CurrentStreakDays ?? 1), UiTone.Warning, Icon: UiIconKind.Flame),
-            Stats is not null
-                ? new(AppStrings.Get("stats.accuracy"), $"{Stats.AccuracyRatio * 100:F0}%", UiTone.Success, Icon: UiIconKind.Target)
+            new(AppStrings.Get("today.studied"), AppStrings.Format("today.minutes_short", Plan.Study.SecondsToday / 60), UiTone.Info, Icon: UiIconKind.Clock),
+            new(AppStrings.Get("stats.streak"), AppStrings.Format("stats.days_fmt", Plan.Study.CurrentStreakDays), UiTone.Warning, Icon: UiIconKind.Flame),
+            Plan.Study.AccuracyRatio is { } accuracy
+                ? new(AppStrings.Get("stats.accuracy"), $"{accuracy * 100:F0}%", UiTone.Success, Icon: UiIconKind.Target)
                 : new(AppStrings.Get("today.planned_label"), AppStrings.Format("today.minutes_short", Plan.PlannedMinutes), UiTone.Success, Icon: UiIconKind.Target),
             new(AppStrings.Get("today.task_count_label"), Plan.Items.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), UiTone.Danger, Icon: UiIconKind.Star)
         };
         root.Children.Add(UiPrimitives.MetricGrid(p, layout, metricItems));
+        if (Plan.Exams.Count > 0)
+        {
+            var dates = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px; width:100%;" };
+            foreach (var exam in Plan.Exams)
+            {
+                var date = exam.DaysLeft == 0 ? AppStrings.Format("today.exam_now", exam.Title)
+                    : AppStrings.Format("today.exam_days", exam.Title, exam.DaysLeft);
+                dates.Children.Add(UiPrimitives.Badge(p, $"{date} · {exam.LocalDate}", exam.DaysLeft <= 2 ? UiTone.Warning : UiTone.Info));
+            }
+            root.Children.Add(dates);
+        }
 
         // 3. 主体双栏：左侧轻透宣纸闯关长卷，右侧绘本课程薄纱与去框化 2×2 水墨快捷索引
         var useTwoCol = layout.UseTwoColumnStudySidebar;
@@ -106,17 +121,16 @@ public sealed partial class TodayPlanView : Component
         };
 
         var leftCol = new Div { Style = "flex: 1; min-width: 0; width: 100%; display: flex; flex-direction: column; gap: 10px;" };
-        leftCol.Children.Add(BuildSectionHeading(p, AppStrings.Get("today.adventure_title"), UiIconKind.Sprout, p.Moss));
+        leftCol.Children.Add(BuildSectionHeading(p, AppStrings.Format("today.plan_heading", Plan.PlannedMinutes, Plan.BudgetMinutes), UiIconKind.Sprout, p.Moss));
 
         if (Plan.Items.Count == 0)
         {
-            leftCol.Children.Add(UiPrimitives.EmptyPanel(
-                p,
-                layout,
-                AppStrings.Get("today.empty_title"),
-                AppStrings.Get("today.empty_desc"),
-                AppStrings.Get("today.open_sample"),
-                () => OnOpenSampleCourse?.Invoke()));
+            leftCol.Children.Add(Study is null
+                ? UiPrimitives.EmptyPanel(p, layout, MotionLevel, AppStrings.Get("today.empty_title"), AppStrings.Get("today.empty_desc"),
+                    AppStrings.Get("nav.new_course"), () => OnNavigate?.Invoke(MainPage.TabNewCourse))
+                : UiPrimitives.EmptyPanel(p, layout, MotionLevel, AppStrings.Get("today.empty_title"), AppStrings.Get("today.no_due"),
+                    AppStrings.Get("nav.review"), () => OnNavigate?.Invoke(MainPage.TabReview),
+                    UiPrimitives.Button(p, layout, AppStrings.Get("nav.stats"), UiButtonVariant.Secondary, () => OnNavigate?.Invoke(MainPage.TabStats))));
         }
         else
         {
@@ -154,7 +168,13 @@ public sealed partial class TodayPlanView : Component
                 }
 
                 leftInfo.Children.Add(WatercolorIllustrations.IconBadge(kindIcon, tintBg, fgColor, accentBorder, boxSizePx: 38, iconSizePx: 20, borderHex: accentBorder));
-                leftInfo.Children.Add(new Text(item.Title)
+                var title = item.Kind switch
+                {
+                    "review" or "mistakes" when item.Count is { } count => AppStrings.Format("today." + item.Kind, item.Title, count),
+                    "diagnostic" or "mock_exam" or "formula_review" or "lesson" => AppStrings.Format("today." + item.Kind, item.Title),
+                    _ => item.Title
+                };
+                leftInfo.Children.Add(new Text(title)
                 {
                     Style = $"font-size: 14px; font-weight: 600; color: {p.Ink}; line-height: 1.35; flex: 1; min-width: 0;"
                 });
@@ -189,8 +209,32 @@ public sealed partial class TodayPlanView : Component
 
         var courseFolio = new Div
         {
-            Style = $"border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; backdrop-filter: blur(12px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box;"
+            Style = $"border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {p.CardGlass}; {p.BackdropBlur(12)} border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box;"
         };
+
+        var details = new Div
+        {
+            Style = "display:flex; flex-direction:column; gap:6px; flex:1; min-width:0;",
+            Children =
+            {
+                new Text(Study?.Manifest.Title ?? AppStrings.Get(SampleCourseReady ? "courses.sample_ready" : "courses.sample_title"))
+                {
+                    Style = $"font-size:15px; font-weight:700; color:{p.Ink}; line-height:1.3;"
+                }
+            }
+        };
+        // 右栏表示当前课节位置。计划用时属于跨课预算，只在页首展示。
+        if (Study is { } study && study.Lesson.Steps.Count > 0)
+        {
+            var count = study.Lesson.Steps.Count;
+            var position = study.CurrentStepIndex + 1;
+            details.Children.Add(new Text(AppStrings.Format("study.step_progress", study.Lesson.Title, position, count))
+                { Style = $"font-size:13px; color:{p.MutedInk};" });
+            details.Children.Add(UiPrimitives.ProgressBar(p, (double)position / count, p.Moss, heightPx: 6));
+        }
+        else
+            details.Children.Add(new Text(Study?.Lesson.Title ?? AppStrings.Get("courses.sample_desc"))
+                { Style = $"font-size:13px; color:{p.MutedInk};" });
 
         var courseTop = new Div
         {
@@ -209,24 +253,17 @@ public sealed partial class TodayPlanView : Component
                             AmplitudePx = 2.4f,
                             PeriodSeconds = 6.0,
                             PhaseOffset = 1.2,
-                            Child = WatercolorIllustrations.CourseCoverArt(p, sizePx: 74)
+                            Child = CourseArtworkView.Cover(p, Cover, 74)
                         },
-                        new Div
-                        {
-                            Style = "display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0;",
-                            Children =
-                            {
-                                new Text(AppStrings.Get("courses.sample_ready"))
-                                {
-                                    Style = $"font-size: 15px; font-weight: 700; color: {p.Ink}; line-height: 1.3;"
-                                },
-                                WatercolorIllustrations.StarRow(p, filledCount: 4, totalCount: 5, starSizePx: 14),
-                                UiPrimitives.ProgressBar(p, progressRatio, p.Moss, heightPx: 6)
-                            }
-                        }
+                        details
                     }
                 },
-                UiPrimitives.Button(p, layout, AppStrings.Get("today.open_sample"), UiButtonVariant.Primary, () => OnOpenSampleCourse?.Invoke(), fullWidth: true, icon: UiIconKind.Book)
+                UiPrimitives.Button(p, layout, AppStrings.Get(Study is null ? "today.open_sample" : "nav.courses"),
+                    UiButtonVariant.Primary, () =>
+                    {
+                        if (Study is null) OnOpenSampleCourse?.Invoke();
+                        else OnNavigate?.Invoke(MainPage.TabCourses);
+                    }, fullWidth: true, icon: UiIconKind.Book)
             }
         };
 
@@ -282,10 +319,19 @@ public sealed partial class TodayPlanView : Component
 
 public sealed partial class GlobalSearchView : Component
 {
-    public required IReadOnlyList<RetrievalHit> Hits { get; init; }
+    public required IReadOnlyList<RetrievalHit> Hits { get; set; }
+    public ISourcePageReader? SourceReader { get; init; }
+    private RetrievalHit? _openHit;
+    private readonly Ref<Element> _input = new();
+    public int FocusRequest { get; set; }
+    public IReadOnlyList<CourseContentMatch> Content { get; set; } = [];
+    public int Skipped { get; set; }
+    public bool Searching { get; set; }
+    public bool HasSearched { get; set; }
+    public Action<CourseContentMatch>? OnOpen { get; init; }
     public required ThemePalette Palette { get; init; }
-    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
-    public string QueryText { get; init; } = string.Empty;
+    public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
+    public string QueryText { get; set; } = string.Empty;
     public Action<string>? OnQueryChanged { get; init; }
     public Action<string>? OnSearchSubmit { get; init; }
 
@@ -302,42 +348,88 @@ public sealed partial class GlobalSearchView : Component
         };
         searchBar.Children.Add(new Input
         {
-            Value = QueryText,
+            Ref = _input, AriaLabel = AppStrings.Get("search.title"), Value = QueryText,
             Placeholder = AppStrings.Get("search.placeholder"),
-            Style = $"flex: 1; height: {UiDesignTokens.InputHeight(layout)}px; padding: 0 16px; border-radius: 999px; background-color: {p.CardGlass}; backdrop-filter: blur(10px); color: {p.Ink}; border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; font-size: 14px; box-sizing: border-box;",
-            OnInput = ev => OnQueryChanged?.Invoke(ev.Value ?? string.Empty),
+            Style = $"flex: 1; height: {UiDesignTokens.InputHeight(layout)}px; padding: 0 16px; border-radius: 999px; background-color: {p.CardGlass}; {p.BackdropBlur(10)} color: {p.Ink}; border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; font-size: 14px; box-sizing: border-box;",
+            OnInput = ev =>
+            {
+                _openHit = null;
+                OnQueryChanged?.Invoke(ev.Value ?? string.Empty);
+            },
             OnSubmit = ev => OnSearchSubmit?.Invoke(ev.Value ?? QueryText)
         });
-        searchBar.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("today.start_item"), UiButtonVariant.Primary, () => OnSearchSubmit?.Invoke(QueryText), icon: UiIconKind.Search));
+        searchBar.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.search"), UiButtonVariant.Primary, () => OnSearchSubmit?.Invoke(QueryText), icon: UiIconKind.Search));
         root.Children.Add(searchBar);
 
-        if (Hits.Count == 0)
+        // Ctrl+K 的请求只聚焦一次。异步结果或展开出处导致的重绘不抢占后续焦点。
+        UseEffect(() =>
+        {
+            _input.Current?.Focus();
+            return null;
+        }, [FocusRequest]);
+        if (Skipped > 0)
+            root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Format("search.partial", Skipped), UiTone.Warning));
+        if (Content.Count > 0)
+        {
+            var targets = new List<Node>();
+            foreach (var match in Content)
+            {
+                var title = string.Join(" · ", new[] { match.CourseTitle, match.TopicTitle, match.LessonTitle }
+                    .Where(value => !string.IsNullOrWhiteSpace(value)));
+                if (match.StepIndex is { } step) title += AppStrings.Format("search.step", step + 1);
+                var row = new Div
+                {
+                    Key = (match.CourseId, match.TopicId, match.LessonId, match.StepIndex),
+                    AriaLabel = title,
+                    Style = "padding:14px 18px; display:flex; flex-direction:column; gap:6px; cursor:pointer;",
+                    OnClick = _ => OnOpen?.Invoke(match)
+                };
+                row.Children.Add(new Text(title) { Style = $"font-weight:600; color:{p.Indigo}; font-size:14px;" });
+                if (match.Excerpt is not null)
+                    row.Children.Add(new Text(UiPrimitives.CleanInlineMarkdown(match.Excerpt)) { Style = $"color:{p.Ink}; font-size:14px; line-height:1.5;" });
+                targets.Add(row);
+            }
+            root.Children.Add(UiPrimitives.HairlineList(p, targets));
+        }
+        if (Content.Count == 0 && Hits.Count == 0)
         {
             root.Children.Add(UiPrimitives.SectionCard(
                 p,
                 layout,
-                children: [new Text(AppStrings.Get("search.empty")) { Style = $"font-size: 14px; color: {p.MutedInk};" }]));
+                children: [new Text(AppStrings.Get(Searching ? "search.running" : HasSearched ? "search.empty" : "search.help")) { Style = $"font-size: 14px; color: {p.MutedInk};" }]));
             return root;
         }
 
-        var rows = Hits.Select<RetrievalHit, Node>(h => new Div
+        var rows = new List<Node>();
+        if (Hits.Count == 0) return root;
+        foreach (var hit in Hits)
         {
-            Class = "lf-interactive-row",
-            Style = $"padding: {(layout.IsCompactPhone ? "13px 15px" : "15px 20px")}; display: flex; flex-direction: column; gap: 6px;",
-            Children =
+            var row = new Div
             {
-                new Div
+                Key = (hit.CourseId, hit.ChunkId),
+                Style = $"padding: {(layout.IsCompactPhone ? "13px 15px" : "15px 20px")}; display:flex; flex-direction:column; gap:8px;"
+            };
+            var label = SourceLabel.Format(hit.SourceId, hit.Locator);
+            var header = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; align-items:center; gap:8px;" };
+            header.Children.Add(hit.CourseId is null ? UiPrimitives.Badge(p, label, UiTone.Info)
+                : UiPrimitives.Button(p, layout, label, UiButtonVariant.TintInfo, () =>
                 {
-                    Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;",
-                    Children =
-                    {
-                        UiPrimitives.Badge(p, AppStrings.Format("study.source_label", h.SourceId, h.Locator.Page ?? h.Locator.Slide ?? 1), UiTone.Info),
-                        new Text(h.HeadingPath) { Style = $"font-size: 12px; font-weight: 500; color: {p.MutedInk};" }
-                    }
-                },
-                new Text(UiPrimitives.CleanInlineMarkdown(h.Text)) { Style = $"font-size: 14px; color: {p.Ink}; line-height: 1.55;" }
-            }
-        }).ToList();
+                    _openHit = _openHit == hit ? null : hit;
+                    Invalidate();
+                }, compact: true));
+            header.Children.Add(new Text(hit.HeadingPath) { Style = $"font-size:12px; font-weight:500; color:{p.MutedInk};" });
+            row.Children.Add(header);
+            if (hit.CourseId is { } courseId && hit == _openHit)
+                row.Children.Add(new SourceCitationView
+                {
+                    Key = (courseId, hit.ChunkId), CourseId = courseId, Reader = SourceReader, Palette = p, Layout = layout,
+                    Citation = new() { SourceId = hit.SourceId, Locator = hit.Locator, Quote = hit.Text },
+                    OnClose = () => { _openHit = null; Invalidate(); }
+                });
+            else row.Children.Add(new Text(UiPrimitives.CleanInlineMarkdown(hit.Text))
+                { Style = $"font-size:14px; color:{p.Ink}; line-height:1.55;" });
+            rows.Add(row);
+        }
 
         root.Children.Add(UiPrimitives.HairlineList(p, rows));
         return root;

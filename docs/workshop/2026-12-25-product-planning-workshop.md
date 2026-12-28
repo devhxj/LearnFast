@@ -20,11 +20,11 @@
 
 | 序 | 提出的需求 | 改变了什么 |
 |---|---|---|
-| 1 | 把讲义、照片、PDF 喂进去，「做熟」成能点、能答、能刷的互动课程。输入包括白板照片、幻灯片、PDF、讲课录音和视频，甚至 Moodle、Canvas 的课件。输出是带动画的互动课程（「水彩风课程」）、FSRS 闪卡和模拟考。功能参考 aula。技术用 C# .NET 11、AwAUI、NativeAOT | 定下产品形态和核心技术选型 |
+| 1 | 用讲义、照片和 PDF 生成能点、能答、能刷的互动课程。输入包括白板照片、幻灯片、PDF、讲课录音和视频，甚至 Moodle、Canvas 的课件。输出是带动画的互动课程（「水彩风课程」）、FSRS 闪卡和模拟考。功能参考 aula。技术用 C# .NET 11、AwAUI、NativeAOT | 定下产品形态和核心技术选型 |
 | 2 | 先规划功能设计 | 第一轮的交付物从调研变成功能规划 |
 | 3 | 界面框架是 AwAUI，不是 Avalonia | 纠正了助手的误读，调研对象随之更换 |
 | 4 | Markdown、公式、Git 可以参考 AwA.Code | 增加一个参考项目 |
-| 5 | 使用微软 MAF 和 event harness | 做熟流水线从自写编排改为 MAF 的 Harness 加 Workflows |
+| 5 | 使用微软 MAF 和 event harness | 课程生成流程从自写编排改为 MAF 的 Harness 加 Workflows |
 | 6 | 工具层接入 SimdPaddleOCR 及相关包 | 读取环节从「交给视觉模型」改为「本地 OCR 先行」 |
 | 7 | 加入嵌入模型和重排模型。架构参考作者自己写的 novelist | 检索层和工程分层整体对齐 novelist |
 | 8 | 可以接入生图、语音等模型来提升体验，但所有功能必须只靠文本模型、本地功能和 SVG 生成就能支持。功能设计参考 aula，写一份非常扎实的产品设计和技术方案 | 定下全方案的硬约束。交付物从对话里的方案变成仓库里的文档 |
@@ -40,12 +40,12 @@
 
 **关键发现。**
 
-- aula 是 Electron 加 React 的应用，AGPL-3.0-only，附加条款禁止衍生版本使用它的名称和图标。可以借鉴的是功能形态和做熟的角色分工：读料、规划、写作、审题、裁判。
+- aula 是 Electron 加 React 的应用，AGPL-3.0-only，附加条款禁止衍生版本使用它的名称和图标。可以借鉴的是功能形态和生成课程时的角色分工：读料、规划、写作、审题、裁判。
 - aula 的水彩动画是数据化的。课程包里只有场景规格，没有视频文件。
 - AwAUI 是纯 C# 的自绘 UI 引擎，MIT 许可，支持 NativeAOT。本机已经装有 .NET SDK 11.0.100。
 - AwA.Code 的 Markdown 解析器是原生实现，Git 走 `git` 可执行文件，分层思路值得参考。但它的语法树里没有公式节点，仓库没有许可证文件，核心库也没有发到 NuGet，只能看思路，不能拿代码。
 
-**给出的方案。** 定位、主流程、约 40 项功能的分期表、做熟流水线、水彩风课程、判分与 FSRS、模拟考、数据目录、六个工程的解决方案结构，以及 M0 到 M3 的路线图。公式建议用 KaTeX 离线转成 SVG，再经 WebView 渲染。
+**给出的方案。** 定位、主流程、约 40 项功能的分期表、课程生成流程、水彩风课程、判分与 FSRS、模拟考、数据目录、六个工程的解决方案结构，以及 M0 到 M3 的路线图。公式建议用 KaTeX 离线转成 SVG，再经 WebView 渲染。
 
 **留下的偏差。** 助手一开始把「awaui」当成了 Avalonia，调研了错误的对象，由作者纠正。
 
@@ -61,7 +61,7 @@
 - Sdcb.SimdPaddleOCR 是 Apache-2.0，纯 C#，没有原生依赖，支持 NativeAOT。x64 发布必须设 `IlcInstructionSet=avx2`。它不识别公式，手写识别的质量没有公开数据。
 - NuGet 上另有一个别人发的 `PaddleOCR` 包，与 Sdcb 无关，容易装错。
 
-**方案的改动。** 做熟流水线改用 MAF Workflows 编排：断点续跑用工作流检查点，大纲确认用工作流的「请求人工输入」事件。做熟主流程用精简配置的 Harness，Harness 的完整能力留给二期的增量改课。OCR 既做读取环节的第一道工序，也做成代理可以调用的工具。
+**方案的改动。** 课程生成流程改用 MAF Workflows 编排：断点续跑用工作流检查点，大纲确认用工作流的「请求人工输入」事件。课程生成主流程用精简配置的 Harness，Harness 的完整能力留给二期的增量改课。OCR 既做读取环节的第一道工序，也做成代理可以调用的工具。
 
 ### 第三轮：对齐 novelist，形成文档
 
@@ -114,7 +114,7 @@
 | 1 | 运行时与界面：.NET 11、AwAUI、NativeAOT | 已定 | 作者的选型 | — |
 | 2 | 组件库用 AwAUI 加 AwA.Arc | 默认 | novelist 就是这个组合。Markdown、公式、图表都在 Arc 里 | 只用 AwAUI 加 Shadcn，渲染自研 |
 | 3 | 代理与编排用 MAF 的 Harness 和 Workflows | 已定 | 作者的要求 | 自写编排 |
-| 4 | 做熟的四个角色用精简配置的 Harness，完整能力留给增量改课 | 默认 | 资料之外的内容无法溯源。官方示例也说明默认配置的开销更大 | 全部用默认配置 |
+| 4 | 负责生成课程的四个角色用精简配置的 Harness，完整能力留给增量改课 | 默认 | 资料之外的内容无法溯源。官方示例也说明默认配置的开销更大 | 全部用默认配置 |
 | 5 | OCR 用 Sdcb.SimdPaddleOCR，默认 Small 模型 | 已定。模型档位是默认 | 作者的要求。Tiny 的字符错误率偏高 | Tiny 或 Medium |
 | 6 | 嵌入和重排沿用 novelist：本地 BGE Small 与 BGE Reranker，sqlite-vec | 默认 | 同一作者，实现现成 | 只用在线服务 |
 | 7 | 所有功能必须只靠文本模型、本地功能和 SVG 生成就能用 | 已定 | 作者的要求 | — |
@@ -130,12 +130,12 @@
 
 | 需求 | 落在哪 |
 |---|---|
-| 做熟：资料进，课程包出 | [02](../architecture/02-feature-specification.md) 第 1、2 节。[04](../architecture/04-module-architecture-and-boundaries.md#做熟流水线)「做熟流水线」 |
+| 根据资料生成课程包 | [02](../architecture/02-feature-specification.md) 第 1、2 节。[04](../architecture/04-module-architecture-and-boundaries.md#课程生成流程)「课程生成流程」 |
 | 水彩风课程 | [02](../architecture/02-feature-specification.md) 第 3 节。[03](../architecture/03-ux-and-watercolor-course.md#水彩风课程)「水彩风课程」。[04](../architecture/04-module-architecture-and-boundaries.md#渲染)「渲染」 |
 | FSRS 闪卡 | [02](../architecture/02-feature-specification.md) 第 5 节。[04](../architecture/04-module-architecture-and-boundaries.md#判分与调度)「判分与调度」 |
 | 模拟考 | [02](../architecture/02-feature-specification.md) 第 6 节 |
 | Moodle 与 Canvas | [02](../architecture/02-feature-specification.md) 第 1 节，排在三期 |
-| MAF 与 event harness | [04](../architecture/04-module-architecture-and-boundaries.md#做熟流水线)「做熟流水线」。[05](../architecture/05-data-contracts-and-engineering-standards.md#事件与审批)「事件与审批」 |
+| MAF 与 event harness | [04](../architecture/04-module-architecture-and-boundaries.md#课程生成流程)「课程生成流程」。[05](../architecture/05-data-contracts-and-engineering-standards.md#事件与审批)「事件与审批」 |
 | SimdPaddleOCR | [02](../architecture/02-feature-specification.md)「OCR 作为代理工具」。[04](../architecture/04-module-architecture-and-boundaries.md#读取)「读取」 |
 | 嵌入与重排 | [04](../architecture/04-module-architecture-and-boundaries.md#检索嵌入与重排)「检索：嵌入与重排」 |
 | 架构对齐 novelist | [04](../architecture/04-module-architecture-and-boundaries.md#工程结构与依赖)「工程结构与依赖」「文本模型与请求地址」 |
@@ -148,7 +148,7 @@
 
 | 用语 | 讨论后的理解 |
 |---|---|
-| 做熟 | 把原始资料加工成可学课程包的全过程 |
+| 课程生成 | 根据原始资料生成可学习课程包的全过程 |
 | 水彩风课程 | 课内的呈现方式：暖纸底色、手绘笔触、分步晕开、先猜后讲 |
 | event harness | 事件驱动的 Harness。这是助手的理解，待作者确认 |
 | 生图语言等模型 | 按「生图、语音等多模态模型」理解。原文如此，按笔误处理 |

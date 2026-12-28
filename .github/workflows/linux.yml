@@ -83,7 +83,12 @@ jobs:
               dotnet test --project tests/LearnFast.IntegrationTests --no-build --filter-class "*LinuxPlatformTests" --output Detailed
             '
           )
-          if git grep -lE 'sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}' -- src scripts tests; then exit 1; else test "$?" = 1; fi
+          # Only list file names so a rejected value cannot enter the job log.
+          if git grep -IlE 'sk-[A-Za-z0-9]{16,}|gh[pousr]_[[:alnum:]_]{20,}|github_pat_[[:alnum:]_]{20,}|BEGIN ([A-Z ]+ )?PRIVATE KEY|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}' -- .; then
+            exit 1
+          else
+            test "$?" = 1
+          fi
           mkdir -p artifacts/linux-x64
           pub=artifacts/linux-x64
           dist=artifacts/dist-linux-x64
@@ -121,6 +126,18 @@ jobs:
           tar -xzf artifacts/LearnFast-linux-x64.tar.gz -C artifacts/extracted
           dotnet run --file scripts/verify_publish.cs -- artifacts/extracted --dist
           (cd artifacts/extracted && sha256sum -c SHA256SUMS.txt && ./speech/LearnFast.SpeechWorker --smoke-test && ./LearnFast --smoke-test)
+      - name: Check consecutive frames, settings scroll and startup time (G4, G5)
+        if: github.event_name != 'release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --file scripts/benchmark_desktop.cs -- artifacts/extracted/LearnFast | tee artifacts/G4-desktop.txt
+      # Published versions can predate --trace-frames. Keep the independent launch check for those binaries.
+      - name: Launch the authenticated release
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          set -euo pipefail
           xvfb-run -a dbus-run-session -- bash -ec '
             artifacts/extracted/LearnFast --software &
             pid=$!
@@ -144,6 +161,7 @@ jobs:
           name: Linux-evidence
           path: |
             artifacts/screens
+            artifacts/G4-desktop.txt
             artifacts/G5.txt
             artifacts/linux-x64.log
           if-no-files-found: error

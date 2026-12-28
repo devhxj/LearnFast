@@ -3,6 +3,8 @@ using LearnFast.Contracts.Serialization;
 using LearnFast.Contracts.Tutor;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Security;
+using LearnFast.Core.Validation;
+using System.Text.Json;
 
 namespace LearnFast.Infrastructure.Persistence;
 
@@ -30,7 +32,17 @@ public sealed class FileSystemTutorConversationRepository : ITutorConversationRe
             path,
             ContractsJsonContext.Default.TutorConversationPayload,
             cancellationToken).ConfigureAwait(false);
-        return res.Value;
+        if (res.Value is not { } value) return null;
+        if (value.CourseId != courseId || value.ConversationId != conversationId || value.Title is null
+            || value.SchemaVersion > LearnFastDomainConstants.CurrentCourseSchemaVersion
+            || value.Messages is null || value.Messages.Any(m => m is null || m.Role is not ("user" or "assistant")
+                || string.IsNullOrWhiteSpace(m.MessageId) || m.Text is null || m.Citations is null
+                || m.Citations.Any(c => c?.Locator?.Kind is null || string.IsNullOrWhiteSpace(c.SourceId)
+                    || string.IsNullOrWhiteSpace(c.CitationId))
+                || m.ProposedExercise is { } exercise && !CourseValidator.IsReadableExercise(exercise))
+            || value.Messages.Select(m => m.MessageId).Distinct(StringComparer.Ordinal).Count() != value.Messages.Count)
+            throw new InvalidDataException("导师对话与文件编号、课程或版本不匹配。");
+        return value;
     }
 
     public async Task SaveAsync(TutorConversationPayload conversation, CancellationToken cancellationToken = default)
@@ -57,15 +69,18 @@ public sealed class FileSystemTutorConversationRepository : ITutorConversationRe
         }
 
         var list = new List<TutorConversationPayload>();
-        foreach (var file in Directory.EnumerateFiles(dir, "*.json").OrderBy(f => f, StringComparer.Ordinal))
+        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json", options).OrderBy(f => f, StringComparer.Ordinal))
         {
-            var res = await AtomicJsonStore.ReadAsync(
-                file,
-                ContractsJsonContext.Default.TutorConversationPayload,
-                cancellationToken).ConfigureAwait(false);
-            if (res.Value is not null)
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                list.Add(res.Value);
+                if (await LoadAsync(courseId, Path.GetFileNameWithoutExtension(file), cancellationToken).ConfigureAwait(false) is { } conversation)
+                    list.Add(conversation);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+            {
+                // 单个新版或损坏文件不能阻塞打开课程，原件留给用户恢复。
             }
         }
 

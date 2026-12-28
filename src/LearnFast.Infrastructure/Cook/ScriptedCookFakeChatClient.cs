@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Cook;
-using LearnFast.Contracts.Course;
+using LearnFast.Core.Validation;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Infrastructure.Llm;
 using Microsoft.Extensions.AI;
@@ -10,17 +10,14 @@ using Microsoft.Extensions.AI;
 namespace LearnFast.Infrastructure.Cook;
 
 /// <summary>
-/// 面向完整做熟流水线（G7 / <c>LEARNFAST_FAKE_AI=1</c>）的角色感知脚本化 <see cref="IChatClient"/> 工厂。
+/// 面向完整课程生成流程（G7 / <c>LEARNFAST_FAKE_AI=1</c>）的角色感知脚本化 <see cref="IChatClient"/> 工厂。
 /// </summary>
 /// <remarks>
 /// 根据系统角色与可用工具列表自动发射真实工具调用序列（<c>search_sources</c> → <c>submit_*</c>），
 /// 或在无工具模式下返回围栏 JSON；支持注入「首次提交故意非法以触发修复循环」、限流 429 与流式延迟。
 /// </remarks>
-public sealed class ScriptedCookFakeChatClient : IChatClient
+public sealed partial class ScriptedCookFakeChatClient : IChatClient
 {
-    private readonly string _citationId;
-    private readonly string _sourceId;
-    private readonly string _quote;
     private readonly TimeSpan _chunkDelay;
     private readonly bool _injectInvalidFirstDraft;
     private readonly int _injectRateLimitAtCall;
@@ -28,16 +25,10 @@ public sealed class ScriptedCookFakeChatClient : IChatClient
     private int _invalidInjected;
 
     public ScriptedCookFakeChatClient(
-        string citationId,
-        string sourceId,
-        string quote,
         TimeSpan? chunkDelay = null,
         bool injectInvalidFirstDraft = false,
         int injectRateLimitAtCall = -1)
     {
-        _citationId = citationId;
-        _sourceId = sourceId;
-        _quote = quote;
         _chunkDelay = chunkDelay ?? TimeSpan.Zero;
         _injectInvalidFirstDraft = injectInvalidFirstDraft;
         _injectRateLimitAtCall = injectRateLimitAtCall;
@@ -102,7 +93,7 @@ public sealed class ScriptedCookFakeChatClient : IChatClient
         // 无工具模式：直接返回 JSON 代码块。
         if (toolNames.Count == 0)
         {
-            var json = BuildSingleShotJson(systemPrompt, userPrompt);
+            var json = BuildSubmitCall(systemPrompt, userPrompt, userPrompt).PayloadJson;
             yield return new ChatResponseUpdate(ChatRole.Assistant, $"```json\n{json}\n```");
             yield return new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(usage)]) { FinishReason = ChatFinishReason.Stop };
             yield break;
@@ -132,7 +123,9 @@ public sealed class ScriptedCookFakeChatClient : IChatClient
             yield break;
         }
 
-        var (toolName, payloadJson) = BuildSubmitCall(systemPrompt, userPrompt, toolNames);
+        var evidence = string.Join('\n', toolResults.Select(r => r.Result?.ToString()));
+        var (toolName, payloadJson) = BuildSubmitCall(systemPrompt, userPrompt, evidence);
+        if (!toolNames.Contains(toolName)) throw new InvalidOperationException("当前角色未获得对应提交工具。");
         yield return new ChatResponseUpdate(
             ChatRole.Assistant,
             [new FunctionCallContent($"submit-{callIndex}", toolName, new Dictionary<string, object?> { ["payload_json"] = payloadJson })]);
@@ -144,120 +137,48 @@ public sealed class ScriptedCookFakeChatClient : IChatClient
 
     public void Dispose() { }
 
-    private string BuildSingleShotJson(string systemPrompt, string userPrompt) =>
-        BuildSubmitCall(systemPrompt, userPrompt, new HashSet<string>(StringComparer.Ordinal)
-        {
-            "submit_outline", "submit_lesson", "submit_exercises", "submit_cards", "submit_answer", "submit_verdict"
-        }).PayloadJson;
-
-    private (string ToolName, string PayloadJson) BuildSubmitCall(string systemPrompt, string userPrompt, HashSet<string> toolNames)
+    // 工具模式读实际搜索返回，无工具模式读预打包证据。首个编号来自宿主，不能自行猜测第 1 页。
+    private static string ReadCitation(string evidence)
     {
-        var topicId = ExtractTag(userPrompt, "topic_id") ?? "t01";
-        var exerciseId = ExtractTag(userPrompt, "exercise_id") ?? $"{topicId}-e1";
-
-        if (systemPrompt.Contains("[role:planner]", StringComparison.OrdinalIgnoreCase) && toolNames.Contains("submit_outline"))
+        foreach (var line in evidence.AsSpan().EnumerateLines())
         {
-            var outline = new CookOutlinePayload
-            {
-                CourseTitle = "三角函数导学",
-                Summary = "基于已确认资料生成两主题课程大纲。",
-                Topics =
-                [
-                    new CookOutlineTopicPayload { Id = "t01", Title = "参考角基础", Weight = 3, EstimatedMinutes = 20, SourceRefs = [_citationId] },
-                    new CookOutlineTopicPayload { Id = "t02", Title = "单位圆应用", Weight = 4, EstimatedMinutes = 25, PrereqTopicIds = ["t01"], SourceRefs = [_citationId] }
-                ],
-                Glossary = [new GlossaryEntryPayload("参考角", "终边与 x 轴所夹的锐角。")],
-                FormulaSheet = [new FormulaSheetEntryPayload("f01", "参考角公式", @"\theta_r = 180^\circ - \theta", null, [_citationId])]
-            };
-            return ("submit_outline", JsonSerializer.Serialize(outline, ContractsJsonContext.Default.CookOutlinePayload));
+            if (line.StartsWith("[cit_", StringComparison.Ordinal) && line.IndexOf("] ", StringComparison.Ordinal) is var end && end > 1)
+                return line[1..end].ToString();
         }
-
-        if (systemPrompt.Contains("[role:lesson_writer]", StringComparison.OrdinalIgnoreCase) && toolNames.Contains("submit_lesson"))
-        {
-            var useBadCitation = _injectInvalidFirstDraft && Interlocked.CompareExchange(ref _invalidInjected, 1, 0) == 0;
-            var refId = useBadCitation ? "unauthorized_ref_999" : _citationId;
-            var draft = new CookDraftLessonPayload
-            {
-                TopicId = topicId,
-                Lessons =
-                [
-                    new LessonPayload
-                    {
-                        Id = $"{topicId}-l01",
-                        Title = $"{topicId} 核心讲解",
-                        Steps =
-                        [
-                            [
-                                new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Heading, Text = "核心概念" },
-                                new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Text, Markdown = "本节依据资料讲解核心概念。", Refs = [refId] }
-                            ]
-                        ]
-                    }
-                ],
-                Citations = new() { [_citationId] = NewCitation() }
-            };
-            return ("submit_lesson", JsonSerializer.Serialize(draft, ContractsJsonContext.Default.CookDraftLessonPayload));
-        }
-
-        if (systemPrompt.Contains("[role:exercise_writer]", StringComparison.OrdinalIgnoreCase) && toolNames.Contains("submit_exercises"))
-        {
-            var draft = new CookDraftExercisesPayload
-            {
-                TopicId = topicId,
-                Exercises =
-                [
-                    new ExercisePayload
-                    {
-                        Id = $"{topicId}-e1",
-                        Type = LearnFastDomainConstants.ExerciseTypes.Numeric,
-                        TopicId = topicId,
-                        Difficulty = 2,
-                        Prompt = $"[{topicId}] 150° 的参考角是多少度？",
-                        Answer = ParseClonedJson("30"),
-                        Tolerance = 0.01,
-                        IsApproximateData = true,
-                        Hints = ["先判断所在象限。"],
-                        Solution = "第二象限参考角为 180° - 150° = 30°。",
-                        Refs = [_citationId]
-                    }
-                ],
-                Citations = new() { [_citationId] = NewCitation() }
-            };
-            return ("submit_exercises", JsonSerializer.Serialize(draft, ContractsJsonContext.Default.CookDraftExercisesPayload));
-        }
-
-        if (systemPrompt.Contains("[role:card_writer]", StringComparison.OrdinalIgnoreCase) && toolNames.Contains("submit_cards"))
-        {
-            var draft = new CookDraftCardsPayload
-            {
-                TopicId = topicId,
-                Cards = [new CardPayload { Id = $"{topicId}-k1", TopicId = topicId, Front = $"{topicId} 参考角定义", Back = "终边与 x 轴所夹锐角。", Refs = [_citationId] }],
-                Citations = new() { [_citationId] = NewCitation() }
-            };
-            return ("submit_cards", JsonSerializer.Serialize(draft, ContractsJsonContext.Default.CookDraftCardsPayload));
-        }
-
-        if (systemPrompt.Contains("[role:reviewer]", StringComparison.OrdinalIgnoreCase) && toolNames.Contains("submit_answer"))
-        {
-            var answer = new CookDraftAnswerPayload { ExerciseId = exerciseId, Answer = "30", ReasoningSummary = "180 - 150 = 30。" };
-            return ("submit_answer", JsonSerializer.Serialize(answer, ContractsJsonContext.Default.CookDraftAnswerPayload));
-        }
-
-        if (systemPrompt.Contains("[role:referee]", StringComparison.OrdinalIgnoreCase) && toolNames.Contains("submit_verdict"))
-        {
-            var verdict = new CookDraftVerdictPayload { ExerciseId = exerciseId, Status = "verified", Reason = "依据资料核对无误。" };
-            return ("submit_verdict", JsonSerializer.Serialize(verdict, ContractsJsonContext.Default.CookDraftVerdictPayload));
-        }
-
-        return ("submit_answer", JsonSerializer.Serialize(new CookDraftAnswerPayload { ExerciseId = exerciseId, Answer = "30" }, ContractsJsonContext.Default.CookDraftAnswerPayload));
+        throw new InvalidOperationException("未收到可引用的已确认资料。");
     }
 
-    private CitationPayload NewCitation() => new()
+    private (string ToolName, string PayloadJson) BuildSubmitCall(string instructions, string prompt, string evidence)
     {
-        SourceId = _sourceId,
-        Locator = new SourceLocatorPayload { Kind = "page", Page = 1 },
-        Quote = _quote
-    };
+        var role = ExtractTag(instructions, "role");
+        var json = ContractsJsonContext.Default;
+        if (role is "reviewer" or "referee")
+        {
+            var exerciseId = ExtractTag(prompt, "exercise_id") ?? throw new InvalidDataException("exercise_id");
+            if (role == "reviewer")
+                return ("submit_answer", JsonSerializer.Serialize(Solve(exerciseId, prompt), json.CookDraftAnswerPayload));
+            var verdict = new CookDraftVerdictPayload { ExerciseId = exerciseId, Status = "disputed", Reason = "独立答案不一致，请核对。" };
+            return ("submit_verdict", JsonSerializer.Serialize(verdict, json.CookDraftVerdictPayload));
+        }
+
+        var scale = CourseScaleProfile.Resolve(ExtractTag(instructions, "scale") ?? LearnFastDomainConstants.CourseScales.Compact);
+        var citationId = ReadCitation(evidence);
+        if (role == "planner")
+            return ("submit_outline", JsonSerializer.Serialize(Plan(scale, citationId,
+                instructions.Contains("[sample_paper]", StringComparison.Ordinal)), json.CookOutlinePayload));
+        var topicId = ExtractTag(prompt, "topic_id") ?? throw new InvalidDataException("topic_id");
+        if (role == "lesson_writer")
+        {
+            var rejectFirst = _injectInvalidFirstDraft && Interlocked.CompareExchange(ref _invalidInjected, 1, 0) == 0;
+            return ("submit_lesson", JsonSerializer.Serialize(WriteLessons(topicId, scale, rejectFirst ? "unauthorized_ref" : citationId),
+                json.CookDraftLessonPayload));
+        }
+        if (role == "exercise_writer")
+            return ("submit_exercises", JsonSerializer.Serialize(WriteExercises(topicId, scale, citationId), json.CookDraftExercisesPayload));
+        if (role == "card_writer")
+            return ("submit_cards", JsonSerializer.Serialize(WriteCards(topicId, scale, citationId), json.CookDraftCardsPayload));
+        throw new InvalidOperationException("未知的课程生成角色。");
+    }
 
     private static string? ExtractTag(string text, string key)
     {

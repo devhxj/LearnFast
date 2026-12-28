@@ -6,6 +6,8 @@ using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Editing;
 using LearnFast.Core.Security;
+using LearnFast.Core.Validation;
+using Microsoft.Extensions.AI;
 using LearnFast.Infrastructure.Persistence;
 
 namespace LearnFast.Infrastructure.Editing;
@@ -18,78 +20,26 @@ namespace LearnFast.Infrastructure.Editing;
 /// 2) 自动审批模式下仅允许新增项（<c>add_exercise</c>/<c>add_card</c>）免二次确认，覆盖、删除及来自外部不可信课程包的修改一律强制确认；
 /// 3) 撤销前先将目标合并内容写入 <c>edits/undo-*.json</c>（<c>in_progress</c>），若途中中断，下次调用 <see cref="RecoverIncompleteUndosAsync"/> 可回滚到底。
 /// </remarks>
-public sealed class CourseEditService : ICourseEditService
+public sealed partial class CourseEditService : ICourseEditService
 {
     private readonly ICourseRepository _courseRepository;
-    private readonly IGradingEngine _gradingEngine;
+    private readonly CourseValidator _validator;
+    private readonly Func<IChatClient?>? _clientFactory;
     private readonly ICourseGitService? _gitService;
 
     public CourseEditService(
         ICourseRepository courseRepository,
         IGradingEngine gradingEngine,
-        ICourseGitService? gitService = null)
+        ICourseGitService? gitService = null,
+        Func<IChatClient?>? clientFactory = null,
+        CourseValidator? validator = null)
     {
         ArgumentNullException.ThrowIfNull(courseRepository);
         ArgumentNullException.ThrowIfNull(gradingEngine);
         _courseRepository = courseRepository;
-        _gradingEngine = gradingEngine;
+        _validator = validator?.ForExistingCourses() ?? new(gradingEngine, CourseScaleLimits.Existing);
+        _clientFactory = clientFactory;
         _gitService = gitService;
-    }
-
-    public async Task<CourseEditPlanPayload> CreatePlanAsync(
-        string courseId,
-        string userInstruction,
-        string? activeTopicId = null,
-        string approvalMode = "manual",
-        string? requestedOperation = null,
-        DateTimeOffset? utcNow = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(courseId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(userInstruction);
-
-        var now = utcNow ?? DateTimeOffset.UtcNow;
-        var manifest = await _courseRepository.LoadManifestAsync(courseId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"课程 {courseId} 不存在。");
-
-        var targetTopicId = !string.IsNullOrWhiteSpace(activeTopicId)
-            ? activeTopicId
-            : manifest.Topics.FirstOrDefault()?.Id
-                ?? throw new InvalidOperationException($"课程 {courseId} 尚无主题可供改课。");
-
-        var hasUntrusted = string.Equals(manifest.Origin, LearnFastDomainConstants.CourseOrigins.External, StringComparison.OrdinalIgnoreCase);
-        var planId = $"edit-{Guid.NewGuid():N}"[..13];
-        var topic = await _courseRepository.LoadTopicAsync(courseId, targetTopicId, cancellationToken).ConfigureAwait(false)
-            ?? new TopicFilePayload { TopicId = targetTopicId };
-
-        var courseDir = _courseRepository.GetCourseDirectory(courseId);
-        var relPath = $"topics/{targetTopicId}.json";
-        var absTopicPath = ResolveAllowedCourseTarget(courseDir, relPath);
-        var beforeText = File.Exists(absTopicPath)
-            ? ThreeWayMergeEngine.NormalizeLineEndings(await File.ReadAllTextAsync(absTopicPath, cancellationToken).ConfigureAwait(false))
-            : ThreeWayMergeEngine.NormalizeLineEndings(JsonSerializer.Serialize(topic, ContractsJsonContext.Default.TopicFilePayload));
-        var baselineHash = File.Exists(absTopicPath)
-            ? AtomicJsonStore.ComputeNormalizedSha256(await File.ReadAllBytesAsync(absTopicPath, cancellationToken).ConfigureAwait(false))
-            : null;
-
-        // 基线规划逻辑：依据显式操作类型生成经答案自检的草案（不从中文文本猜测语义）。
-        var items = BuildDeterministicPlanItems(planId, targetTopicId, relPath, topic, beforeText, baselineHash, userInstruction, approvalMode, requestedOperation, hasUntrusted);
-
-        var plan = new CourseEditPlanPayload
-        {
-            PlanId = planId,
-            CourseId = courseId,
-            UserInstruction = userInstruction.Trim(),
-            ApprovalMode = string.Equals(approvalMode, "auto", StringComparison.OrdinalIgnoreCase) ? "auto" : "manual",
-            Status = LearnFastDomainConstants.CourseEditPlanStatuses.AwaitingApproval,
-            Items = items,
-            HasUntrustedInput = hasUntrusted,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
-
-        await SavePlanAsync(courseId, plan, cancellationToken).ConfigureAwait(false);
-        return plan;
     }
 
     public async Task<CourseEditPlanPayload> ApplyPlanAsync(
@@ -98,19 +48,39 @@ public sealed class CourseEditService : ICourseEditService
         IReadOnlySet<string> approvedItemIds,
         bool doubleConfirmedForOverwriteOrUntrusted = false,
         DateTimeOffset? utcNow = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        CourseEditPlanPayload? preview = null)
     {
         var now = utcNow ?? DateTimeOffset.UtcNow;
+        using var mutation = CourseMutation.Enter(_courseRepository.GetCourseDirectory(courseId));
         var plan = await LoadPlanAsync(courseId, planId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"改课计划 {planId} 不存在。");
 
-        if (plan.Status is LearnFastDomainConstants.CourseEditPlanStatuses.Abandoned
-            or LearnFastDomainConstants.CourseEditPlanStatuses.Undone)
+        // 审批授权的是屏幕上那一份内容。即使编号未变，替换计划文件也须重新预览。
+        if (preview is not null && JsonSerializer.Serialize(plan, ContractsJsonContext.Default.CourseEditPlanPayload)
+            != JsonSerializer.Serialize(preview, ContractsJsonContext.Default.CourseEditPlanPayload))
+            throw new InvalidDataException("计划在预览后已更改，请重新查看差异。");
+        return await ApplyAsync(courseId, plan, approvedItemIds, doubleConfirmedForOverwriteOrUntrusted, now, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<CourseEditPlanPayload> ApplyAsync(string courseId, CourseEditPlanPayload plan,
+        IReadOnlySet<string> approvedItemIds, bool doubleConfirmedForOverwriteOrUntrusted, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (plan.Status is not (LearnFastDomainConstants.CourseEditPlanStatuses.AwaitingApproval
+            or LearnFastDomainConstants.CourseEditPlanStatuses.Partial))
         {
             return plan;
         }
 
         var courseDir = _courseRepository.GetCourseDirectory(courseId);
+        var manifest = await GetManifestAsync(courseId, cancellationToken).ConfigureAwait(false);
+        var untrusted = plan.HasUntrustedInput;
+        if (!untrusted)
+        {
+            var evidence = plan.Items.Where(i => i.RelativePath != "course.json" && i.BeforeText is not null)
+                .SelectMany(i => TopicRevision.Evidence(manifest, ReadTopic(i.BeforeText!, i.TopicId)).Values);
+            untrusted = await HasUntrustedInputAsync(manifest, evidence, cancellationToken).ConfigureAwait(false);
+        }
         var updatedItems = new List<CourseEditItemPayload>(plan.Items.Count);
         var anyAppliedNow = false;
         var anyPending = false;
@@ -124,11 +94,10 @@ public sealed class CourseEditService : ICourseEditService
                 continue;
             }
 
-            var isAddOp = item.Operation is LearnFastDomainConstants.CourseEditOperations.AddExercise
-                or LearnFastDomainConstants.CourseEditOperations.AddCard;
+            var isAddOp = TopicRevision.IsAddition(item.Operation);
             var autoAllowed = string.Equals(plan.ApprovalMode, "auto", StringComparison.OrdinalIgnoreCase)
                 && isAddOp
-                && !plan.HasUntrustedInput;
+                && !untrusted;
 
             if (!autoAllowed && !approvedItemIds.Contains(item.ItemId))
             {
@@ -136,7 +105,7 @@ public sealed class CourseEditService : ICourseEditService
                 continue;
             }
 
-            var requiresDoubleConfirm = plan.HasUntrustedInput || !isAddOp;
+            var requiresDoubleConfirm = TopicRevision.RequiresSecondConfirmation(item.Operation, untrusted);
             if (requiresDoubleConfirm && !doubleConfirmedForOverwriteOrUntrusted)
             {
                 updatedItems.Add(item with { Status = "awaiting_confirm", ErrorMessage = "覆盖、删除或外部来源改课须完成二次确认。" });
@@ -144,58 +113,19 @@ public sealed class CourseEditService : ICourseEditService
                 continue;
             }
 
-            var absPath = ResolveAllowedCourseTarget(courseDir, item.RelativePath);
-            if (item.BaselineHash is not null && File.Exists(absPath))
-            {
-                var actualHash = AtomicJsonStore.ComputeNormalizedSha256(await File.ReadAllBytesAsync(absPath, cancellationToken).ConfigureAwait(false));
-                if (!string.Equals(actualHash, item.BaselineHash, StringComparison.OrdinalIgnoreCase))
-                {
-                    updatedItems.Add(item with { Status = "conflicted", ErrorMessage = "文件已被外部修改（基线哈希不一致），已拒绝覆盖。" });
-                    anyConflicted = true;
-                    continue;
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(item.ProposedText))
-            {
-                updatedItems.Add(item with { Status = "failed", ErrorMessage = "计划项缺少目标内容。" });
-                continue;
-            }
-
             try
             {
-                if (item.RelativePath.StartsWith("topics/", StringComparison.OrdinalIgnoreCase))
-                {
-                    var proposedTopic = JsonSerializer.Deserialize(item.ProposedText, ContractsJsonContext.Default.TopicFilePayload);
-                    if (proposedTopic is null)
-                    {
-                        updatedItems.Add(item with { Status = "failed", ErrorMessage = "主题 JSON 解析失败。" });
-                        continue;
-                    }
-
-                    // 再次运行答案自检守住不变量 4。
-                    var badExercise = proposedTopic.Exercises
-                        .Select(ex => (ex.Id, Check: _gradingEngine.SelfCheckAnswerKey(ex)))
-                        .FirstOrDefault(r => r.Check.Outcome != LearnFastDomainConstants.GradingOutcomes.Correct);
-                    if (badExercise.Id is not null)
-                    {
-                        updatedItems.Add(item with { Status = "failed", ErrorMessage = $"题目 {badExercise.Id} 答案自检未通过：{badExercise.Check.Feedback}" });
-                        continue;
-                    }
-
-                    await _courseRepository.SaveTopicAsync(courseId, proposedTopic, item.BaselineHash, cancellationToken).ConfigureAwait(false);
-                }
-                else if (string.Equals(item.RelativePath, "course.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    var proposedManifest = JsonSerializer.Deserialize(item.ProposedText, ContractsJsonContext.Default.CourseManifestPayload);
-                    if (proposedManifest is null)
-                    {
-                        updatedItems.Add(item with { Status = "failed", ErrorMessage = "课程清单 JSON 解析失败。" });
-                        continue;
-                    }
-
-                    await _courseRepository.SaveManifestAsync(proposedManifest, item.BaselineHash, cancellationToken).ConfigureAwait(false);
-                }
+                var absPath = ResolveAllowedCourseTarget(courseDir, item.RelativePath);
+                ValidateOperation(manifest, item);
+                if (!File.Exists(absPath) || Hash(await File.ReadAllTextAsync(absPath, cancellationToken).ConfigureAwait(false)) != item.BaselineHash)
+                    throw new BaselineHashMismatchException(item.RelativePath, item.BaselineHash!, "<changed>");
+                await SaveTargetAsync(courseId, item.RelativePath, item.ProposedText!, item.BaselineHash!, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or ArgumentException)
+            {
+                updatedItems.Add(item with { Status = "failed", ErrorMessage = ex.Message });
+                anyPending = true;
+                continue;
             }
             catch (BaselineHashMismatchException)
             {
@@ -212,7 +142,7 @@ public sealed class CourseEditService : ICourseEditService
         var commitSha = plan.AppliedCommitSha;
         if (anyAppliedNow)
         {
-            commitSha = _gitService?.CommitCourseSnapshot(courseDir, $"edit: {plan.PlanId} - {plan.UserInstruction}");
+            commitSha = _gitService?.CommitCourseSnapshot(courseDir, $"edit: {plan.PlanId}");
         }
 
         var nextStatus = anyPending || anyConflicted
@@ -221,7 +151,7 @@ public sealed class CourseEditService : ICourseEditService
 
         var updatedPlan = plan with
         {
-            Items = updatedItems,
+            HasUntrustedInput = untrusted, Items = updatedItems,
             Status = nextStatus,
             AppliedCommitSha = commitSha,
             UpdatedAtUtc = now
@@ -236,9 +166,12 @@ public sealed class CourseEditService : ICourseEditService
         DateTimeOffset? utcNow = null,
         CancellationToken cancellationToken = default)
     {
+        using var mutation = CourseMutation.Enter(_courseRepository.GetCourseDirectory(courseId));
         var plan = await LoadPlanAsync(courseId, planId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"改课计划 {planId} 不存在。");
 
+        if (plan.Status is not (LearnFastDomainConstants.CourseEditPlanStatuses.AwaitingApproval
+            or LearnFastDomainConstants.CourseEditPlanStatuses.Partial)) return plan;
         var updated = plan with
         {
             Status = LearnFastDomainConstants.CourseEditPlanStatuses.Abandoned,
@@ -255,12 +188,15 @@ public sealed class CourseEditService : ICourseEditService
         CancellationToken cancellationToken = default)
     {
         var now = utcNow ?? DateTimeOffset.UtcNow;
+        using var mutation = CourseMutation.Enter(_courseRepository.GetCourseDirectory(courseId));
         var plan = await LoadPlanAsync(courseId, planId, cancellationToken).ConfigureAwait(false);
         if (plan is null)
         {
             return new CourseUndoResult(false, "not_found", $"改课计划 {planId} 不存在。", []);
         }
 
+        if (plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Undone)
+            return new(false, "already_undone", "该计划已撤销。", []);
         var appliedItems = plan.Items.Where(i => i.Status == "applied" && i.BeforeText is not null && i.ProposedText is not null).ToList();
         if (appliedItems.Count == 0)
         {
@@ -271,30 +207,18 @@ public sealed class CourseEditService : ICourseEditService
         var fileEntries = new List<CourseUndoFileEntryPayload>();
         var conflicts = new List<MergeConflictPayload>();
 
-        foreach (var group in appliedItems.GroupBy(i => i.RelativePath, StringComparer.OrdinalIgnoreCase))
+        var manifest = await GetManifestAsync(courseId, cancellationToken).ConfigureAwait(false);
+        foreach (var group in appliedItems.GroupBy(i => i.RelativePath, StringComparer.Ordinal))
         {
             var absPath = ResolveAllowedCourseTarget(courseDir, group.Key);
-            var currentText = File.Exists(absPath)
-                ? ThreeWayMergeEngine.NormalizeLineEndings(await File.ReadAllTextAsync(absPath, cancellationToken).ConfigureAwait(false))
-                : string.Empty;
-
-            // 同文件有多条顺序改动时，倒序执行三方合并撤销。
-            var merged = currentText;
-            foreach (var item in group.AsEnumerable().Reverse())
-            {
-                var step = ThreeWayMergeEngine.MergeUndo(group.Key, item.BeforeText!, item.ProposedText!, merged);
-                merged = step.MergedText;
-                if (step.HadConflicts)
-                {
-                    conflicts.AddRange(step.Conflicts);
-                }
-            }
-
-            fileEntries.Add(new CourseUndoFileEntryPayload(group.Key, merged, Applied: false));
+            if (!File.Exists(absPath)) return new(false, "missing_target", "目标文件已被删除，撤销不会将其重新创建。", []);
+            var currentText = await ReadBeforeAsync(courseId, group.Key, cancellationToken).ConfigureAwait(false);
+            var merged = ReverseChanges(manifest, currentText, group, conflicts);
+            fileEntries.Add(new CourseUndoFileEntryPayload(group.Key, merged, BaselineHash: Hash(currentText)));
         }
 
         // 先落盘 in_progress 事务记录，再写课程文件：中途崩溃时下次启动可回滚到底。
-        var undoId = $"undo-{Guid.NewGuid():N}"[..13];
+        var undoId = $"undo-{Guid.NewGuid():N}";
         var tx = new CourseEditUndoRecordPayload
         {
             UndoId = undoId,
@@ -319,24 +243,52 @@ public sealed class CourseEditService : ICourseEditService
         }
 
         var recovered = 0;
-        foreach (var file in Directory.EnumerateFiles(editsDir, "undo-*.json").OrderBy(f => f, StringComparer.Ordinal))
+        foreach (var file in EnumerateRecords(editsDir, "undo-*.json"))
         {
-            var res = await AtomicJsonStore.ReadAsync(
-                file,
-                ContractsJsonContext.Default.CourseEditUndoRecordPayload,
-                cancellationToken).ConfigureAwait(false);
-            var tx = res.Value;
-            if (tx is null || tx.Status != LearnFastDomainConstants.UndoTransactionStatuses.InProgress)
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                continue;
+                if (await RecoverUndoAsync(courseId, file, cancellationToken).ConfigureAwait(false)) recovered++;
             }
+            catch (Exception ex) when (UnreadableRecord(ex))
+            {
+                // 保留未能恢复的日志，允许用户继续查看其他历史和上课。下次打开仍可重试。
+            }
+        }
+        return recovered;
+    }
 
-            var plan = await LoadPlanAsync(courseId, tx.PlanId, cancellationToken).ConfigureAwait(false);
-            await FinalizeUndoTransactionAsync(courseId, tx, plan, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
-            recovered++;
+    private static bool UnreadableRecord(Exception ex) => ex is InvalidDataException or JsonException or ArgumentException
+        or InvalidOperationException or IOException or UnauthorizedAccessException;
+
+    private async Task<bool> RecoverUndoAsync(string courseId, string file, CancellationToken cancellationToken)
+    {
+        var res = await AtomicJsonStore.ReadAsync(
+            file,
+            ContractsJsonContext.Default.CourseEditUndoRecordPayload,
+            cancellationToken).ConfigureAwait(false);
+        var tx = res.Value;
+        if (tx is null || tx.Status != LearnFastDomainConstants.UndoTransactionStatuses.InProgress ||
+            tx.CourseId != courseId || tx.UndoId != Path.GetFileNameWithoutExtension(file) || res.RecoveredFromBackup ||
+            tx.SchemaVersion > LearnFastDomainConstants.CurrentCourseSchemaVersion || tx.Files is not { Count: > 0 } ||
+            tx.Conflicts is null || tx.Conflicts.Any(c => c is null) || tx.Files.Any(f => f is null || string.IsNullOrEmpty(f.RelativePath))
+            || tx.Files.Select(f => f.RelativePath).Distinct(StringComparer.Ordinal).Count() != tx.Files.Count)
+        {
+            return false;
         }
 
-        return recovered;
+        using var mutation = CourseMutation.Enter(_courseRepository.GetCourseDirectory(courseId));
+        var plan = await LoadPlanAsync(courseId, tx.PlanId, cancellationToken).ConfigureAwait(false);
+        if (plan is null || !tx.Files.Select(f => f.RelativePath).ToHashSet(StringComparer.Ordinal).SetEquals(
+            plan.Items.Where(i => i.Status == "applied").Select(i => i.RelativePath))) return false;
+        if (plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Undone)
+        {
+            await SaveUndoRecordAsync(courseId, tx with { Status = LearnFastDomainConstants.UndoTransactionStatuses.Completed,
+                CompletedAtUtc = DateTimeOffset.UtcNow }, cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+        await FinalizeUndoTransactionAsync(courseId, tx, plan, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     public async Task<IReadOnlyList<CourseEditPlanPayload>> ListPlansAsync(string courseId, CancellationToken cancellationToken = default)
@@ -348,25 +300,46 @@ public sealed class CourseEditService : ICourseEditService
         }
 
         var plans = new List<CourseEditPlanPayload>();
-        foreach (var file in Directory.EnumerateFiles(editsDir, "edit-*.json").OrderBy(f => f, StringComparer.Ordinal))
+        foreach (var file in EnumerateRecords(editsDir, "edit-*.json"))
         {
-            var res = await AtomicJsonStore.ReadAsync(
-                file,
-                ContractsJsonContext.Default.CourseEditPlanPayload,
-                cancellationToken).ConfigureAwait(false);
-            if (res.Value is not null)
+            try
             {
-                plans.Add(res.Value);
+                if (await LoadPlanAsync(courseId, Path.GetFileNameWithoutExtension(file), cancellationToken).ConfigureAwait(false) is { } plan)
+                    plans.Add(plan);
+            }
+            catch (Exception ex) when (UnreadableRecord(ex))
+            {
+                // 损坏或新版计划保留原件，不能因此阻止阅读其他历史。
             }
         }
 
         return plans.OrderByDescending(p => p.UpdatedAtUtc).ToList();
     }
 
+    private static IEnumerable<string> EnumerateRecords(string directory, string pattern) =>
+        Directory.EnumerateFiles(directory, pattern, new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint })
+            .OrderBy(file => file, StringComparer.Ordinal);
+
+    private string ReverseChanges(CourseManifestPayload manifest, string current, IEnumerable<CourseEditItemPayload> items,
+        List<MergeConflictPayload> conflicts)
+    {
+        // 整份主题通常保存为一行。先分行再合并，避免改动无关标题时吞掉对练习的撤销。
+        var merged = FormatForReview(current);
+        foreach (var item in items.Reverse())
+        {
+            ValidateOperation(manifest, item);
+            var step = ThreeWayMergeEngine.MergeUndo(item.RelativePath, FormatForReview(item.BeforeText!),
+                FormatForReview(item.ProposedText!), merged);
+            conflicts.AddRange(step.Conflicts);
+            merged = step.MergedText;
+        }
+        return merged;
+    }
+
     private async Task<CourseUndoResult> FinalizeUndoTransactionAsync(
         string courseId,
         CourseEditUndoRecordPayload tx,
-        CourseEditPlanPayload? plan,
+        CourseEditPlanPayload plan,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -381,18 +354,31 @@ public sealed class CourseEditService : ICourseEditService
                 continue;
             }
 
-            var absPath = ResolveAllowedCourseTarget(courseDir, f.RelativePath);
-            var bytes = System.Text.Encoding.UTF8.GetBytes(f.TargetMergedText);
-            await AtomicJsonStore.WriteBytesAtomicAsync(
-                absPath,
-                bytes,
-                LearnFastDomainConstants.CurrentCourseSchemaVersion,
-                cancellationToken).ConfigureAwait(false);
-
-            var applied = f with { Applied = true };
+            // 不能直接回放日志中的文本。崩溃后用户可能又改了文件，也可能上次已写入但还没记下进度。
+            var current = await ReadBeforeAsync(courseId, f.RelativePath, cancellationToken).ConfigureAwait(false);
+            var manifest = await GetManifestAsync(courseId, cancellationToken).ConfigureAwait(false);
+            var conflicts = new List<MergeConflictPayload>();
+            var changes = plan.Items.Where(i => i.Status == "applied" && i.RelativePath == f.RelativePath);
+            var target = ReverseChanges(manifest, current, changes, conflicts);
+            var baseline = Hash(current);
+            if (target != FormatForReview(current))
+            {
+                try
+                {
+                    await SaveTargetAsync(courseId, f.RelativePath, target, baseline, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is JsonException or InvalidDataException)
+                {
+                    // 逐行合并若不再构成合法的课、题、卡，整份文件保持用户版本。
+                    target = current;
+                    conflicts.Add(new(f.RelativePath, 1, [], [], "合并后的内容未通过校验，已保留原文件。"));
+                }
+            }
+            var applied = f with { Applied = true, TargetMergedText = target, BaselineHash = baseline };
             updatedFiles.Add(applied);
             // 逐文件回写事务进度，确保任意时刻中断都可幂等恢复。
-            tx = tx with { Files = [.. updatedFiles, .. tx.Files.Skip(updatedFiles.Count)] };
+            tx = tx with { Files = [.. updatedFiles, .. tx.Files.Skip(updatedFiles.Count)],
+                Conflicts = [.. tx.Conflicts.Where(c => c.RelativePath != f.RelativePath), .. conflicts] };
             await SaveUndoRecordAsync(courseId, tx, cancellationToken).ConfigureAwait(false);
         }
 
@@ -408,15 +394,10 @@ public sealed class CourseEditService : ICourseEditService
             UndoCommitSha = undoSha,
             CompletedAtUtc = now
         };
+        // 先关闭计划，避免事务结束后崩溃又允许重放同一撤销。
+        await SavePlanAsync(courseId, plan with { Status = LearnFastDomainConstants.CourseEditPlanStatuses.Undone,
+            UpdatedAtUtc = now }, cancellationToken).ConfigureAwait(false);
         await SaveUndoRecordAsync(courseId, doneTx, cancellationToken).ConfigureAwait(false);
-
-        if (plan is not null)
-        {
-            await SavePlanAsync(
-                courseId,
-                plan with { Status = LearnFastDomainConstants.CourseEditPlanStatuses.Undone, UpdatedAtUtc = now },
-                cancellationToken).ConfigureAwait(false);
-        }
 
         var msg = tx.Conflicts.Count > 0
             ? $"已完成撤销，但有 {tx.Conflicts.Count} 处与您的后续修改冲突，已保留您的版本。"
@@ -424,109 +405,37 @@ public sealed class CourseEditService : ICourseEditService
         return new CourseUndoResult(true, status, msg, tx.Conflicts, undoSha);
     }
 
-    private static List<CourseEditItemPayload> BuildDeterministicPlanItems(
-        string planId,
-        string topicId,
-        string relPath,
-        TopicFilePayload topic,
-        string beforeText,
-        string? baselineHash,
-        string instruction,
-        string approvalMode,
-        string? requestedOperation,
-        bool hasUntrusted)
-    {
-        var items = new List<CourseEditItemPayload>();
-        var wantsUpdate = string.Equals(requestedOperation, LearnFastDomainConstants.CourseEditOperations.UpdateExercise, StringComparison.OrdinalIgnoreCase);
-
-        if (wantsUpdate && topic.Exercises.Count > 0)
-        {
-            var first = topic.Exercises[0];
-            var updatedEx = first with { Difficulty = Math.Min(5, first.Difficulty + 1), Prompt = first.Prompt + "（进阶）" };
-            var nextExercises = topic.Exercises.Select((e, i) => i == 0 ? updatedEx : e).ToList();
-            var proposedTopic = topic with { Exercises = nextExercises };
-            var afterText = ThreeWayMergeEngine.NormalizeLineEndings(JsonSerializer.Serialize(proposedTopic, ContractsJsonContext.Default.TopicFilePayload));
-            items.Add(new CourseEditItemPayload
-            {
-                ItemId = $"{planId}-i1",
-                TopicId = topicId,
-                RelativePath = relPath,
-                Operation = LearnFastDomainConstants.CourseEditOperations.UpdateExercise,
-                Summary = $"更新现有练习 {first.Id} 的难度与题面（覆盖需确认）",
-                BaselineHash = baselineHash,
-                BeforeText = beforeText,
-                ProposedText = afterText,
-                DiffLines = ThreeWayMergeEngine.BuildLineDiff(beforeText, afterText),
-                RequiresConfirm = true
-            });
-        }
-        else
-        {
-            var nextIndex = topic.Exercises.Count + 1;
-            var newId = $"e_{planId}_{nextIndex:00}";
-            // 与 BuiltinSampleCourseFactory 一致：用 JsonDocument 直接构造并立即释放，避免反射路径（IL2026/IL3050）与池化缓冲泄漏。
-            JsonElement answerEl;
-            using (var ansDoc = JsonDocument.Parse("60"))
-            {
-                answerEl = ansDoc.RootElement.Clone();
-            }
-
-            var added = new ExercisePayload
-            {
-                Id = newId,
-                Type = LearnFastDomainConstants.ExerciseTypes.Numeric,
-                TopicId = topicId,
-                Difficulty = 3,
-                Prompt = $"【增量练习】根据「{instruction.Trim()}」计算 120° 的参考角（单位：度）。",
-                Answer = answerEl,
-                Tolerance = 0.01,
-                Unit = "度",
-                Hints = ["第二象限角的参考角为 180° - θ。"],
-                Solution = "180° - 120° = 60°。",
-                Review = new ExerciseReviewPayload { Status = "pending" }
-            };
-            var proposedTopic = topic with { Exercises = [.. topic.Exercises, added] };
-            var afterText = ThreeWayMergeEngine.NormalizeLineEndings(JsonSerializer.Serialize(proposedTopic, ContractsJsonContext.Default.TopicFilePayload));
-            var requiresConfirm = hasUntrusted || !string.Equals(approvalMode, "auto", StringComparison.OrdinalIgnoreCase);
-
-            items.Add(new CourseEditItemPayload
-            {
-                ItemId = $"{planId}-i1",
-                TopicId = topicId,
-                RelativePath = relPath,
-                Operation = LearnFastDomainConstants.CourseEditOperations.AddExercise,
-                Summary = $"向主题 {topicId} 新增练习题 {newId}",
-                BaselineHash = baselineHash,
-                BeforeText = beforeText,
-                ProposedText = afterText,
-                DiffLines = ThreeWayMergeEngine.BuildLineDiff(beforeText, afterText),
-                RequiresConfirm = requiresConfirm
-            });
-        }
-
-        return items;
-    }
-
-    private static string ResolveAllowedCourseTarget(string courseDir, string relativePath)
-    {
-        var normalized = relativePath.Replace('\\', '/').TrimStart('/');
-        var allowed = string.Equals(normalized, "course.json", StringComparison.OrdinalIgnoreCase)
-            || (normalized.StartsWith("topics/", StringComparison.OrdinalIgnoreCase)
-                && normalized.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
-        if (!allowed)
-        {
-            throw new InvalidOperationException($"增量改课禁止修改路径：{relativePath}（仅允许 course.json 或 topics/*.json）。");
-        }
-
-        return PathSandbox.ResolveSafePath(courseDir, normalized);
-    }
-
     private async Task<CourseEditPlanPayload?> LoadPlanAsync(string courseId, string planId, CancellationToken ct)
     {
         PathSandbox.ValidateSafeIdentifier(planId, nameof(planId));
         var path = PathSandbox.ResolveSafePath(_courseRepository.GetCourseDirectory(courseId), $"edits/{planId}.json");
         var res = await AtomicJsonStore.ReadAsync(path, ContractsJsonContext.Default.CourseEditPlanPayload, ct).ConfigureAwait(false);
-        return res.Value;
+        if (res.Value is not { } plan) return null;
+        if (res.RecoveredFromBackup || plan.PlanId != planId || plan.CourseId != courseId ||
+            plan.SchemaVersion > LearnFastDomainConstants.CurrentCourseSchemaVersion ||
+            string.IsNullOrEmpty(plan.UserInstruction) || plan.Items is not { Count: > 0 }
+            || plan.Items.Any(i => i is null || string.IsNullOrEmpty(i.ItemId) || string.IsNullOrEmpty(i.RelativePath)
+                || i.BeforeText is null || i.ProposedText is null || i.DiffLines is null || i.DiffLines.Any(line => line is null))
+            || plan.Items.Select(i => i.ItemId).Distinct(StringComparer.Ordinal).Count() != plan.Items.Count)
+            throw new InvalidDataException("改课计划与文件身份或版本不符。");
+        try
+        {
+            // 在任何项目落盘前先检查所有前像。避免损坏的后续项目导致本次计划只写入一部分。
+            foreach (var item in plan.Items)
+            {
+                if (item.BaselineHash != Hash(item.BeforeText!)) throw new InvalidDataException("计划文件的基线无效。");
+                if (item.RelativePath != "course.json") _ = ReadTopic(item.BeforeText!, item.TopicId);
+            }
+            // 仅展示由真实前后像重算的差异。旧计划的截断预览也能在新版本中完整查阅。
+            return plan with { Items = plan.Items.Select(item => item with
+            {
+                DiffLines = ThreeWayMergeEngine.BuildLineDiff(FormatForReview(item.BeforeText!), FormatForReview(item.ProposedText!), int.MaxValue)
+            }).ToArray() };
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException("改课计划中的课程内容已损坏。", ex);
+        }
     }
 
     private async Task SavePlanAsync(string courseId, CourseEditPlanPayload plan, CancellationToken ct)

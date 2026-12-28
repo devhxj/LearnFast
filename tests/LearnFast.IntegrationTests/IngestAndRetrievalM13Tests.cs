@@ -20,6 +20,38 @@ namespace LearnFast.IntegrationTests;
 public sealed class IngestAndRetrievalM13Tests
 {
     [Fact]
+    public void PdfiumReadsProportionalDigitsAndAlignedPixelsAndClosesAfterFailure()
+    {
+        var dir = Directory.CreateTempSubdirectory("lf-pdf-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "讲义 有空格.pdf");
+            const string text = "Series 011 and 111 11";
+            File.WriteAllBytes(path, BuildMinimalValidPdf(text));
+            var reader = new PdfiumDocumentReaderAdapter();
+            Assert.Throws<InvalidDataException>(() => reader.Open(path, maxPages: 0));
+            using var document = reader.Open(path);
+            Assert.Equal(1, document.PageCount);
+            var line = Assert.Single(document.ReadText(1).Lines);
+            Assert.Equal(text, line.Text);
+            Assert.Throws<ArgumentOutOfRangeException>(() => document.ReadText(0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => document.Render(1, double.NaN));
+            var bitmap = Assert.IsType<PdfPageBitmap>(document.Render(1, 150));
+            Assert.Equal(1275, bitmap.WidthPx);
+            Assert.Equal(1650, bitmap.HeightPx);
+            Assert.Equal(0, bitmap.Stride % 4);
+            Assert.InRange(bitmap.Stride - bitmap.WidthPx * 3, 0, 3);
+            Assert.Equal(bitmap.Stride * bitmap.HeightPx, bitmap.Bgr24Pixels.Length);
+            Assert.Contains((byte)0, bitmap.Bgr24Pixels);
+            Assert.Equal(line, Assert.Single(document.ReadText(1).Lines));
+            document.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => document.Render(1, 150));
+            File.Delete(path);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public void SubtitleParserHandlesSrtAndVttWithTagStrippingAndTimeSegments()
     {
         const string srt = """
@@ -104,6 +136,25 @@ public sealed class IngestAndRetrievalM13Tests
             var imgManifest = await service.IngestSourceAsync("c1", "s_img", imgPath, "白板照片", cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(LearnFastDomainConstants.SourcePageStatuses.PendingOcr, imgManifest.Pages[0].Status);
             Assert.NotNull(imgManifest.Pages[0].ImagePath);
+            var image = new SourcePageImage("c1", "s_img", imgManifest.Pages[0].ImagePath!);
+            var preview = await service.LoadPreviewAsync(image, TestContext.Current.CancellationToken);
+            Assert.Equal((160, 80), (preview.Width, preview.Height));
+            Assert.Equal(160 * 80 * 4, preview.Rgba.Length);
+            var largeFile = Path.Combine(repo.GetCourseDirectory("c1"), "sources", "s_img", "pages", "large.png");
+            await WriteSyntheticPngAsync(largeFile, 3001, 103, TestContext.Current.CancellationToken);
+            var large = await service.LoadPreviewAsync(image with { ImagePath = "pages/large.png" }, TestContext.Current.CancellationToken);
+            Assert.InRange(large.Width, 1500, 1501);
+            Assert.InRange(large.Height, 51, 52);
+            Assert.Equal(large.Width * large.Height * 4, large.Rgba.Length);
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                service.LoadPreviewAsync(image with { ImagePath = "other/image.png" }, TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                service.LoadPreviewAsync(image with { ImagePath = "pages/../outside.png" }, TestContext.Current.CancellationToken));
+            var hugeHeader = await File.ReadAllBytesAsync(largeFile, TestContext.Current.CancellationToken);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(hugeHeader.AsSpan(16), int.MaxValue);
+            await File.WriteAllBytesAsync(largeFile, hugeHeader, TestContext.Current.CancellationToken);
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                service.ReadPagePngAsync(image with { ImagePath = "pages/large.png" }, TestContext.Current.CancellationToken));
 
             // 5. 字幕解析与零资料 topic_seed 生成
             var srtPath = Path.Combine(tempDir.FullName, "lecture.srt");
@@ -162,6 +213,7 @@ public sealed class IngestAndRetrievalM13Tests
             var disabledEmb = new DisabledEmbeddingClient();
             var disabledRerank = new RerankService(new RerankConfigPayload { Mode = "disabled" });
             var lexicalService = new HybridRetrievalService(repo, disabledEmb, new EmbeddingRequestOptions(), disabledRerank);
+            await repo.SaveSourceAsync("c_lex", source, TestContext.Current.CancellationToken);
             var indexedCount = await lexicalService.RebuildCourseIndexAsync("c_lex", [source], cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(999, indexedCount); // 排除未确认页 999
 
@@ -179,6 +231,7 @@ public sealed class IngestAndRetrievalM13Tests
 
             // 2. 纯托管 inverted_postings 回退（模拟无 FTS5 环境）
             var fallbackService = new HybridRetrievalService(repo, disabledEmb, new EmbeddingRequestOptions(), disabledRerank, forceManagedInvertedIndex: true);
+            await repo.SaveSourceAsync("c_inv", source, TestContext.Current.CancellationToken);
             await fallbackService.RebuildCourseIndexAsync("c_inv", [source], cancellationToken: TestContext.Current.CancellationToken);
             var invHits = await fallbackService.SearchAsync("c_inv", "参考角 theta", topK: 3, cancellationToken: TestContext.Current.CancellationToken);
             Assert.NotEmpty(invHits);
@@ -190,6 +243,7 @@ public sealed class IngestAndRetrievalM13Tests
             var fakeRerank = new FakeRerankService(flipOrder: true);
             var embOpts = new EmbeddingRequestOptions { ProviderType = "local", Dimensions = 4, Model = "fake-bge" };
             var hybridService = new HybridRetrievalService(repo, fakeEmb, embOpts, fakeRerank);
+            await repo.SaveSourceAsync("c_hyb", smallSource, TestContext.Current.CancellationToken);
             await hybridService.RebuildCourseIndexAsync("c_hyb", [smallSource], cancellationToken: TestContext.Current.CancellationToken);
 
             var dbPath = Path.Combine(repo.GetCourseDirectory("c_hyb"), "index.sqlite");
@@ -199,6 +253,13 @@ public sealed class IngestAndRetrievalM13Tests
                 Assert.Equal("fake-bge", checkIdx.GetMeta("embedding_model"));
             }
 
+            // 新模型即使维度相同也不能查询旧模型的向量空间。重建前只读词法索引，在线查询无需发送。
+            var replacement = new FakeEmbeddingClient();
+            var switched = new HybridRetrievalService(repo, replacement, embOpts with { Model = "another" }, disabledRerank);
+            var textOnly = await switched.SearchAsync("c_hyb", "矩阵", cancellationToken: TestContext.Current.CancellationToken);
+            Assert.NotEmpty(textOnly);
+            Assert.All(textOnly, hit => Assert.False(hit.UsedVector));
+            Assert.Equal(0, replacement.Calls);
             var hybHits = await hybridService.SearchAsync("c_hyb", "无关词向量命中矩阵", topK: 2, candidates: 2, TestContext.Current.CancellationToken);
             Assert.Equal(2, hybHits.Count);
             Assert.True(hybHits[0].UsedRerank);
@@ -208,6 +269,20 @@ public sealed class IngestAndRetrievalM13Tests
             var fallbackHits = await failRerankService.SearchAsync("c_hyb", "无关词向量命中矩阵", topK: 2, candidates: 2, TestContext.Current.CancellationToken);
             Assert.Equal(2, fallbackHits.Count);
             Assert.False(fallbackHits[0].UsedRerank);
+
+            // 旧索引里的文本在发给重排服务前必须与本次资料一致。改过正文和删掉资料后都不能外发。
+            var ct = TestContext.Current.CancellationToken;
+            var revised = smallSource with { Title = "revised", Pages = [pages[41] with { Text = "不同内容" }, pages[76]] };
+            await repo.SaveSourceAsync("c_hyb", revised, ct);
+            var verified = Assert.Single(await hybridService.SearchAsync("c_hyb", "矩阵", 2, 2, ct));
+            Assert.StartsWith("revised / ", verified.HeadingPath);
+            Assert.Equal(pages[76].Text, Assert.Single(fakeRerank.LastDocuments));
+            var calls = fakeRerank.Calls;
+            File.Delete(Path.Combine(repo.GetCourseDirectory("c_hyb"), "sources", "s01", "source.json"));
+            Assert.All((await repo.LoadSourceAsync("c_hyb", "s01", ct))!.Pages,
+                p => Assert.Equal(LearnFastDomainConstants.SourcePageStatuses.PendingCheck, p.Status));
+            Assert.Empty(await hybridService.SearchAsync("c_hyb", "矩阵", 2, 2, ct));
+            Assert.Equal(calls, fakeRerank.Calls);
 
             // 4. 校验重排权重 SHA-256 校验逻辑与 LocalBge 缺权重降级。
             var dummyModel = Path.Combine(tempDir.FullName, "rerank.onnx");
@@ -235,10 +310,12 @@ public sealed class IngestAndRetrievalM13Tests
 
     private sealed class FakeEmbeddingClient : IEmbeddingClient
     {
+        public int Calls { get; private set; }
         public bool IsAvailable(EmbeddingRequestOptions options) => true;
 
         public Task<EmbeddingBatchResult?> EmbedAsync(IReadOnlyList<string> inputs, EmbeddingRequestOptions options, CancellationToken cancellationToken = default)
         {
+            Calls++;
             var vecs = inputs.Select(text =>
                 text.Contains("矩阵", StringComparison.Ordinal)
                     ? new[] { 0f, 1f, 0f, 0f }
@@ -251,8 +328,12 @@ public sealed class IngestAndRetrievalM13Tests
     {
         public bool IsAvailable => true;
 
+        public int Calls { get; private set; }
+        public IReadOnlyList<string> LastDocuments { get; private set; } = [];
         public Task<IReadOnlyList<RerankScoreItem>?> ScoreAsync(string query, IReadOnlyList<string> documents, CancellationToken cancellationToken = default)
         {
+            Calls++;
+            LastDocuments = documents;
             if (returnNull)
             {
                 return Task.FromResult<IReadOnlyList<RerankScoreItem>?>(null);

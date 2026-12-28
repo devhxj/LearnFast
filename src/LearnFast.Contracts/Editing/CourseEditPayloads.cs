@@ -3,6 +3,9 @@ using System.Text.Json.Serialization;
 
 namespace LearnFast.Contracts.Editing;
 
+/// <summary>改课界面的明确约束。未指定数量时文本模型可按指令决定，离线生成器默认新增一项。</summary>
+public sealed record CourseEditOptions(int? Count = null, int? Difficulty = null, string? ExerciseId = null, string? LessonId = null);
+
 /// <summary>
 /// 单条增量改课计划项（先展示差异预览，经审批后原子写入）。
 /// </summary>
@@ -13,6 +16,8 @@ public sealed record CourseEditItemPayload
     public required string RelativePath { get; init; }
     public required string Operation { get; init; }
     public required string Summary { get; init; }
+    public string? LessonId { get; init; }
+    public string? ExerciseId { get; init; }
     public string? BaselineHash { get; init; }
     public string? BeforeText { get; init; }
     public string? ProposedText { get; init; }
@@ -77,7 +82,8 @@ public sealed record CourseEditUndoRecordPayload
 public sealed record CourseUndoFileEntryPayload(
     string RelativePath,
     string TargetMergedText,
-    bool Applied = false);
+    bool Applied = false,
+    string? BaselineHash = null);
 
 /// <summary>只读版本历史提交条目。</summary>
 public sealed record CourseCommitSummaryPayload(

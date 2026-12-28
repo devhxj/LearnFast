@@ -1,8 +1,6 @@
-using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Text.Json;
 using LearnFast.Contracts.App;
 using LearnFast.Contracts.Course;
 using LearnFast.Core.Abstractions;
@@ -18,13 +16,23 @@ public enum AudioCaptureStatus
     NoDevice,
     DeviceBusy,
     PermissionDenied,
-    UnsupportedPlatform
+    UnsupportedPlatform,
+    Disabled
 }
 
 /// <summary>音频采集探针结果。</summary>
 public sealed record AudioCaptureProbeResult(AudioCaptureStatus Status, int DeviceCount, string Message)
 {
     public bool IsAvailable => Status == AudioCaptureStatus.Available;
+    public string? Diagnostic => Status switch
+    {
+        AudioCaptureStatus.Available => null,
+        AudioCaptureStatus.DeviceBusy => "mic_busy",
+        AudioCaptureStatus.PermissionDenied => "mic_denied",
+        AudioCaptureStatus.UnsupportedPlatform => "mic_unsupported",
+        AudioCaptureStatus.Disabled => "asr_disabled",
+        _ => "mic_missing"
+    };
 }
 
 /// <summary>口述麦克风采集设备探针抽象。</summary>
@@ -67,9 +75,13 @@ public sealed partial class WindowsAudioCaptureProbe : IAudioCaptureProbe
 }
 
 /// <summary>本地 <c>sherpa-onnx</c> 运行库与流式模型就绪度状态。</summary>
-public sealed record SherpaModelReadiness(bool RuntimeLibraryPresent, bool ModelFilesPresent, string Message)
+public sealed record SherpaModelReadiness(bool RuntimeLibraryPresent, string? StreamingDirectory,
+    bool NeedsConfirmation, string? ConfirmationDirectory)
 {
+    public bool ModelFilesPresent => StreamingDirectory is not null && (!NeedsConfirmation || ConfirmationDirectory is not null);
     public bool IsReady => RuntimeLibraryPresent && ModelFilesPresent;
+    public string? Diagnostic => !RuntimeLibraryPresent ? "missing_asr_runtime" :
+        StreamingDirectory is null ? "missing_asr_model" : !ModelFilesPresent ? "missing_final_model" : null;
 }
 
 /// <summary>
@@ -77,26 +89,17 @@ public sealed record SherpaModelReadiness(bool RuntimeLibraryPresent, bool Model
 /// </summary>
 /// <remarks>
 /// M0 V5 探针已确认 <c>org.k2fsa.sherpa.onnx 2.0.4</c> 携带 <c>onnxruntime.dll 1.28.2</c>，与检索层 <c>1.32.0</c> 冲突；
-/// 因此核心包默认不混装 <c>sherpa-onnx</c> 原生库，而是在运行时按独立目录或分包探测并给出明确中文降级提示。
+/// 因此核心包默认不混装 <c>sherpa-onnx</c> 原生库。探测独立进程和模型文件后，由界面按诊断码显示提示。
 /// </remarks>
 public static class SherpaOnnxRuntimeProbe
 {
-    public static SherpaModelReadiness Probe(string? localModelDir)
+    public static SherpaModelReadiness Probe(AsrConfigPayload config, string? dataDirectory = null)
     {
         var hasRuntime = LocalSpeechWorker.Installed;
-        var hasModel = LocalSpeechWorker.Locate(localModelDir, LocalSpeechWorker.Streaming, null) is not null;
-
-        if (!hasRuntime)
-        {
-            return new SherpaModelReadiness(false, hasModel, "尚未安装本地语音识别运行库（sherpa-onnx）；可继续使用键盘输入或在设置中配置在线转写。");
-        }
-
-        if (!hasModel)
-        {
-            return new SherpaModelReadiness(true, false, "未找到本地中英流式语音模型文件（tokens.txt 与 *.onnx），请在设置中下载或指定模型目录。");
-        }
-
-        return new SherpaModelReadiness(true, true, "本地 sherpa-onnx 流式语音模型已就绪。");
+        var streaming = LocalSpeechWorker.Locate(config.LocalModelDir, LocalSpeechWorker.Streaming, dataDirectory);
+        var confirm = config.Language != "auto";
+        var final = confirm ? LocalSpeechWorker.Locate(config.OfflineModelDir, LocalSpeechWorker.Offline, dataDirectory) : null;
+        return new(hasRuntime, streaming, confirm, final);
     }
 }
 
@@ -109,7 +112,7 @@ public sealed class SpeechUnavailableException(string code, string message) : In
 /// <summary>
 /// 按 <c>provider_type</c>（<c>local</c> / <c>online</c> / <c>disabled</c>）分派的混合语音识别器。
 /// </summary>
-public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
+public sealed partial class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
 {
     private readonly Func<AsrConfigPayload> _configProvider;
     private readonly HttpClient _http;
@@ -150,18 +153,36 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
             throw new SpeechUnavailableException("asr_disabled", "语音输入已在设置中关闭。");
         }
 
-        if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
+        language = ResolveLanguage(language, cfg);
+        if (cfg.ProviderType == "online")
         {
-            var model = LocalSpeechWorker.Locate(cfg.LocalModelDir, LocalSpeechWorker.Streaming, _dataDirectory);
-            var readiness = SherpaOnnxRuntimeProbe.Probe(model);
-            if (!readiness.IsReady || model is null)
-                throw new SpeechUnavailableException(readiness.RuntimeLibraryPresent ? "missing_asr_model" : "missing_asr_runtime", readiness.Message);
-            await foreach (var segment in LocalSpeechWorker.Recognize(pcm16kMonoStream, model, null, cancellationToken).ConfigureAwait(false))
+            await foreach (var segment in RecognizeMicrophoneOnlineAsync(cfg, pcm16kMonoStream, language, cancellationToken).ConfigureAwait(false))
                 yield return segment;
             yield break;
         }
+        if (cfg.ProviderType != "local") throw new SpeechUnavailableException("asr_disabled", "ASR");
 
-        throw new SpeechUnavailableException("online_stream_unsupported", "在线转写仅支持文件级上传（audio/transcriptions），请改用离线转写。");
+        // Zipformer 提供双语实时预览，固定语言时由支持语言参数的 SenseVoice 在松键后确定最终文本。
+        var profile = SherpaOnnxRuntimeProbe.Probe(cfg with { Language = language }, _dataDirectory);
+        if (profile.Diagnostic is { } code) throw new SpeechUnavailableException(code, code);
+        var model = profile.StreamingDirectory!;
+        var finalModel = profile.ConfirmationDirectory;
+        using var recording = finalModel is null ? null : new MemoryStream();
+        var preview = "";
+        await foreach (var segment in LocalSpeechWorker.Recognize(pcm16kMonoStream, model, null, cancellationToken, recording).ConfigureAwait(false))
+        {
+            if (recording is null) yield return segment;
+            else
+            {
+                var combined = (preview + " " + segment.Text).Trim();
+                if (segment.IsFinal) preview = combined;
+                yield return segment with { Text = combined, IsFinal = false };
+            }
+        }
+        if (recording is null || recording.Length == 0) yield break;
+        recording.Position = 0;
+        await foreach (var segment in LocalSpeechWorker.Recognize(recording, finalModel!, language, cancellationToken).ConfigureAwait(false))
+            yield return segment;
     }
 
     public async Task<IReadOnlyList<SpeechTranscriptSegment>> TranscribeAsync(
@@ -171,43 +192,18 @@ public sealed class HybridSpeechRecognizer : ISpeechRecognizer, IDisposable
         CancellationToken cancellationToken = default)
     {
         var cfg = _fileConfig();
+        language = ResolveLanguage(language, cfg);
         if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
         {
-            var model = LocalSpeechWorker.Locate(cfg.LocalModelDir, LocalSpeechWorker.Offline, _dataDirectory);
+            var model = LocalSpeechWorker.Locate(cfg.OfflineModelDir ?? cfg.LocalModelDir, LocalSpeechWorker.Offline, _dataDirectory);
             if (!LocalSpeechWorker.Installed || model is null)
-                throw new SpeechUnavailableException(LocalSpeechWorker.Installed ? "missing_asr_model" : "missing_asr_runtime", "SenseVoice");
+                throw new SpeechUnavailableException(LocalSpeechWorker.Installed ? "missing_final_model" : "missing_asr_runtime", "SenseVoice");
             return await LocalSpeechWorker.RecognizeFileAsync(mediaFilePath, model, language, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!string.Equals(cfg.ProviderType, "online", StringComparison.OrdinalIgnoreCase)
-            || !cfg.OnlineConsent
-            || string.IsNullOrWhiteSpace(cfg.Endpoint)
-            || string.IsNullOrWhiteSpace(cfg.ApiKey)
-            || !LlmEndpoint.TryValidatePublicHttpsUri(cfg.Endpoint, out _))
-        {
-            throw new SpeechUnavailableException("online_asr_not_configured", "在线转写未配置或未勾选隐私同意。");
-        }
-
-        var url = LlmEndpoint.BuildEnhancerUri(cfg.Endpoint, EnhancerEndpointKind.AudioTranscription);
-        using var req = new HttpRequestMessage(HttpMethod.Post, url);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
-
-        using var form = new MultipartFormDataContent();
+        EnsureOnlineReady(cfg);
         await using var fileStream = File.OpenRead(mediaFilePath);
-        form.Add(new StreamContent(fileStream), "file", Path.GetFileName(mediaFilePath));
-        form.Add(new StringContent(cfg.Model ?? "whisper-1"), "model");
-        if (!string.Equals(language, "auto", StringComparison.OrdinalIgnoreCase))
-        {
-            form.Add(new StringContent(language), "language");
-        }
-
-        req.Content = form;
-        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        using var doc = JsonDocument.Parse(body);
-        var text = doc.RootElement.TryGetProperty("text", out var txt) ? txt.GetString() ?? string.Empty : string.Empty;
-        return string.IsNullOrWhiteSpace(text) ? [] : [new SpeechTranscriptSegment(text, true)];
+        return await UploadAsync(cfg, fileStream, "audio" + Path.GetExtension(mediaFilePath), language, cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()
@@ -234,55 +230,45 @@ public enum DictationState
 /// </summary>
 public sealed class DictationController
 {
+    public const int MaxRecordingSeconds = 60;
     private readonly IAudioCaptureProbe _probe;
+    private readonly string? _dataDirectory;
     private readonly Func<AsrConfigPayload> _configProvider;
     private string? _lastOriginalText;
 
-    public DictationController(IAudioCaptureProbe probe, Func<AsrConfigPayload> configProvider)
+    public DictationController(IAudioCaptureProbe probe, Func<AsrConfigPayload> configProvider, string? dataDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(probe);
         ArgumentNullException.ThrowIfNull(configProvider);
         _probe = probe;
+        _dataDirectory = dataDirectory;
         _configProvider = configProvider;
     }
 
     public DictationState State { get; private set; } = DictationState.Idle;
-    public string StatusMessage { get; private set; } = "按住 F9 说话";
+    public string? Diagnostic { get; private set; }
+    public int CorrectionCount { get; private set; }
+    public string Hotkey => _configProvider().Hotkey;
     public string InterimText { get; private set; } = string.Empty;
     public string CommittedText { get; private set; } = string.Empty;
     public bool CanUndoCorrection => _lastOriginalText is not null;
 
+    /// <summary>首次引导只探测采集入口，不打开麦克风，不受尚未保存的口述设置和模型安装状态影响。</summary>
+    public AudioCaptureProbeResult ProbeDevice() => _probe.Probe();
+
     public AudioCaptureProbeResult RefreshAvailability()
     {
         var cfg = _configProvider();
-        if (string.Equals(cfg.ProviderType, "disabled", StringComparison.OrdinalIgnoreCase))
+        var device = cfg.ProviderType is "online" or "local" ? ProbeDevice()
+            : new AudioCaptureProbeResult(AudioCaptureStatus.Disabled, 0, "asr_disabled");
+        Diagnostic = device.Diagnostic ?? (cfg.ProviderType switch
         {
-            State = DictationState.Unavailable;
-            StatusMessage = "语音输入已关闭（可在设置中开启）。";
-            return new AudioCaptureProbeResult(AudioCaptureStatus.NoDevice, 0, StatusMessage);
-        }
-
-        var device = _probe.Probe();
-        if (!device.IsAvailable)
-        {
-            State = DictationState.Unavailable;
-            StatusMessage = device.Message;
-            return device;
-        }
-
-        if (string.Equals(cfg.ProviderType, "local", StringComparison.OrdinalIgnoreCase))
-        {
-            var readiness = SherpaOnnxRuntimeProbe.Probe(cfg.LocalModelDir);
-            if (!readiness.IsReady)
-            {
-                State = DictationState.Unavailable;
-                StatusMessage = readiness.Message;
-                return device;
-            }
-        }
-
-        State = DictationState.Idle;
-        StatusMessage = $"按住 {cfg.Hotkey} 说话";
+            "online" when !HybridSpeechRecognizer.OnlineReady(cfg) => "online_asr_not_configured",
+            "local" => SherpaOnnxRuntimeProbe.Probe(cfg, _dataDirectory).Diagnostic,
+            _ => null
+        });
+        State = Diagnostic is null ? DictationState.Idle : DictationState.Unavailable;
+        CorrectionCount = 0;
         return device;
     }
 
@@ -292,7 +278,15 @@ public sealed class DictationController
         InterimText = text ?? string.Empty;
     }
 
-    public HotwordCorrectionResult CommitFinalSegment(string text, IReadOnlyList<GlossaryEntryPayload>? glossary = null)
+    /// <summary>录音被取消或目标控件已切换。中间结果不进入已提交文本和撤销历史。</summary>
+    public void DiscardInterim()
+    {
+        InterimText = string.Empty;
+        if (State == DictationState.Listening) State = DictationState.Idle;
+    }
+
+    public HotwordCorrectionResult CommitFinalSegment(string text, IReadOnlyList<GlossaryEntryPayload>? glossary = null,
+        DictationPurpose purpose = DictationPurpose.Verbatim)
     {
         InterimText = string.Empty;
         State = DictationState.Idle;
@@ -301,12 +295,19 @@ public sealed class DictationController
             ? GlossaryHotwordCorrector.ApplyGlossaryAliases(text, glossary)
             : new HotwordCorrectionResult(text, text, []);
 
+        if (cfg.FormatProse)
+            corrected = corrected with { CorrectedText = DictationFormatter.Format(corrected.CorrectedText, purpose) };
+        RememberCorrection(corrected);
+        return corrected;
+    }
+
+    /// <summary>只有口述目标接受本次修改后才替换撤销状态。一次撤销恢复整段原始识别文本。</summary>
+    public void RememberCorrection(HotwordCorrectionResult corrected)
+    {
         _lastOriginalText = corrected.WasModified ? corrected.OriginalText : null;
         CommittedText = corrected.CorrectedText;
-        StatusMessage = corrected.WasModified
-            ? $"已按术语表纠偏 {corrected.AppliedReplacements.Count} 处（可撤销）"
-            : $"按住 {cfg.Hotkey} 说话";
-        return corrected;
+        CorrectionCount = corrected.AppliedReplacements.Count;
+        Diagnostic = corrected.WasModified && CorrectionCount == 0 ? "mic_formatted" : null;
     }
 
     public string? UndoLastCorrection()
@@ -318,7 +319,8 @@ public sealed class DictationController
 
         CommittedText = _lastOriginalText;
         _lastOriginalText = null;
-        StatusMessage = "已撤销术语纠偏，恢复原识别文本。";
+        CorrectionCount = 0;
+        Diagnostic = "mic_restored";
         return CommittedText;
     }
 }

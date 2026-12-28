@@ -29,11 +29,11 @@
 
 ### 桌面壳、双主题、本地化、组合根、向导与设置页
 
-- [ThemeTokens.cs](../../src/LearnFast.App/UI/Styles/ThemeTokens.cs)：严格对齐 03 文档的「暖纸（`warm_paper`）」与「松墨（`pine_ink`）」语义色令牌，内置 WCAG 2.1 相对亮度对比度计算函数。
-- [AppStrings.cs](../../src/LearnFast.App/UI/Localization/AppStrings.cs)：简体中文文案全部经 `AwAUI.Localization`（`DictionaryLocalizationSource` + `LocalizationManager`）管理，按线程创建 `LocalizationManager` 以遵守 AwAUI `design/38` `State<T>` 线程亲和约束。
-- [DesktopAppRuntime.cs](../../src/LearnFast.App/Composition/DesktopAppRuntime.cs)：统一组合根（分离配置/数据目录、DPAPI/内存加密配置存储、课程仓储、Git 快照、判分/校验/FSRS/掌握度/今日计划、事件总线、口述控制器、请求地址预览、`LEARNFAST_FAKE_AI=1` 开关与示例课一键复制/恢复）。
-- [DictationMicButton.cs](../../src/LearnFast.App/UI/Components/DictationMicButton.cs)：输入框旁口述状态角标按钮（含 `按住 F9 说话`、探测与撤销纠偏入口）。
-- [MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs) + [Program.cs](../../src/LearnFast.App/Program.cs)：顶部五入口导航（今日 / 课程 / 复习 / 模拟考 / 导师）、首次启动五步向导（数据目录 → 文本模型 → 口述配置 → 示例课程 → 开始使用）、设置页（五协议切换与 URL 预览、工具探测入口、检索/OCR/口述说明、暖纸/松墨/动效档位切换、一键恢复示例课）。
+- [ThemeTokens.cs](../../src/LearnFast.UI/UI/Styles/ThemeTokens.cs)：严格对齐 03 文档的「暖纸（`warm_paper`）」与「松墨（`pine_ink`）」语义色令牌，内置 WCAG 2.1 相对亮度对比度计算函数。
+- [AppStrings.cs](../../src/LearnFast.UI/UI/Localization/AppStrings.cs)：简体中文文案全部经 `AwAUI.Localization`（`DictionaryLocalizationSource` + `LocalizationManager`）管理，按线程创建 `LocalizationManager` 以遵守 AwAUI `design/38` `State<T>` 线程亲和约束。
+- [DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs)：统一组合根（分离配置/数据目录、DPAPI/内存加密配置存储、课程仓储、Git 快照、判分/校验/FSRS/掌握度/今日计划、事件总线、口述控制器、请求地址预览、`LEARNFAST_FAKE_AI=1` 开关与示例课一键复制/恢复）。
+- [DictationMicButton.cs](../../src/LearnFast.UI/UI/Components/DictationMicButton.cs)：输入框旁口述状态角标按钮（含 `按住 F9 说话`、探测与撤销纠偏入口）。
+- [MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs) + [Program.cs](../../src/LearnFast.App/Program.cs)：顶部五入口导航（今日 / 课程 / 复习 / 模拟考 / 导师）、首次启动五步向导（数据目录 → 文本模型 → 口述配置 → 示例课程 → 开始使用）、设置页（五协议切换与 URL 预览、工具探测入口、检索/OCR/口述说明、暖纸/松墨/动效档位切换、一键恢复示例课）。
 
 ### 新增测试
 

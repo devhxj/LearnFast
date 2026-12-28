@@ -13,7 +13,7 @@ using Xunit;
 namespace LearnFast.IntegrationTests;
 
 /// <summary>
-/// Batch E（V13）：使用程序生成的 200 页结构模拟讲义与 <see cref="FakeChatClient"/> 跑通完整做熟管线基准，
+/// Batch E（V13）：使用程序生成的 200 页结构模拟讲义与 <see cref="FakeChatClient"/> 跑通完整课程生成管线基准，
 /// 测量本地索引耗时并对比开启/关闭前缀提示缓存的费用差异（真实付费模型费用待填 Key 复测）。
 /// </summary>
 public sealed class CookScaleBenchmarkTests

@@ -5,7 +5,7 @@ namespace LearnFast.Core.Abstractions;
 /// </summary>
 public interface IAppLifecycleCoordinator
 {
-    /// <summary>应用切入后台或即将挂起时落盘考试草稿与剩余时间，并安全暂停正在运行的做熟任务。</summary>
+    /// <summary>应用切入后台或即将挂起时落盘考试草稿与剩余时间，并安全暂停正在运行的课程生成任务。</summary>
     Task OnBackgroundingAsync(DateTimeOffset utcNow, CancellationToken cancellationToken = default);
 
     /// <summary>应用回到前台时恢复运行态标记。</summary>

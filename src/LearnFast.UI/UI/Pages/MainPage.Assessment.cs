@@ -32,11 +32,27 @@ public sealed partial class MainPage
     protected override void OnUnmount()
     {
         if (Root is { } root) root.LayoutCompleted -= OnDesktopLayout;
-        _capture?.Finish();
+        if (Root?.Host is { } host) host.FrameCompleted -= OnCompletedFrame;
+        _scrollFrames.Dispose();
+        if (_systemMotion is not null) _systemMotion.PrefersReducedMotionChanged -= OnSystemMotionChanged;
+        _systemMotion = null;
+        if (!_clearing) _dataRequest?.Cancel();
+        StopReading();
+        LeaveInput();
+        CloseTutorInput();
+        _searching?.Cancel();
+        _retrievalRequest?.Cancel();
+        LeaveModels();
+        LeaveSpeech();
+        CancelMaterialRead();
+        IngestState?.DiscardRecognition();
+        OutlineEditor?.Cover.Cancel();
+        DiscardAttachment();
         StopCook(true);
         _clock?.Dispose();
         _clock = null;
-        if (_studySeconds > 0) SaveStudy();
+        if (_studySeconds > 0 && !_dataRetired) SaveStudy();
+        FinishLocalSaves();
         base.OnUnmount();
     }
 
@@ -44,35 +60,54 @@ public sealed partial class MainPage
     {
         if (_clock is null) return;
         var now = Environment.TickCount64;
+        if (_dataTask is not null)
+        {
+            _previousTick = _filmTick = now;
+            return;
+        }
         var interval = 1000 / LearnFast.Core.Watercolor.WatercolorFilmClock.Fps;
         var frames = (int)((now - _filmTick) / interval);
         _filmTick += frames * (long)interval;
-        if (frames > 0 && _activeTab.Value == TabStudy && StudyState is { FilmStepPageMode: false } study
-            && study.CurrentBlocks.FirstOrDefault(b => b.Type == LearnFastDomainConstants.BlockTypes.Film) is { } film
-            && ArcMotionPolicy.Resolve(_motionLevel.Value, SystemPrefersReducedMotion) == AwA.Arc.ArcMotionLevel.Full)
+        if (_activeTab.Value is TabTutor or TabStudy) TutorState?.Reply?.Present();
+        if (_materialRead?.TakeProgress() is { } progress && _readProgress != progress)
         {
-            var last = study.FilmLength(film) - 1;
-            if (study.FilmGlobalFrame < last)
-            {
-                study.FilmGlobalFrame = Math.Min(last, study.FilmGlobalFrame + frames);
-                _workflowVersion.Value++;
-            }
+            _readProgress = progress;
+            _workflowVersion.Value++;
         }
+        if (_cookPresentationPending && _activeTab.Value == TabCookPanel)
+        {
+            _cookPresentationPending = false;
+            _workflowVersion.Value++;
+        }
+        if (frames > 0 && _activeTab.Value == TabStudy && _course?.Activity is null or StudyActivity.Lesson
+            && StudyState is { } study
+            && CurrentMotion == AwA.Arc.ArcMotionLevel.Full)
+            study.AdvanceFilms(frames);
         var seconds = (int)((now - _previousTick) / 1000);
         _previousTick += seconds * 1000L;
-        if (seconds < 1 || _course is not { } course) return;
+        if (seconds < 1) return;
+        var utcNow = DateTimeOffset.UtcNow;
+        if (_course?.Review.Advance(utcNow) == true || _plan is not null && _plan.LocalDate != CourseWorkspace.LocalDate(utcNow)) RefreshPlan();
+        if (_course is not { } course) return;
         if (_activeTab.Value == TabStudy)
         {
             _studySeconds += seconds;
-            if (_studySeconds >= 15) SaveStudy();
+            // 定时记账只更新进度快照。滚动、输入和播放不应每隔 15 秒重建一次学习页。
+            if (_studySeconds >= 15) PersistStudy();
         }
         if (_activeTab.Value != TabExam || course.Exam is not { Instance.Status: "in_progress" } exam) return;
         exam.TickSeconds(seconds);
         if (exam.Instance.RemainingSeconds == 0) SubmitExam();
-        else SaveExam();
+        else SaveExam(render: false);
     }
 
     private void SaveStudy()
+    {
+        PersistStudy();
+        _workflowVersion.Value++;
+    }
+
+    private void PersistStudy()
     {
         if (_course is { } course)
         {
@@ -80,12 +115,11 @@ public sealed partial class MainPage
             _studySeconds = 0;
             RunBackgroundSave(() => course.SaveStudyAsync(elapsed));
         }
-        _workflowVersion.Value++;
     }
 
     private void SubmitPractice(ExerciseCardState card)
     {
-        if (_course is not { } course) return;
+        if (_course is not { ShowingPractice: true } course || !course.Practice.Contains(card)) return;
         if (card.Exercise.Type == LearnFastDomainConstants.ExerciseTypes.OpenEnded)
         {
             GradeOpenAnswer(card, null);
@@ -94,10 +128,12 @@ public sealed partial class MainPage
         RecordPractice(course, card, card.Submit(card.InputText));
     }
 
-    private void GradeOpenAnswer(ExerciseCardState card, ExamSessionState? exam)
+    private void GradeOpenAnswer(ExerciseCardState card, ExamSessionState? exam, TutorPageState? tutor = null)
     {
         if (card.AwaitingGrade || _course is not { } course || _runtime is not { } runtime) return;
         var answer = card.InputText;
+        var revision = card.EditorRevision;
+        var modeRevision = course.Study?.ModeRevision;
         var method = card.GradingMethod;
         var scores = card.ReadSelfAssessment();
         if (string.IsNullOrWhiteSpace(answer) || (method == RubricMethod.Self && scores is null))
@@ -117,8 +153,16 @@ public sealed partial class MainPage
                 DispatchUi(() =>
                 {
                     // 延迟返回不能把上一个课程或已修改的作答计入当前进度。
-                    if (_course != course || answer != card.InputText || grade.GraderScores.Count == 0) return;
-                    if (exam is null && course.Practice.Contains(card))
+                    if (_course != course || revision != card.EditorRevision) return;
+                    if (grade.GraderScores.Count == 0)
+                    {
+                        SetStatusAndRefresh(AppStrings.Get("exercise.retry"));
+                        return;
+                    }
+                    if (tutor is not null && tutor == course.Tutor)
+                        card.ApplyRubric(grade);
+                    else if (exam is null && tutor is null && course.ShowingPractice && course.Practice.Contains(card)
+                        && modeRevision == course.Study?.ModeRevision)
                         RecordPractice(course, card, card.ApplyRubric(grade));
                     else if (exam is not null && exam == course.Exam)
                     {
@@ -137,13 +181,8 @@ public sealed partial class MainPage
 
     private void RecordPractice(CourseWorkspace course, ExerciseCardState card, GradingResult grade)
     {
-        if (grade.Outcome != LearnFastDomainConstants.GradingOutcomes.FormatError)
+        if (course.RecordPractice(card, grade, DateTimeOffset.UtcNow))
         {
-            var assisted = card.RevealedHintCount > 0 || card.ShowSolution;
-            course.RecordGrade(card.Exercise, grade, assisted, "practice", DateTimeOffset.UtcNow);
-            if (StudyState?.Topic.TopicId == card.Exercise.TopicId)
-                StudyState.RecordConceptCheck(card.Exercise.Id, !assisted && card.AttemptsUsed == 1
-                    && grade.Outcome == LearnFastDomainConstants.GradingOutcomes.Correct);
             SaveStudy();
             RefreshPlan();
         }
@@ -154,7 +193,7 @@ public sealed partial class MainPage
     {
         if (_course is null) { NavigateTo(TabCourses); return; }
         _course.StartExam();
-        if (_course.Exam is null) { SetStatusAndRefresh(AppStrings.Get("action.no_exam")); return; }
+        if (_course.Exam is not { InProgress: true }) { SetStatusAndRefresh(AppStrings.Get("action.no_exam")); return; }
         _runtime!.Lifecycle.ActiveExam = _course.Exam;
         _previousTick = Environment.TickCount64;
         SaveExam();

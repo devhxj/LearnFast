@@ -3,6 +3,8 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>LearnFast.App</RootNamespace>
     <AssemblyName>LearnFast</AssemblyName>
+    <!-- X11 扩展查询使用 LibraryImport 的源生成桩。 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- 可执行文件与窗口的图标，随 NativeAOT 发布一并保留；修改版必须换成自己的图标，见 NOTICE.md。 -->
     <ApplicationIcon>..\..\assets\brand\learnfast.ico</ApplicationIcon>
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>

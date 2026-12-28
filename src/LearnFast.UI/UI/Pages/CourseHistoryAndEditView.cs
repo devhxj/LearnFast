@@ -5,6 +5,7 @@ using LearnFast.App.UI.Styles;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Editing;
 using LearnFast.Core.Layout;
+using LearnFast.Core.Editing;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -14,18 +15,52 @@ namespace LearnFast.App.UI.Pages;
 public sealed partial class CourseHistoryAndEditView : Component
 {
     public required ThemePalette Palette { get; init; }
-    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
-    private string _instruction = string.Empty;
+    public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
+    public string Instruction { get; set; } = string.Empty;
+    public Action<string>? OnInstructionChanged { get; init; }
+    public Action? OnOperationChanged { get; init; }
     private readonly State<string> _operation = new(LearnFastDomainConstants.CourseEditOperations.AddExercise);
     public IReadOnlyList<CourseEditPlanPayload> Plans { get; init; } = [];
     public IReadOnlyList<CourseCommitSummaryPayload> Commits { get; init; } = [];
     public CourseCommitDiffPayload? SelectedDiff { get; init; }
     public IReadOnlyList<MergeConflictPayload> LastUndoConflicts { get; init; } = [];
-    public Action<string, string>? OnCreatePlan { get; init; }
+    private readonly Dictionary<string, int> _visibleLines = new(StringComparer.Ordinal);
+    private const int DiffPage = 36;
+
+    private void DisplayDiff(Div box, string id, IReadOnlyList<string> lines)
+    {
+        var p = Palette;
+        var visible = Math.Min(_visibleLines.GetValueOrDefault(id, 12), lines.Count);
+        foreach (var line in lines.Take(visible))
+        {
+            var color = line.StartsWith('+') ? p.MossText : line.StartsWith('-') ? p.Cinnabar : p.MutedInk;
+            box.Children.Add(new Text(line) { Style = $"font-size:12px; color:{color};line-height:1.5;" });
+        }
+        if (visible < lines.Count)
+            box.Children.Add(UiPrimitives.Button(p, Layout, AppStrings.Format("edit.expand", lines.Count - visible),
+                UiButtonVariant.TintInfo, () => { _visibleLines[id] = visible + DiffPage; Invalidate(); }, compact: true));
+        if (visible > 12)
+            box.Children.Add(UiPrimitives.Button(p, Layout, AppStrings.Get("edit.collapse"), UiButtonVariant.Secondary,
+                () => { _visibleLines.Remove(id); Invalidate(); }, compact: true));
+    }
+
+    private static string EditStatus(string status) => status switch
+    {
+        "applied" or "awaiting_confirm" or "awaiting_approval" or "skipped" or "conflicted" or "partial"
+            or "abandoned" or "undone" or "applying" => AppStrings.Get("edit.status_" + status),
+        _ => UiPrimitives.LocalizeStatus(status)
+    };
     public Action<string, bool>? OnApplyPlan { get; init; }
     public Action<string>? OnAbandonPlan { get; init; }
     public Action<string>? OnUndoPlan { get; init; }
     public Action<string>? OnSelectCommit { get; init; }
+
+    private void SelectOperation(string operation)
+    {
+        if (_operation.Value == operation) return;
+        _operation.Value = operation;
+        OnOperationChanged?.Invoke();
+    }
 
     protected override Node Build()
     {
@@ -35,33 +70,7 @@ public sealed partial class CourseHistoryAndEditView : Component
 
         root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("edit.title")));
 
-        var opSwitch = UiPrimitives.SegmentedControl(p, layout,
-        [
-            new(AppStrings.Get("edit.op_add_exercise"), _operation.Value == LearnFastDomainConstants.CourseEditOperations.AddExercise, () =>
-                _operation.Value = LearnFastDomainConstants.CourseEditOperations.AddExercise),
-            new(AppStrings.Get("edit.op_update_exercise"), _operation.Value == LearnFastDomainConstants.CourseEditOperations.UpdateExercise, () =>
-                _operation.Value = LearnFastDomainConstants.CourseEditOperations.UpdateExercise)
-        ]);
-
-        var input = new TextArea
-        {
-            Value = _instruction,
-            Placeholder = AppStrings.Get("edit.prompt_placeholder"),
-            Style = $"min-height: 60px; padding: 10px 12px; border-radius: 8px; background-color: {p.Paper}; color: {p.Ink}; border: 1px solid {p.Border}; font-size: 13px; width: 100%; box-sizing: border-box;",
-            OnInput = ev => _instruction = ev.Value ?? string.Empty
-        };
-
-        root.Children.Add(UiPrimitives.SectionCard(
-            p,
-            layout,
-            children:
-            [
-                opSwitch,
-                input,
-                UiPrimitives.Button(p, layout, AppStrings.Get("edit.create_plan"), UiButtonVariant.Primary, () => OnCreatePlan?.Invoke(
-                    string.IsNullOrWhiteSpace(_instruction) ? AppStrings.Get("edit.default_instruction") : _instruction,
-                    _operation.Value))
-            ]));
+        root.Children.Add(BuildForm());
 
         if (LastUndoConflicts.Count > 0)
         {
@@ -81,24 +90,21 @@ public sealed partial class CourseHistoryAndEditView : Component
                 {
                     Style = $"padding: 10px 12px; border-radius: 8px; background-color: {p.Paper}; border: 1px solid {p.Border}; display: flex; flex-direction: column; gap: 4px; width: 100%; box-sizing: border-box;"
                 };
-                diffBox.Children.Add(new Text($"{item.Operation} · {item.Summary} [{item.Status}]")
+                diffBox.Children.Add(new Text($"{OperationLabel(item.Operation)} · {item.Summary} [{EditStatus(item.Status)}]")
                 {
                     Style = $"font-size: 12px; font-weight: 600; color: {p.Indigo};"
                 });
-                foreach (var diffLine in item.DiffLines.Take(12))
-                {
-                    var color = diffLine.StartsWith('+') ? p.MossText : diffLine.StartsWith('-') ? p.Cinnabar : p.MutedInk;
-                    diffBox.Children.Add(new Text(diffLine) { Style = $"font-size: 11px; color: {color}; line-height: 1.45;" });
-                }
-
+                if (item.ErrorMessage is { Length: > 0 } error)
+                    diffBox.Children.Add(UiPrimitives.AlertBanner(p, error, UiTone.Danger));
+                DisplayDiff(diffBox, item.ItemId, item.DiffLines);
                 planNodes.Add(diffBox);
             }
 
             var actions = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;" };
             if (plan.Status is LearnFastDomainConstants.CourseEditPlanStatuses.AwaitingApproval or LearnFastDomainConstants.CourseEditPlanStatuses.Partial)
             {
-                var needsDouble = plan.HasUntrustedInput || plan.Items.Any(i => i.Operation is not (LearnFastDomainConstants.CourseEditOperations.AddExercise or LearnFastDomainConstants.CourseEditOperations.AddCard));
-                actions.Children.Add(UiPrimitives.Button(p, layout, needsDouble ? AppStrings.Get("edit.btn_apply_double") : AppStrings.Get("edit.btn_apply"), needsDouble ? UiButtonVariant.TintDanger : UiButtonVariant.Success, () => OnApplyPlan?.Invoke(plan.PlanId, needsDouble), compact: true));
+                var needsDouble = plan.Items.Any(i => TopicRevision.RequiresSecondConfirmation(i.Operation, plan.HasUntrustedInput));
+                actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(needsDouble && ConfirmingPlanId == plan.PlanId ? "edit.btn_apply_double" : "edit.btn_apply"), needsDouble ? UiButtonVariant.TintDanger : UiButtonVariant.Success, () => OnApplyPlan?.Invoke(plan.PlanId, needsDouble), compact: true));
                 actions.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("edit.btn_abandon"), UiButtonVariant.Secondary, () => OnAbandonPlan?.Invoke(plan.PlanId), compact: true));
             }
             else if (plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Completed)
@@ -116,7 +122,7 @@ public sealed partial class CourseHistoryAndEditView : Component
                 layout,
                 title: plan.UserInstruction,
                 subtitle: plan.PlanId,
-                headerRight: UiPrimitives.Badge(p, plan.Status, plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Completed ? UiTone.Success : UiTone.Info),
+                headerRight: UiPrimitives.Badge(p, EditStatus(plan.Status), plan.Status == LearnFastDomainConstants.CourseEditPlanStatuses.Completed ? UiTone.Success : UiTone.Info),
                 children: planNodes.ToArray()));
         }
 
@@ -151,12 +157,7 @@ public sealed partial class CourseHistoryAndEditView : Component
                     new Text(AppStrings.Format("edit.diff_preview", SelectedDiff.Message)) { Style = $"font-size: 12px; font-weight: 600; color: {p.Indigo};" }
                 }
             };
-            foreach (var line in SelectedDiff.DiffLines.Take(20))
-            {
-                var color = line.StartsWith('+') ? p.MossText : line.StartsWith('-') ? p.Cinnabar : p.MutedInk;
-                diffPreview.Children.Add(new Text(line) { Style = $"font-size: 11px; color: {color}; line-height: 1.45;" });
-            }
-
+            DisplayDiff(diffPreview, SelectedDiff.Sha, SelectedDiff.DiffLines);
             historyNodes.Add(diffPreview);
         }
 

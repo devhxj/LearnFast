@@ -20,8 +20,8 @@
 
 ### 一、UI 全量硬编码中文外移（`zh-Hans` / `ja` / `ko` / `en`）
 
-- 将 `src/LearnFast.App/UI/Pages/`、`Components/` 与 `Styles/` 下全部 12 个视图与组件中的硬编码中文全部外移至 [StringsZhHans.cs](../../src/LearnFast.App/UI/Localization/StringsZhHans.cs)、[StringsJa.cs](../../src/LearnFast.App/UI/Localization/StringsJa.cs)、[StringsKo.cs](../../src/LearnFast.App/UI/Localization/StringsKo.cs)、[StringsEn.cs](../../src/LearnFast.App/UI/Localization/StringsEn.cs)。
-- 在 [AppStrings.cs](../../src/LearnFast.App/UI/Localization/AppStrings.cs) 新增 `Format(key, args)` 与基于 `AsyncLocal` 的 `PushScopedCulture(requestedTag)`（作用域覆盖，避免并发测试或局部渲染互相污染进程全局语言）。
+- 将 `src/LearnFast.App/UI/Pages/`、`Components/` 与 `Styles/` 下全部 12 个视图与组件中的硬编码中文全部外移至 [StringsZhHans.cs](../../src/LearnFast.UI/UI/Localization/StringsZhHans.cs)、[StringsJa.cs](../../src/LearnFast.UI/UI/Localization/StringsJa.cs)、[StringsKo.cs](../../src/LearnFast.UI/UI/Localization/StringsKo.cs)、[StringsEn.cs](../../src/LearnFast.UI/UI/Localization/StringsEn.cs)。
+- 在 [AppStrings.cs](../../src/LearnFast.UI/UI/Localization/AppStrings.cs) 新增 `Format(key, args)` 与基于 `AsyncLocal` 的 `PushScopedCulture(requestedTag)`（作用域覆盖，避免并发测试或局部渲染互相污染进程全局语言）。
 - 新增自动化回归测试 `UiViewsContainZeroHardcodedCjkStringLiterals`（[Phase3AndI18nHardeningTests.cs](../../tests/LearnFast.IntegrationTests/Phase3AndI18nHardeningTests.cs)），证实 UI 层代码行零硬编码中文残留（注释除外），同时四语言字典键集合保持 **100% 对等**。
 
 ### 二、三期 M3.1（Moodle / Canvas 三层只读接入与日历）
@@ -38,7 +38,7 @@
 
 - **封闭结构导出与闪卡互通**（[CourseExporter.cs](../../src/LearnFast.Core/Export/CourseExporter.cs)）：导出 Markdown 课程笔记与可打印试卷（可选含答案区）；导出 RFC 4180 CSV（中和 `=`/`+`/`-`/`@` 电子表格公式注入并支持往返导入）与 Anki UTF-8 TSV（显式 `#html:false`）。
 - **个人 FSRS-6 参数拟合**（[FsrsParameterFitter.cs](../../src/LearnFast.Core/Scheduling/FsrsParameterFitter.cs)）：复用 `Fsrs6Scheduler.DefaultWeights`，过滤 `IsUndo` 记录，低于样本门槛（默认 `30`）保留默认权重，达到门槛执行确定性网格搜索优化幂律衰减指数 `w[20] ∈ [0.05, 0.50]`，保证拟合后对数损失不劣化。
-- **工作区视图与接线**：[Phase3WorkspaceView.cs](../../src/LearnFast.App/UI/Pages/Phase3WorkspaceView.cs)（全程四语言资源键）、[DesktopAppRuntime.cs](../../src/LearnFast.App/Composition/DesktopAppRuntime.cs)、[MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)（`TabPhase3`）。
+- **工作区视图与接线**：[Phase3WorkspaceView.cs](../../src/LearnFast.UI/UI/Pages/Phase3WorkspaceView.cs)（全程四语言资源键）、[DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs)、[MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)（`TabPhase3`）。
 
 ### 四、本轮修复记录
 

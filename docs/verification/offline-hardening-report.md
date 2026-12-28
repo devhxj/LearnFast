@@ -31,7 +31,7 @@
 1. **第三方许可全文提取**（[generate_notices.cs](../../scripts/generate_notices.cs)）：递归扫描 NuGet 缓存与关键传递原生依赖（跳过 `ref/`、`lib/` 与超过 256 KB 的非文本文件），内嵌 13 份许可/声明正文。
 2. **可打印 HTML 试卷导出**（[CourseExporter.cs](../../src/LearnFast.Core/Export/CourseExporter.cs)）：新增 `ExportPrintableExamHtml(manifest, exam, exercisesById, includeAnswerKey)`，严格使用 `WebUtility.HtmlEncode` 封闭转义（零脚本、无外链、`@media print` 分页样式），`<html lang="...">` 随 `manifest.Language` 输出并默认回退 `zh-Hans`。
 3. **平台文件对话框接缝**（[IPlatformFileDialogService.cs](../../src/LearnFast.Core/Abstractions/IPlatformFileDialogService.cs)）：定义 `PickOpenFileAsync` / `PickSaveFileAsync` 最小抽象接口，解耦桌面弹窗与无头测试（具体平台实现待桌面端接线）。
-4. **诊断码四语言本地化映射**（[DiagnosticLocalizer.cs](../../src/LearnFast.App/UI/Localization/DiagnosticLocalizer.cs)）：在 `StringsZhHans.cs` / `StringsJa.cs` / `StringsKo.cs` / `StringsEn.cs` 同步新增 `34` 个 `diag.*` 键，覆盖 `LmsActionSafetyClassifier`、`TtsUnavailableException`、`SpeechUnavailableException` 与 `GradingEngine` 主要诊断码；支持 `Format` 与无全局副作用的 `FormatForCulture`，未知码回退至原回退消息或原码。
+4. **诊断码四语言本地化映射**（[DiagnosticLocalizer.cs](../../src/LearnFast.UI/UI/Localization/DiagnosticLocalizer.cs)）：在 `StringsZhHans.cs` / `StringsJa.cs` / `StringsKo.cs` / `StringsEn.cs` 同步新增 `34` 个 `diag.*` 键，覆盖 `LmsActionSafetyClassifier`、`TtsUnavailableException`、`SpeechUnavailableException` 与 `GradingEngine` 主要诊断码；支持 `Format` 与无全局副作用的 `FormatForCulture`，未知码回退至原回退消息或原码。
 5. **FSRS-6 规范闭式对拍与安全测试**（[Fsrs6OfficialParityTests.cs](../../tests/LearnFast.Tests/Fsrs6OfficialParityTests.cs)、[LocalizationCjkEnTests.cs](../../tests/LearnFast.IntegrationTests/LocalizationCjkEnTests.cs)）：
    - 逐位核对 `open-spaced-repetition` FSRS-6 公开默认 21 参数。
    - 闭式公式对拍 `InitStability(1..4)`、`InitDifficulty(1..4)`、幂律遗忘曲线与 `NextIntervalDays`（`desiredRetention` `0.9` / `0.85`）、`SameDayStability(1..4)`（含 `rating >= 3` 时 `S' >= S`）、`NextDifficulty`（线性阻尼与均值回归）及跨日 `NextRecallStability` / `NextForgetStability`。
@@ -46,6 +46,6 @@
   - `sherpa-onnx` 独立分包（Kokoro/MeloTTS/SenseVoice/Zipformer 权重）与真人 50 句口述 WER/延迟；
   - 真实 BGE / Reranker ONNX 模型权重与全链路重排耗时；
   - 真实印刷/手写白板照片 OCR CER；
-  - 外部 API Key（五协议文本模型、视觉/生图/在线 ASR/TTS）联调及 200 页真实付费做熟账单；
+  - 外部 API Key（五协议文本模型、视觉/生图/在线 ASR/TTS）联调及 200 页真实付费课程生成账单；
   - 桌面端真实 GPU 窗口启动、文件对话框实现接线与 Windows CJK 字体字形人工视觉核对。
 - **许可补齐**：上文列出的未随 `.nupkg` 携带独立许可正文的包，需在正式对外发布前补录其官方仓库许可原文。

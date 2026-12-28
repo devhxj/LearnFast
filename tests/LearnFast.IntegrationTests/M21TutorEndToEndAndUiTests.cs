@@ -27,7 +27,7 @@ using Xunit;
 
 namespace LearnFast.IntegrationTests;
 
-public sealed class M21TutorEndToEndAndUiTests
+public sealed partial class M21TutorEndToEndAndUiTests
 {
     private static readonly DateTimeOffset BaseNow = new(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);
 
@@ -210,16 +210,14 @@ public sealed class M21TutorEndToEndAndUiTests
                 ]
             }, cancellationToken: ct);
 
-            var recorder = new ScriptedTutorFakeChatClient(supportsTools: true);
+            var recorder = new FakeChatClient([
+                FakeChatTurn.ToolCall("propose", "propose_memory", new Dictionary<string, object?>
+                    { ["payload_json"] = """{"layer":"preference","content":"请先列出结论再解释步骤。"}""" }),
+                FakeChatTurn.Text("请确认这条学习偏好。")
+            ]);
             var grading = new GradingEngine();
             var runner = new TutorRoleRunner(() => recorder, grading);
-            var tutor = new TutorService(
-                repo,
-                retrieval,
-                memRepo,
-                convRepo,
-                runner,
-                grading,
+            var tutor = new TutorService(repo, retrieval, memRepo, convRepo, runner, grading,
                 () => new CapabilityProfile { SupportsTools = true, ContextWindowTokens = 8192 });
 
             var preview = await tutor.PreviewMemorySelectionAsync(manifest.Id, "t01", BaseNow, cancellationToken: ct);
@@ -297,7 +295,7 @@ public sealed class M21TutorEndToEndAndUiTests
             {
                 ConversationId = "conv-ex1",
                 CourseId = manifest.Id,
-                UserPrompt = "请给我出一道题巩固一下",
+                UserPrompt = "请给我出一道题巩固一下", RequestExercise = true,
                 ActiveTopicId = "t01"
             }, BaseNow, ct);
             var apr1 = Assert.Single(turn1.PendingApprovals);
@@ -306,17 +304,14 @@ public sealed class M21TutorEndToEndAndUiTests
             Assert.NotNull(ok.CommittedSha);
 
             var topicAfter = await repo.LoadTopicAsync(manifest.Id, "t01", ct);
-            Assert.Contains(topicAfter!.Exercises, e => e.Id == "e_tutor_01");
+            Assert.NotNull(turn1.ProposedExercise);
+            Assert.Contains(topicAfter!.Exercises, e => e.Id == turn1.ProposedExercise.Id && e.Prompt == turn1.ProposedExercise.Prompt);
 
             // 2. 过期审批默认拒绝
-            var turn2 = await tutor.SendTurnAsync(new TutorTurnRequestPayload
-            {
-                ConversationId = "conv-ex2",
-                CourseId = manifest.Id,
-                UserPrompt = "请给我记住一条学习偏好",
-                ActiveTopicId = "t01"
-            }, BaseNow, ct);
-            var apr2 = Assert.Single(turn2.PendingApprovals);
+            var apr2 = await tutor.RequestChangeAsync(manifest.Id,
+                new TutorChangeRequest.Memory(LearnFastDomainConstants.MemoryLayers.Preference, "先给定义，再给例子。"),
+                false, BaseNow, ct);
+            Assert.NotNull(apr2);
             var expired = await tutor.ResolveApprovalAsync(apr2.ApprovalId, approved: true, doubleConfirmed: false, BaseNow.AddMinutes(3), ct);
             Assert.False(expired.Succeeded);
             Assert.Equal(LearnFastDomainConstants.ApprovalStatuses.Expired, expired.Status);
@@ -326,10 +321,11 @@ public sealed class M21TutorEndToEndAndUiTests
             {
                 ConversationId = "conv-ex3",
                 CourseId = manifest.Id,
-                UserPrompt = "再出一道题",
+                UserPrompt = "再出一道题", RequestExercise = true,
                 ActiveTopicId = "t01"
             }, BaseNow, ct);
             var apr3 = Assert.Single(turn3.PendingApprovals);
+            Assert.NotEqual(turn1.ProposedExercise.Id, apr3.Exercise?.Id);
             var currentTopic = await repo.LoadTopicAsync(manifest.Id, "t01", ct);
             var modifiedLessons = currentTopic!.Lessons.Select((l, i) => i == 0 ? l with { Title = l.Title + " (并发修改)" } : l).ToList();
             await repo.SaveTopicAsync(manifest.Id, currentTopic with { Lessons = modifiedLessons }, cancellationToken: ct);
@@ -353,7 +349,8 @@ public sealed class M21TutorEndToEndAndUiTests
     [InlineData(TutorPanelMode.MemoryPreview, "warm_paper")]
     public void HeadlessRendersTutorViewAcrossModesAndThemes(TutorPanelMode mode, string themeMode)
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast M2.1 Tutor", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();

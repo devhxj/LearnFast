@@ -15,6 +15,36 @@ public sealed class Fsrs6OfficialParityTests
 {
     private static readonly DateTimeOffset BaseUtc = new(2026, 12, 25, 8, 0, 0, TimeSpan.Zero);
 
+    /// <summary>独立数值基准取自 py-fsrs 的 test_review_card 和 test_memo_state，不用被测实现生成期望值。</summary>
+    [Theory]
+    [InlineData("review_when_due")]
+    [InlineData("review_at_offsets")]
+    public void UpstreamSequencesMatchWithFuzzingDisabled(string scenario)
+    {
+        using var stream = typeof(Fsrs6OfficialParityTests).Assembly.GetManifestResourceStream("fsrs6.json")!;
+        using var doc = JsonDocument.Parse(stream);
+        var test = doc.RootElement.GetProperty(scenario);
+        var now = doc.RootElement.GetProperty("start_utc").GetDateTimeOffset();
+        var card = new FsrsCardStatePayload { CardId = "a", DueUtc = now };
+        var scheduler = new Fsrs6Scheduler();
+        var offsets = test.TryGetProperty("elapsed_days", out var days);
+        var intervals = new List<int>();
+        foreach (var rating in test.GetProperty("ratings").EnumerateArray())
+        {
+            now = offsets ? now.AddDays(days[intervals.Count].GetInt32()) : card.DueUtc;
+            (card, _) = scheduler.Review(card, rating.GetInt32(), now, $"r{intervals.Count}");
+            intervals.Add((card.DueUtc - now).Days);
+        }
+        if (!offsets)
+            Assert.Equal(test.GetProperty("interval_days").EnumerateArray().Select(n => n.GetInt32()), intervals);
+        else
+        {
+            var tolerance = test.GetProperty("absolute_tolerance").GetDouble();
+            Assert.Equal(test.GetProperty("final_stability").GetDouble(), card.Stability, tolerance);
+            Assert.Equal(test.GetProperty("final_difficulty").GetDouble(), card.Difficulty, tolerance);
+        }
+    }
+
     // open-spaced-repetition FSRS-6 公开默认 21 参数（逐位核对）
     private static readonly double[] SpecWeights =
     [
@@ -48,7 +78,7 @@ public sealed class Fsrs6OfficialParityTests
         var fresh = new FsrsCardStatePayload { CardId = "k0", DueUtc = BaseUtc };
 
         var (next, _) = scheduler.Review(fresh, rating, BaseUtc, $"init-{rating}");
-        var expectedS = Math.Max(0.1, w[rating - 1]);
+        var expectedS = Math.Max(0.001, w[rating - 1]);
         var expectedD = Math.Clamp(w[4] - Math.Exp(w[5] * (rating - 1)) + 1.0, 1.0, 10.0);
 
         Assert.Equal(expectedS, next.Stability, precision: 10);
@@ -97,7 +127,7 @@ public sealed class Fsrs6OfficialParityTests
     {
         var w = SpecWeights;
         var scheduler = new Fsrs6Scheduler(w);
-        var d0 = Math.Clamp(w[4] - Math.Exp(w[5] * (4 - 1)) + 1.0, 1.0, 10.0);
+        var d0 = w[4] - Math.Exp(w[5] * (4 - 1)) + 1.0;
         var card = new FsrsCardStatePayload
         {
             CardId = "k2",
@@ -115,15 +145,15 @@ public sealed class Fsrs6OfficialParityTests
         // 同日复习（间隔 2 小时 < 1 天）
         var (sameDayNext, _) = scheduler.Review(card, rating, BaseUtc.AddHours(2), $"sd-{rating}");
         var mult = Math.Exp(w[17] * (rating - 3 + w[18])) * Math.Pow(card.Stability, -w[19]);
-        if (rating >= 3)
+        if (rating >= 2)
         {
             mult = Math.Max(1.0, mult);
         }
 
-        var expectedSameDayS = Math.Max(0.01, card.Stability * mult);
+        var expectedSameDayS = Math.Max(0.001, card.Stability * mult);
         Assert.Equal(expectedSameDayS, sameDayNext.Stability, precision: 10);
         Assert.Equal(expectedD, sameDayNext.Difficulty, precision: 10);
-        if (rating >= 3)
+        if (rating >= 2)
         {
             Assert.True(sameDayNext.Stability >= card.Stability);
         }
@@ -132,10 +162,10 @@ public sealed class Fsrs6OfficialParityTests
         var crossTime = BaseUtc.AddDays(10);
         var r = scheduler.Retrievability(card, crossTime);
         var (crossNext, _) = scheduler.Review(card, rating, crossTime, $"cd-{rating}");
-        var forgetCap = Math.Max(0.01, Math.Min(card.Stability, card.Stability / Math.Exp(w[17] * w[18])));
+        var forgetCap = Math.Max(0.001, Math.Min(card.Stability, card.Stability / Math.Exp(w[17] * w[18])));
         var expectedCrossS = rating == 1
-            ? Math.Clamp(w[11] * Math.Pow(expectedD, -w[12]) * (Math.Pow(card.Stability + 1.0, w[13]) - 1.0) * Math.Exp(w[14] * (1.0 - r)), 0.01, forgetCap)
-            : Math.Max(0.01, card.Stability * (1.0 + Math.Exp(w[8]) * (11.0 - expectedD) * Math.Pow(card.Stability, -w[9]) * (Math.Exp(w[10] * (1.0 - r)) - 1.0) * (rating == 2 ? w[15] : 1.0) * (rating == 4 ? w[16] : 1.0)));
+            ? Math.Clamp(w[11] * Math.Pow(card.Difficulty, -w[12]) * (Math.Pow(card.Stability + 1.0, w[13]) - 1.0) * Math.Exp(w[14] * (1.0 - r)), 0.001, forgetCap)
+            : Math.Max(0.001, card.Stability * (1.0 + Math.Exp(w[8]) * (11.0 - card.Difficulty) * Math.Pow(card.Stability, -w[9]) * (Math.Exp(w[10] * (1.0 - r)) - 1.0) * (rating == 2 ? w[15] : 1.0) * (rating == 4 ? w[16] : 1.0)));
 
         Assert.Equal(expectedCrossS, crossNext.Stability, precision: 10);
         Assert.Equal(expectedD, crossNext.Difficulty, precision: 10);
@@ -238,7 +268,7 @@ public sealed class Fsrs6OfficialParityTests
         var (s4, _) = scheduler.Review(s3, 1, t4, "m4");
         Assert.Equal("relearning", s4.State);
         Assert.Equal(1, s4.Lapses);
-        Assert.InRange(s4.Stability, 0.01, s3.Stability);
+        Assert.InRange(s4.Stability, 0.001, s3.Stability);
 
         // 5) Relearning -> Easy (graduates back to review)
         var t5 = t4.AddMinutes(10);

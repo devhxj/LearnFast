@@ -12,6 +12,28 @@ public static class LearnFastDomainConstants
     public const int CurrentConfigSchemaVersion = 1;
     public const int CurrentMemorySchemaVersion = 1;
 
+    /// <summary>本地 OCR 模式。照片展平会改变几何形状，只有用户显式选择该模式才执行。</summary>
+    public static class OcrModes
+    {
+        public const string Fast = "fast";
+        public const string Document = "document";
+        public const string Photo = "photo";
+    }
+
+    /// <summary>课程生成任务清单和大纲规划协议使用的规模标识。</summary>
+    public static class CourseScales
+    {
+        public const string Compact = "compact";
+        public const string Standard = "standard";
+        public const string Deep = "deep";
+    }
+
+    /// <summary>有分歧的题目留在题库中等待裁决，不能被练习或考试抽中。</summary>
+    public static class ExerciseReviewStatuses
+    {
+        public const string Disputed = "disputed";
+    }
+
     /// <summary>界面支持的默认区域语言标识（BCP-47，中日韩英与跟随系统）。</summary>
     public static class UiLocales
     {
@@ -133,6 +155,8 @@ public static class LearnFastDomainConstants
         public const string Audio = "audio";
         public const string Subtitle = "subtitle";
         public const string TopicSeed = "topic_seed";
+        public const string Text = "text";
+        public const string Web = "web";
         public const string Flashcards = "flashcards";
         public const string LmsFile = "lms_file";
     }
@@ -173,15 +197,31 @@ public static class LearnFastDomainConstants
         public const string WrongForm = "wrong_form";
     }
 
-    /// <summary>做熟运行或单角色任务的结束原因（前四项不属于异常）。</summary>
+    /// <summary>课程生成阶段。按当前波次的最高优先级工作推进，主题并行时可以从装配回到写作。</summary>
+    public static class CookStages
+    {
+        public const string Plan = "plan";
+        public const string Write = "write";
+        public const string Review = "review";
+        public const string Assemble = "assemble";
+        public const string FinalizeCourse = "finalize";
+        public const string Completed = "completed";
+    }
+
+    /// <summary>课程生成任务或单角色任务的结束原因。</summary>
     public static class RunEndReasons
     {
         public const string Completed = "completed";
+        public const string AwaitingOutlineApproval = "awaiting_outline_approval";
+        public const string Paused = "paused";
         public const string MaxIterations = "max_iterations";
         public const string Timeout = "timeout";
         public const string Cancelled = "cancelled";
         public const string RateLimited = "rate_limited";
         public const string Failed = "failed";
+
+        /// <summary>已定稿或用户明确取消的运行不显示续跑入口。异常退出留下的 running 记录仍可恢复。</summary>
+        public static bool IsTerminal(string? reason) => reason is Completed or Cancelled;
     }
 
     /// <summary>模型单价来源分类。</summary>
@@ -198,6 +238,7 @@ public static class LearnFastDomainConstants
     {
         public const string Builtin = "builtin";
         public const string Primitives = "primitives";
+        public const string Mermaid = "mermaid";
         public const string Svg = "svg";
         public const string Image = "image";
     }
@@ -214,6 +255,9 @@ public static class LearnFastDomainConstants
         public const string CookCancelled = "cook:cancelled";
         public const string CookFailed = "cook:failed";
         public const string CookCompleted = "cook:completed";
+        /// <summary>使用 CookStageEventPayload 的频道。实时订阅和历史回放应消费同一集合。</summary>
+        public static IReadOnlyList<string> CookStageChannels { get; } = Array.AsReadOnly<string>(
+            [CookStarted, CookResumed, CookStage, CookApprovalRequired, CookPaused, CookCancelled, CookFailed, CookCompleted]);
         public const string IngestProgress = "ingest:progress";
         public const string IndexProgress = "index:progress";
 
@@ -250,6 +294,13 @@ public static class LearnFastDomainConstants
         public const string DiagramLabeling = "diagram_labeling";
         public const string CurvePrediction = "curve_prediction";
         public const string OpenEnded = "open_ended";
+
+        /// <summary>题型协议的可选值，供样卷结构约束、工具提示和题型选择共用。</summary>
+        public static IReadOnlyList<string> All { get; } = Array.AsReadOnly(new[]
+        {
+            SingleChoice, MultiChoice, TrueFalse, ShortAnswer, Numeric, Expression,
+            Ordering, Matching, DiagramLabeling, CurvePrediction, OpenEnded
+        });
     }
 
     /// <summary>水彩动画动作词。</summary>
@@ -262,5 +313,6 @@ public static class LearnFastDomainConstants
         public const string Glow = "glow";
         public const string Flow = "flow";
         public const string Still = "still";
+        public static bool IsKnown(string action) => action is Rise or Fall or Grow or Spin or Glow or Flow or Still;
     }
 }

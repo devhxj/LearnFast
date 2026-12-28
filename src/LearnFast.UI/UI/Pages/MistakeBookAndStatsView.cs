@@ -15,7 +15,9 @@ public sealed partial class MistakeBookView : Component
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public string? TopicFilter { get; init; }
+    public IReadOnlyList<LearnFast.Contracts.Course.TopicSummaryPayload> Topics { get; init; } = [];
     public Action<string>? OnRetryExercise { get; init; }
+    public Action? OnRetryDue { get; init; }
     public Action<string?>? OnChangeTopicFilter { get; init; }
 
     protected override Node Build()
@@ -28,6 +30,19 @@ public sealed partial class MistakeBookView : Component
         var visible = string.IsNullOrWhiteSpace(TopicFilter)
             ? Mistakes
             : Mistakes.Where(m => string.Equals(m.TopicId, TopicFilter, StringComparison.Ordinal)).ToList();
+        var names = Topics.ToDictionary(t => t.Id, t => t.Title, StringComparer.Ordinal);
+        var filters = new Div { Style = "display:flex; flex-direction:row; flex-wrap:wrap; gap:8px;" };
+        if (OnChangeTopicFilter is not null && (Mistakes.Count > 0 || TopicFilter is not null))
+        {
+            filters.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("mistakes.all"),
+                TopicFilter is null ? UiButtonVariant.Primary : UiButtonVariant.Secondary, () => OnChangeTopicFilter(null), compact: true));
+            foreach (var topic in Mistakes.Select(m => m.TopicId).Distinct(StringComparer.Ordinal))
+                filters.Children.Add(UiPrimitives.Button(p, layout, names.GetValueOrDefault(topic, topic),
+                    TopicFilter == topic ? UiButtonVariant.Primary : UiButtonVariant.Secondary, () => OnChangeTopicFilter(topic), compact: true));
+        }
+        if (OnRetryDue is not null && visible.Any(m => m.IsDue))
+            filters.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("mistakes.retry_due"), UiButtonVariant.Success, OnRetryDue));
+        if (filters.Children.Count > 0) root.Children.Add(filters);
 
         if (visible.Count == 0)
         {
@@ -43,7 +58,7 @@ public sealed partial class MistakeBookView : Component
                 p,
                 layout,
                 UiPrimitives.CleanInlineMarkdown(item.PromptPreview),
-                AppStrings.Format("mistakes.entry_meta", item.TopicId, item.StageIndex + 1, item.IntervalDays, item.WrongCount),
+                AppStrings.Format("mistakes.entry_meta", names.GetValueOrDefault(item.TopicId, item.TopicId), item.StageIndex + 1, item.IntervalDays, item.WrongCount),
                 new Div
                 {
                     Style = "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0;",

@@ -109,7 +109,8 @@ public sealed partial class Phase3AndI18nHardeningTests
     [InlineData("en", "warm_paper")]
     public void HeadlessRendersPhase3WorkspaceAcrossCjkEnLocales(string locale, string themeMode)
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast Phase 3", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();

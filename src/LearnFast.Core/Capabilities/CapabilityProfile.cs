@@ -4,7 +4,7 @@ namespace LearnFast.Core.Capabilities;
 /// 汇总当前可用的本地能力、文本模型子能力与增强模型开关，作为全局能力与降级决策的单一事实来源。
 /// </summary>
 /// <remarks>
-/// 做熟运行启动时读取一份不可变快照；运行期间若能力快照变化，编排器应暂停并提示用户确认。
+/// 开始生成课程时读取一份不可变快照；运行期间若能力快照变化，编排器应暂停并提示用户确认。
 /// </remarks>
 public sealed record CapabilityProfile
 {
@@ -16,6 +16,8 @@ public sealed record CapabilityProfile
     public bool RerankAvailable { get; init; }
     public bool VisionAvailable { get; init; }
     public bool ImageGenerationAvailable { get; init; }
+    /// <summary>写作工具可在本机复核已确认的页图。独立于是否启用在线视觉模型。</summary>
+    public bool LocalOcrAvailable { get; init; }
     public bool LocalAsrAvailable { get; init; }
     public bool OnlineAsrAvailable { get; init; }
     public bool LocalTtsAvailable { get; init; }

@@ -120,7 +120,8 @@ public sealed class CourseSearchIndex : IDisposable
         string chunkerVersion,
         string sourcesFingerprint,
         string embeddingModel = "none",
-        bool simulateFailureBeforeCommit = false)
+        bool simulateFailureBeforeCommit = false,
+        string? embeddingProfile = null)
     {
         using var tx = _connection.BeginTransaction();
         try
@@ -244,6 +245,7 @@ public sealed class CourseSearchIndex : IDisposable
             UpsertMeta("chunker_version", chunkerVersion, tx);
             UpsertMeta("sources_fingerprint", sourcesFingerprint, tx);
             UpsertMeta("embedding_model", embeddingModel, tx);
+            UpsertMeta("embedding_profile", embeddingProfile ?? "", tx);
             UpsertMeta("embedding_dim", _embeddingDim.ToString(System.Globalization.CultureInfo.InvariantCulture), tx);
             UpsertMeta("built_at_utc", DateTimeOffset.UtcNow.ToString("O"), tx);
 

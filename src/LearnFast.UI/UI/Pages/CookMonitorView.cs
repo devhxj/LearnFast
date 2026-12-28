@@ -5,23 +5,28 @@ using LearnFast.App.UI.Illustrations;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Core.Layout;
+using Stages = LearnFast.Contracts.LearnFastDomainConstants.CookStages;
+using EndReasons = LearnFast.Contracts.LearnFastDomainConstants.RunEndReasons;
 
 namespace LearnFast.App.UI.Pages;
 
 /// <summary>
-/// 双泳道做熟监控面板（套色版画课表风格）：5 列等宽阶段进度条、友好中文状态标签、对称课/练双泳道与整齐并发步进。
+/// 双泳道课程生成进度（套色版画课表风格）：5 列等宽阶段进度条、友好中文状态标签、对称课/练双泳道与整齐并发步进。
 /// </summary>
 public sealed partial class CookMonitorView : Component
 {
     public required CookPanelState PanelState { get; init; }
     public required ThemePalette Palette { get; init; }
-    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
-    public Action<string>? OnLearnTopicNow { get; init; }
+    /// <summary>同一课程生成任务的事件版本。订阅回调捕获本次面板，随属性一起更新。</summary>
+    public int Revision { get; set; }
+    public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
+    public Action<string>? OnLearnTopicNow { get; set; }
     public Action? OnPause { get; init; }
-    public Action? OnResume { get; init; }
+    public Action? OnResume { get; set; }
+    public Action? OnReviewOutline { get; init; }
     public Action? OnCancel { get; init; }
-    public Action<int>? OnChangeConcurrency { get; init; }
-    public Action<string>? OnResolvePending { get; init; }
+    public Action<int>? OnChangeConcurrency { get; set; }
+    public Action<string>? OnResolvePending { get; set; }
 
     protected override Node Build()
     {
@@ -29,7 +34,7 @@ public sealed partial class CookMonitorView : Component
         var layout = Layout;
         var root = new Div { Style = $"display: flex; flex-direction: column; gap: {layout.SectionGapPx + 2}px; width: 100%;" };
 
-        var costText = PanelState.HasUnknownPriceUsage || PanelState.KnownCostSpent is null
+        var costText = PanelState.KnownCostSpent is null
             ? AppStrings.Get("cook.cost_unknown")
             : AppStrings.Format("cook.cost_label", $"{PanelState.KnownCostSpent:F4}");
 
@@ -42,7 +47,23 @@ public sealed partial class CookMonitorView : Component
 
         root.Children.Add(UiPrimitives.PageHeader(p, layout, AppStrings.Get("cook.title"), summaryText, leadingIcon: UiIconKind.WaveChart, iconTone: UiTone.Success));
         root.Children.Add(BuildStageStrip(p, layout));
-        root.Children.Add(BuildControlsBar(p, layout));
+        if (PanelState.EndReason is { } reason)
+        {
+            var message = reason switch
+            {
+                EndReasons.Completed => AppStrings.Get("cook.finished"),
+                EndReasons.Cancelled => AppStrings.Get("cook.cancelled"),
+                EndReasons.AwaitingOutlineApproval => AppStrings.Get("outline.title"),
+                EndReasons.RateLimited => AppStrings.Get("cook.rate_limited"),
+                EndReasons.Paused => AppStrings.Get("cook.paused"),
+                _ => AppStrings.Get("cook.interrupted")
+            };
+            if (PanelState.CanResume && !string.IsNullOrWhiteSpace(PanelState.PauseReason))
+                message += " " + PanelState.PauseReason;
+            root.Children.Add(UiPrimitives.AlertBanner(p, message, reason == EndReasons.Completed ? UiTone.Success : UiTone.Info));
+        }
+        if (PanelState.IsStopping) root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("cook.stopping"), UiTone.Info));
+        else if (!PanelState.IsTerminal) root.Children.Add(BuildControlsBar(p, layout));
         root.Children.Add(BuildTopicLanes(p, layout));
         root.Children.Add(BuildPendingReviewSection(p, layout));
         return root;
@@ -52,19 +73,20 @@ public sealed partial class CookMonitorView : Component
     {
         (string Key, string StepNo, string Label)[] stages =
         [
-            ("plan", "01", AppStrings.Get("cook.stage.plan")),
-            ("write", "02", AppStrings.Get("cook.stage.write")),
-            ("review", "03", AppStrings.Get("cook.stage.review")),
-            ("assemble", "04", AppStrings.Get("cook.stage.assemble")),
-            ("completed", "05", AppStrings.Get("cook.stage.finalize"))
+            (Stages.Plan, "01", AppStrings.Get("cook.stage.plan")),
+            (Stages.Write, "02", AppStrings.Get("cook.stage.write")),
+            (Stages.Review, "03", AppStrings.Get("cook.stage.review")),
+            (Stages.Assemble, "04", AppStrings.Get("cook.stage.assemble")),
+            (Stages.FinalizeCourse, "05", AppStrings.Get("cook.stage.finalize"))
         ];
 
-        var activeIdx = Array.FindIndex(stages, s => string.Equals(s.Key, PanelState.CurrentStage, StringComparison.OrdinalIgnoreCase));
+        var activeIdx = PanelState.EndReason == EndReasons.Completed ? stages.Length
+            : Array.FindIndex(stages, s => s.Key == PanelState.CurrentStage);
         var nodes = new List<Node>(stages.Length);
         for (var i = 0; i < stages.Length; i++)
         {
             var (_, stepNo, label) = stages[i];
-            var isCur = i == activeIdx;
+            var isCur = i == activeIdx && PanelState.IsRunning;
             var isDone = activeIdx > i;
             var bg = isCur ? p.IndigoTint : isDone ? p.MossTint : p.CardGlass;
             var border = isCur ? UiPrimitives.SoftHexBorder(p.Indigo, 0.45) : isDone ? UiPrimitives.SoftHexBorder(p.Moss, 0.45) : p.BorderSoft;
@@ -73,7 +95,7 @@ public sealed partial class CookMonitorView : Component
             nodes.Add(new Div
             {
                 Class = "lf-interactive-card",
-                Style = $"height: {(layout.IsTouchLayout ? 44 : 42)}px; padding: 0 12px; border-radius: 12px; background-color: {bg}; backdrop-filter: blur(10px); border: 1px solid {border}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;",
+                Style = $"height: {(layout.IsTouchLayout ? 44 : 42)}px; padding: 0 12px; border-radius: 12px; background-color: {bg}; {p.BackdropBlur(10)} border: 1px solid {border}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;",
                 Children =
                 {
                     isDone
@@ -95,9 +117,15 @@ public sealed partial class CookMonitorView : Component
         };
 
         var left = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; align-items: center;" };
-        left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.pause"), UiButtonVariant.TintWarning, () => OnPause?.Invoke(), compact: true));
-        left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.resume"), UiButtonVariant.Success, () => OnResume?.Invoke(), compact: true, icon: UiIconKind.Play));
-        left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.cancel"), UiButtonVariant.TintDanger, () => OnCancel?.Invoke(), compact: true));
+        if (PanelState.IsRunning)
+        {
+            left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.pause"), UiButtonVariant.TintWarning, () => OnPause?.Invoke(), compact: true));
+            left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.cancel"), UiButtonVariant.TintDanger, () => OnCancel?.Invoke(), compact: true));
+        }
+        else if (PanelState.CanResume)
+            left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("cook.resume"), UiButtonVariant.Success, () => OnResume?.Invoke(), compact: true, icon: UiIconKind.Play));
+        else if (PanelState.EndReason == EndReasons.AwaitingOutlineApproval)
+            left.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("outline.title"), UiButtonVariant.Success, () => OnReviewOutline?.Invoke(), compact: true));
 
         var stepBtnH = UiDesignTokens.ButtonHeight(layout, compact: true);
         var stepper = new Div { Style = "display: flex; flex-direction: row; align-items: center; gap: 8px;" };
@@ -120,9 +148,15 @@ public sealed partial class CookMonitorView : Component
         foreach (var lane in PanelState.Lanes)
         {
             idx++;
+            var status = PanelState.EndReason switch
+            {
+                EndReasons.Cancelled => AppStrings.Get("status.cancelled"),
+                EndReasons.Paused or EndReasons.RateLimited => AppStrings.Get("status.paused"),
+                _ => UiPrimitives.LocalizeStatus(lane.TopicStatus)
+            };
             var headerRight = lane.IsReadyToLearn
                 ? UiPrimitives.Button(p, layout, AppStrings.Get("cook.learn_now"), UiButtonVariant.Success, () => OnLearnTopicNow?.Invoke(lane.TopicId), compact: true, icon: UiIconKind.Play)
-                : UiPrimitives.Badge(p, UiPrimitives.LocalizeStatus(lane.EndReason ?? lane.TopicStatus), UiTone.Neutral);
+                : UiPrimitives.Badge(p, status, UiTone.Neutral);
 
             var children = new List<Node>
             {
@@ -163,7 +197,7 @@ public sealed partial class CookMonitorView : Component
                     p,
                     layout,
                     item.ItemId,
-                    item.Reason,
+                    UiPrimitives.LocalizeStatus(item.Reason),
                     UiPrimitives.Button(p, layout, AppStrings.Get("cook.mark_resolved"), UiButtonVariant.Secondary, () => OnResolvePending?.Invoke(item.ItemId), compact: true)))
                 .ToList();
             children.Add(UiPrimitives.HairlineList(p, rows));

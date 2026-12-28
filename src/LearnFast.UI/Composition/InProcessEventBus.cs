@@ -101,7 +101,7 @@ public sealed class InProcessEventBus : IBridgeEventSink
                 }
                 catch
                 {
-                    // 单个界面订阅者异常不得阻断同频道其余监听者或后台做熟状态机。
+                    // 单个界面订阅者异常不得阻断同频道其余监听者或后台课程生成状态机。
                 }
             }
         }

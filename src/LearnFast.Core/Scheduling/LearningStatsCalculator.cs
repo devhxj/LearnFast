@@ -2,6 +2,7 @@ using System.Globalization;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Learning;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Calendar;
 
 namespace LearnFast.Core.Scheduling;
 
@@ -10,6 +11,22 @@ namespace LearnFast.Core.Scheduling;
 /// </summary>
 public static class LearningStatsCalculator
 {
+    /// <summary>合并当天的多门课时长。连续天数按有活动的日期去重，正确率按题量加权。</summary>
+    public static LibraryStudySummary SummarizeToday(IReadOnlyList<CoursePlanInput> courses, string localDate)
+    {
+        long elapsed = 0, correct = 0, attempts = 0;
+        foreach (var course in courses)
+        {
+            var progress = course.Progress;
+            elapsed += Math.Max(0, progress.DailyStudySeconds.GetValueOrDefault(localDate));
+            var count = Math.Max(0, progress.TotalAttempts);
+            attempts += count;
+            correct += Math.Clamp(progress.CorrectAttempts, 0, count);
+        }
+        var streak = ComputeStreak(localDate, date => courses.Any(c => c.Progress.DailyStudySeconds.GetValueOrDefault(date) > 0));
+        return new(elapsed, streak, attempts == 0 ? null : (double)correct / attempts);
+    }
+
     public static LearningStatsPayload Compute(
         CourseManifestPayload manifest,
         ProgressPayload progress,
@@ -24,8 +41,8 @@ public static class LearningStatsCalculator
         ArgumentNullException.ThrowIfNull(progress);
         ArgumentNullException.ThrowIfNull(masteryCalculator);
 
-        var totalSeconds = progress.DailyStudySeconds.Values.Sum(v => Math.Max(0, v));
-        var streak = ComputeStreak(progress.DailyStudySeconds, todayLocalDate);
+        var totalSeconds = (int)Math.Min(int.MaxValue, progress.DailyStudySeconds.Values.Sum(v => (long)Math.Max(0, v)));
+        var streak = ComputeStreak(todayLocalDate, date => progress.DailyStudySeconds.GetValueOrDefault(date) > 0);
         var accuracy = totalAttempts > 0 ? Math.Clamp((double)correctAttempts / totalAttempts, 0.0, 1.0) : 0.0;
 
         var topicStats = manifest.Topics.Select(t =>
@@ -68,33 +85,18 @@ public static class LearningStatsCalculator
             heatmap);
     }
 
-    private static int ComputeStreak(IReadOnlyDictionary<string, int> dailySeconds, string todayLocalDate)
+    private static int ComputeStreak(string todayLocalDate, Func<string, bool> hasActivity)
     {
-        if (!DateOnly.TryParseExact(todayLocalDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var today))
-        {
-            return 0;
-        }
-
-        var cursor = today;
-        if (!HasActivity(dailySeconds, cursor))
-        {
-            cursor = cursor.AddDays(-1);
-            if (!HasActivity(dailySeconds, cursor))
-            {
-                return 0;
-            }
-        }
-
+        if (StudyDate.Parse(todayLocalDate) is not { } today) return 0;
+        // 今天尚未开始时，昨天延续下来的记录仍在。按日序号递减也兼容最小可表示日期。
+        var day = today.DayNumber;
+        if (!hasActivity(todayLocalDate)) day--;
         var streak = 0;
-        while (HasActivity(dailySeconds, cursor))
+        while (day >= 0 && hasActivity(StudyDate.Write(DateOnly.FromDayNumber(day))))
         {
             streak++;
-            cursor = cursor.AddDays(-1);
+            day--;
         }
-
         return streak;
     }
-
-    private static bool HasActivity(IReadOnlyDictionary<string, int> map, DateOnly day) =>
-        map.TryGetValue(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), out var secs) && secs > 0;
 }

@@ -8,6 +8,27 @@ public static class WavePcmReader
 {
     public static Stream Open(Stream source)
     {
+        var (frames, rate, channels) = ReadFormat(source);
+        return new SampleStream(source, frames, rate, channels);
+    }
+
+    /// <summary>读取旁白时长后恢复流位置。非 PCM16 的供应商音频继续交给平台播放器，动画采用字符时长。</summary>
+    public static double? DurationSeconds(Stream source)
+    {
+        if (!source.CanSeek || !source.CanRead) return null;
+        var position = source.Position;
+        try
+        {
+            source.Position = 0;
+            var (frames, rate, _) = ReadFormat(source);
+            return frames / (double)rate;
+        }
+        catch (Exception error) when (error is InvalidDataException or EndOfStreamException) { return null; }
+        finally { source.Position = position; }
+    }
+
+    private static (long Frames, int Rate, int Channels) ReadFormat(Stream source)
+    {
         using var reader = new BinaryReader(source, Encoding.ASCII, leaveOpen: true);
         if (reader.ReadUInt32() != 0x46464952) throw new InvalidDataException("RIFF");
         var end = reader.ReadUInt32() + 8L;
@@ -29,7 +50,7 @@ public static class WavePcmReader
                     throw new InvalidDataException("PCM16");
             }
             if (id == 0x61746164 && channels > 0 && size > 0 && size % (channels * 2) == 0)
-                return new SampleStream(reader.BaseStream, size / (2L * channels), rate, channels);
+                return (size / (2L * channels), rate, channels);
             source.Position = next + (size & 1);
         }
         throw new InvalidDataException("WAVE data");

@@ -35,12 +35,12 @@
 ### 二、桌面交互打磨
 
 - **真实输入控件与流式刷新**：
-  - [TutorView.cs](../../src/LearnFast.App/UI/Pages/TutorView.cs) 与 [TutorPageState.cs](../../src/LearnFast.App/State/TutorPageState.cs)：接入 `AwAUI.UI.TextArea` 多行提问框与 `Input` 旁问摘录框，新增 `BeginStreaming` / `AppendStreamingToken` 流式输出卡片。
-  - [TodayAndSearchView.cs](../../src/LearnFast.App/UI/Pages/TodayAndSearchView.cs)：`GlobalSearchView` 接入 `AwAUI.UI.Input` 搜索框。
-  - [CourseHistoryAndEditView.cs](../../src/LearnFast.App/UI/Pages/CourseHistoryAndEditView.cs)：新增增量改课与只读版本历史面板（多行 `TextArea`、显式操作选择、红绿差异预览、审批/放弃/三方合并撤销、提交历史与差异查看）。
+  - [TutorView.cs](../../src/LearnFast.UI/UI/Pages/TutorView.cs) 与 [TutorPageState.cs](../../src/LearnFast.UI/State/TutorPageState.cs)：接入 `AwAUI.UI.TextArea` 多行提问框与 `Input` 旁问摘录框，新增 `BeginStreaming` / `AppendStreamingToken` 流式输出卡片。
+  - [TodayAndSearchView.cs](../../src/LearnFast.UI/UI/Pages/TodayAndSearchView.cs)：`GlobalSearchView` 接入 `AwAUI.UI.Input` 搜索框。
+  - [CourseHistoryAndEditView.cs](../../src/LearnFast.UI/UI/Pages/CourseHistoryAndEditView.cs)：新增增量改课与只读版本历史面板（多行 `TextArea`、显式操作选择、红绿差异预览、审批/放弃/三方合并撤销、提交历史与差异查看）。
 - **学习页侧栏联动与全局快捷键**：
-  - [StudyView.cs](../../src/LearnFast.App/UI/Pages/StudyView.cs)：增加顶部导师切换与每块「临时旁问」入口，展开右侧嵌入式导师/旁问栏。
-  - [MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)：绑定 `OnKeyDown` 与 `HandleShortcut`（`Ctrl/⌘+1..5`、`Ctrl/⌘+K`、`Ctrl/⌘+N`、`Ctrl/⌘+,` 及复习页单键 `Space`/`1..4`/`Z`），IME 组字（`IsComposing`）及文本框聚焦时自动退让不抢键；[DesktopAppRuntime.cs](../../src/LearnFast.App/Composition/DesktopAppRuntime.cs) 接线 `CourseEdits`。
+  - [StudyView.cs](../../src/LearnFast.UI/UI/Pages/StudyView.cs)：增加顶部导师切换与每块「临时旁问」入口，展开右侧嵌入式导师/旁问栏。
+  - [MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)：绑定 `OnKeyDown` 与 `HandleShortcut`（`Ctrl/⌘+1..5`、`Ctrl/⌘+K`、`Ctrl/⌘+N`、`Ctrl/⌘+,` 及复习页单键 `Space`/`1..4`/`Z`），IME 组字（`IsComposing`）及文本框聚焦时自动退让不抢键；[DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs) 接线 `CourseEdits`。
 
 ### 三、自动化测试
 

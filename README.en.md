@@ -79,6 +79,8 @@ Designed around **modern Chinese watermark woodblock prints and serene open-canv
 
 ## Quick Start
 
+The features above describe `main`. If the signed December 27 release flickers or freezes while scrolling, use the [source build](#from-source) for the Linux display fixes. The [development report](docs/verification/linux-development-2026-12-28.md) lists changes since v0.1.0.
+
 Download the Linux x64 archive, checksums and signature from the [GitHub release](https://github.com/devhxj/LearnFast/releases/tag/v0.1.0). The Ubuntu 24.04 build runs without a separate .NET installation. [Verify the signature](docs/verification/linux-0.1.0.md#验证下载包) before extracting it.
 
 ```bash
@@ -110,6 +112,7 @@ dotnet run --project src/LearnFast.App
 - **First launch** opens a setup wizard to pick a data folder, configure a text model and dictation settings, and load a built-in sample course.
 - **Try it without an API key.** Set `LEARNFAST_FAKE_AI=1` to switch the entire app to a built-in simulated model so you can explore the full flow offline.
 - **Useful CLI flags** include `--software` (force software rendering), `--smoke-test` (windowless self-check exiting `0` on pass), and `--ingest-worker` (internal reader subprocess).
+- **Desktop diagnostics** include `--trace-frames` for page changes and `--trace-timings` for frame construction, layout, paint and rasterization. Software rendering reduces background motion by default. After installing local speech models, run `./LearnFast --speech-test` to check the worker.
 
 ### NativeAOT Publish and Self-Check
 
@@ -125,9 +128,9 @@ artifacts/dist-linux-x64/LearnFast --smoke-test
 
 ## Current Status
 
-The local Ubuntu build passed across all nine projects with zero warnings and errors. All 284 tests passed (128 unit and 156 integration). The Linux NativeAOT package includes an isolated speech process and seven offline application checks. See the [Linux verification report](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
+On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 688 tests passed (183 unit and 505 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
 
-Local checks cover X11 windows, shortcuts, file selection, a temporary keyring and a virtual audio device. Ubuntu CI ran retrieval, speech recognition and synthesis with real weights. Microphone accuracy, real scanned documents, Wayland, camera hardware, school accounts, paid APIs and a 200-page paid course run remain unverified. The reports below describe individual milestones.
+Local checks cover isolated Wayland, XWayland and X11 windows, shortcuts, scrolling, file selection, a temporary keyring and virtual audio. Retrieval, speech recognition and synthesis ran with real model weights. Microphone accuracy, real scanned documents, camera hardware, school accounts, paid APIs and a 200-page paid course run remain unverified. The reports below describe individual milestones.
 
 ### Milestones and Verification Reports
 
@@ -139,14 +142,16 @@ Local checks cover X11 windows, shortcuts, file selection, a temporary keyring a
 | Phase 2, M2.2 | Incremental course edits, three-way merge undo, version history, multi-line inputs, global shortcuts | Complete | [M2.2](docs/verification/m2-2-report.md) |
 | Phase 2, M2.3–M2.4 | Mistake book, study stats, five new exercise types and templates, local read-aloud, offline transcription, enhancers, `.lfpack` sharing | Complete | [M2.3/M2.4](docs/verification/m2-3-m2-4-report.md) |
 | UI languages | 简体中文, 日本語, 한국어, English; all UI copy moved into language catalogs | Complete | [Localization](docs/verification/i18n-cjk-en-report.md) · [Catalog audit](docs/verification/m3-1-m3-2-report.md) |
-| Phase 3, M3.1–M3.2 | Read-only Moodle and Canvas sync, study calendar, note/exam export, CSV and Anki export, FSRS parameter fitting | Complete (real account testing pending) | [M3.1/M3.2](docs/verification/m3-1-m3-2-report.md) |
+| Phase 3, M3.1–M3.2 | Manual import from Moodle and Canvas via the system browser on Linux, study calendar, note/exam export, CSV and Anki export, FSRS parameter fitting | Complete (real account testing pending) | [M3.1/M3.2](docs/verification/m3-1-m3-2-report.md) |
 | Android and responsive layout | Phone, tablet, and desktop adaptive layouts; back stack, swipe review, background autosave; snapshot course history without LibGit2Sharp | Code complete (no Android workload installed, APK unbuilt) | [Android](docs/verification/android-responsive-report.md) |
 | CI and release packaging | GitHub Actions CI, AVX2 and no-AVX2 bundles, license manifest with embedded texts, localized diagnostics, native Windows file dialogs | Complete | [Automated checks](docs/verification/automated-completion-report.md) · [Offline hardening](docs/verification/offline-hardening-report.md) |
 | Full-repo review and hardening | Unified outbound URL validation, path sandboxing, concurrency and atomic-write fixes, performance work on critical paths | Complete | [Code review](docs/verification/code-review-and-optimization-report.md) |
-| Watermark woodblock UI & Arc motion | Dual-theme animated full-canvas art, frameless translucent xuan-paper layouts, original vector illustrations, and `AwA.Arc` spring/ambient motion | Complete (headless renders & live motion verified; live GPU window check pending) | [UI design](docs/verification/ui-alignment-redesign-report.md) |
+| Desktop UI and motion | Two illustrated themes, animated backgrounds, watercolor lessons and long document lists | Verified key frames and window scrolling with Intel GPU and software rendering | [UI design](docs/verification/ui-alignment-redesign-report.md) · [Linux measurements](docs/verification/linux-development-2026-12-28.md) |
 | Local models | Six model sets downloaded to `models/` and checksum-verified; embedding, reranking, and Silero VAD wired and verified with real weights | Retrieval, VAD and speech connected | [Local models](docs/verification/local-models-report.md) |
 
 ## Local Models
+
+On `main`, Settings lets you download models individually or import a local model directory. The installer checks the pinned revision and file hashes. The directory layout below also works for manual installation.
 
 > [!NOTE]
 > **Local BGE embedding (`bge-small-zh-v1.5-int8`), BGE reranking (`bge-reranker-base-int8`), and Silero VAD are now wired into the app and Settings UI.** Embedding and reranking stay off by default to preserve the G7 lexical FTS5 baseline, and can be switched on live in Settings whenever the local `models/` weights are present. The `speech/` directory includes a separate `sherpa-onnx` worker for Zipformer, SenseVoice and Kokoro. Place the model folders under `models/` in the data directory.
@@ -193,7 +198,7 @@ Project dependencies stay strictly one-way, moving along `Contracts ← Core ←
 | Component | Version | Role | License |
 |---|---|---|---|
 | .NET SDK | 11.0.101 | Runtime and NativeAOT | Toolchain |
-| AwAUI | 0.3.27 | Self-drawn UI, offscreen backend, SVG | MIT |
+| AwAUI | 0.3.28 | Self-drawn UI, offscreen backend, SVG | MIT |
 | AwA.Arc | 0.3.11 | Markdown, Mermaid, formulas | MIT |
 | RaTeX | 1.0.0 | Native formula typesetting | MIT |
 | Microsoft Agent Framework | 1.29.0 | Harness, Workflows, checkpoints | MIT |

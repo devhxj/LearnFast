@@ -11,13 +11,18 @@ public sealed record AsrConfigPayload
     public string ProviderType { get; init; } = "local";
     /// <summary>识别语言：<c>auto</c> / <c>zh</c> / <c>en</c>。</summary>
     public string Language { get; init; } = "auto";
-    public string Hotkey { get; init; } = "F9";
+    public const string DefaultHotkey = "F9";
+    public string Hotkey { get; init; } = DefaultHotkey;
+    /// <summary>SenseVoice 模型目录。与实时口述的 Zipformer 目录独立。</summary>
+    public string? OfflineModelDir { get; init; }
     public string? LocalModelDir { get; init; }
     public string? Endpoint { get; init; }
     public string? Model { get; init; }
     public string? ApiKey { get; init; }
     public bool OnlineConsent { get; init; }
     public bool EnableGlossaryCorrection { get; init; } = true;
+    /// <summary>整理段落的句末标点、常用数量与时间。逐字输入框无论此设置如何都不做格式转换。</summary>
+    public bool FormatProse { get; init; } = true;
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtraFields { get; init; }

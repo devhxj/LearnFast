@@ -5,6 +5,11 @@ using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Events;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
+using LearnFast.Core.Chunking;
+using LearnFast.Core.Validation;
+using PageStatus = LearnFast.Contracts.LearnFastDomainConstants.SourcePageStatuses;
+using EndReasons = LearnFast.Contracts.LearnFastDomainConstants.RunEndReasons;
+using Stages = LearnFast.Contracts.LearnFastDomainConstants.CookStages;
 
 namespace LearnFast.App.State;
 
@@ -27,15 +32,9 @@ public static class OutlineEstimateCalculator
         decimal? inputPricePerMillion = null,
         decimal? outputPricePerMillion = null)
     {
-        var topicCount = Math.Max(1, outline?.Topics.Count ?? 2);
-        var (exPerTopic, cardPerTopic, minPerTopic, tokPerTopic) = scaleTier.ToLowerInvariant() switch
-        {
-            "deep" => (10, 12, 35, 18_000L),
-            "standard" => (6, 8, 25, 11_000L),
-            _ => (3, 4, 15, 6_000L)
-        };
-
-        var totalTok = topicCount * tokPerTopic;
+        var scale = CourseScaleProfile.Resolve(scaleTier);
+        var topicCount = Math.Max(1, outline?.Topics.Count ?? scale.Topics.Min);
+        var totalTok = (long)topicCount * scale.TokensPerTopic;
         var priceKnown = inputPricePerMillion.HasValue && outputPricePerMillion.HasValue;
         decimal? cost = null;
         if (priceKnown)
@@ -48,19 +47,17 @@ public static class OutlineEstimateCalculator
 
         return new OutlineEstimate(
             scaleTier,
-            topicCount * exPerTopic,
-            topicCount * cardPerTopic,
-            topicCount * minPerTopic,
+            topicCount * scale.Exercises.Min,
+            topicCount * scale.Cards.Min,
+            topicCount * scale.MinutesPerTopic,
             totalTok,
             priceKnown,
             cost);
     }
 }
 
-/// <summary>
-/// 读取检查页状态机：管理识别框置信度筛选、公式 LaTeX 补填、图示图注、页序调整、排除与确认门禁（不变量 3）。
-/// </summary>
-public sealed class IngestReviewState
+/// <summary>读取检查页状态机，管理页面校正、标注、顺序、排除与确认（不变量 3）。</summary>
+public sealed partial class IngestReviewState
 {
     public const double LowConfidenceThreshold = 0.80;
     private readonly List<SourceManifestPayload> _sources;
@@ -68,7 +65,7 @@ public sealed class IngestReviewState
     public IngestReviewState(IEnumerable<SourceManifestPayload> sources)
     {
         ArgumentNullException.ThrowIfNull(sources);
-        _sources = sources.ToList();
+        _sources = sources.Select(SourceEvidence.InvalidateChangedSource).ToList();
         if (_sources.Count > 0)
         {
             SelectedSourceId = _sources[0].SourceId;
@@ -77,8 +74,16 @@ public sealed class IngestReviewState
     }
 
     public IReadOnlyList<SourceManifestPayload> Sources => _sources;
-    public string? SelectedSourceId { get; set; }
-    public int SelectedPageNumber { get; set; } = 1;
+    public string? SelectedSourceId
+    {
+        get;
+        set { if (field != value) { field = value; ResetEditor(); } }
+    }
+    public int SelectedPageNumber
+    {
+        get;
+        set { if (field != value) { field = value; ResetEditor(); } }
+    } = 1;
 
     public SourceManifestPayload? SelectedSource =>
         _sources.FirstOrDefault(s => string.Equals(s.SourceId, SelectedSourceId, StringComparison.Ordinal));
@@ -86,28 +91,46 @@ public sealed class IngestReviewState
     public SourcePagePayload? SelectedPage =>
         SelectedSource?.Pages.FirstOrDefault(p => p.PageNumber == SelectedPageNumber);
 
-    public int ConfirmedPageCount => _sources.Sum(s =>
-        s.Pages.Count(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed));
+    public int ConfirmedPageCount => _sources.Sum(s => s.Pages.Count(SourceEvidence.IsConfirmed));
+    public bool HasEligiblePages => _sources.Any(s => !s.OriginalUnavailable && s.Pages.Any(SourceEvidence.CanConfirm));
 
-    public bool CanEnterPlanning() => ConfirmedPageCount > 0;
+    public bool CanEnterPlanning() => ConfirmedPageCount > 0 &&
+        _sources.Where(s => s.IsExamPaper).All(s => SourceEvidence.ConfirmedPages(s).Any());
 
-    public static bool IsLowConfidenceLine(OcrLinePayload line) => line.Confidence < LowConfidenceThreshold;
+    /// <summary>每次规划以一份样卷的考试安排为准。切换样卷不会改变任一页的确认状态。</summary>
+    public void ToggleExamPaper(string sourceId)
+    {
+        var index = FindSourceIndex(sourceId);
+        if (index < 0 || _sources[index].SourceKind == LearnFastDomainConstants.SourceKinds.TopicSeed) return;
+        var select = !_sources[index].IsExamPaper;
+        for (var i = 0; i < _sources.Count; i++)
+            if (_sources[i].IsExamPaper != (select && i == index))
+                _sources[i] = _sources[i] with { IsExamPaper = select && i == index };
+    }
+
+    public static bool IsLowConfidenceLine(OcrLinePayload line) =>
+        !line.EditedByUser && line.Confidence < LowConfidenceThreshold;
 
     /// <summary>正文替换后，原行框已无法对应编辑结果。重新识别产生的新行框可显式传入。</summary>
-    public void ReplaceText(string sourceId, int pageNumber, string text, IReadOnlyList<OcrLinePayload>? lines = null) =>
-        UpdatePage(sourceId, pageNumber, page => page with
+    public void ReplaceText(string sourceId, int pageNumber, string text, IReadOnlyList<OcrLinePayload>? lines = null)
+    {
+        EditPage(sourceId, pageNumber, page => lines is null && page.Text == text ? page : page with
         {
-            Text = text, Lines = lines ?? [],
-            Status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck
+            Text = text, Lines = lines ?? []
         });
+        if (lines is not null && sourceId == SelectedSourceId && pageNumber == SelectedPageNumber) ResetEditor();
+    }
 
     public void UpdateLineText(string sourceId, int pageNumber, int lineIndex, string newText)
     {
-        UpdatePage(sourceId, pageNumber, page =>
+        EditPage(sourceId, pageNumber, page =>
         {
-            if (lineIndex < 0 || lineIndex >= page.Lines.Count) return page;
+            if (lineIndex < 0 || lineIndex >= page.Lines.Count || page.Lines[lineIndex].Text == newText) return page;
             var updated = page.Lines.ToList();
-            updated[lineIndex] = updated[lineIndex] with { Text = newText, EditedByUser = true };
+            updated[lineIndex] = updated[lineIndex] with
+            {
+                Text = newText, EditedByUser = true, OriginalText = updated[lineIndex].OriginalText ?? updated[lineIndex].Text
+            };
             var joined = string.Join('\n', updated.Select(l => l.Text));
             return page with { Lines = updated, Text = joined };
         });
@@ -115,8 +138,9 @@ public sealed class IngestReviewState
 
     public void UpdateFormulaLatex(string sourceId, int pageNumber, string regionId, string latex)
     {
-        UpdatePage(sourceId, pageNumber, page =>
+        EditPage(sourceId, pageNumber, page =>
         {
+            if (!page.FormulaRegions.Any(f => f.RegionId == regionId && f.Latex != latex)) return page;
             var updated = page.FormulaRegions
                 .Select(f => f.RegionId == regionId ? f with { Latex = latex } : f)
                 .ToList();
@@ -126,8 +150,9 @@ public sealed class IngestReviewState
 
     public void UpdateFigureCaption(string sourceId, int pageNumber, string regionId, string caption)
     {
-        UpdatePage(sourceId, pageNumber, page =>
+        EditPage(sourceId, pageNumber, page =>
         {
+            if (!page.FigureRegions.Any(f => f.RegionId == regionId && f.Caption != caption)) return page;
             var updated = page.FigureRegions
                 .Select(f => f.RegionId == regionId ? f with { Caption = caption } : f)
                 .ToList();
@@ -137,10 +162,14 @@ public sealed class IngestReviewState
 
     public void ToggleExcludePage(string sourceId, int pageNumber)
     {
-        UpdatePage(sourceId, pageNumber, page =>
-            page.Status == LearnFastDomainConstants.SourcePageStatuses.Excluded
-                ? page with { Status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck }
-                : page with { Status = LearnFastDomainConstants.SourcePageStatuses.Excluded });
+        UpdatePage(sourceId, pageNumber, page => page.Status == PageStatus.Excluded
+            ? page with
+            {
+                Status = page.StatusBeforeExclusion is PageStatus.Failed or PageStatus.PendingOcr
+                    ? page.StatusBeforeExclusion : PageStatus.PendingCheck,
+                StatusBeforeExclusion = null
+            }
+            : page with { Status = PageStatus.Excluded, StatusBeforeExclusion = page.Status });
     }
 
     public void MovePageOrder(string sourceId, int pageNumber, int delta)
@@ -159,55 +188,106 @@ public sealed class IngestReviewState
 
     public void ConfirmPage(string sourceId, int pageNumber)
     {
-        var srcIdx = FindSourceIndex(sourceId);
-        if (srcIdx < 0) return;
+        if (_sources.Any(s => s.SourceId == sourceId && !s.OriginalUnavailable))
+            UpdatePage(sourceId, pageNumber, ConfirmEligible);
+    }
 
-        var src = _sources[srcIdx];
-        var pages = src.Pages.Select(p =>
-            p.PageNumber == pageNumber
-            && p.Status != LearnFastDomainConstants.SourcePageStatuses.Excluded
-            && p.Status != LearnFastDomainConstants.SourcePageStatuses.Failed
-                ? p with { Status = LearnFastDomainConstants.SourcePageStatuses.Confirmed }
-                : p).ToList();
+    /// <summary>确认提交时发现原件变化。保留当前输入，用户可以恢复原件或明确选择只保留校对内容。</summary>
+    public void MarkOriginalUnavailable(string sourceId)
+    {
+        var index = FindSourceIndex(sourceId);
+        if (index < 0) return;
+        _sources[index] = SourceEvidence.RequireReview(_sources[index] with { OriginalUnavailable = true });
+        SelectedSourceId = sourceId;
+        SelectedPageNumber = _sources[index].Pages.FirstOrDefault()?.PageNumber ?? 1;
+        ResetEditor();
+    }
 
-        _sources[srcIdx] = src with
-        {
-            Pages = pages,
-            ConfirmedRawSha256 = pages.Any(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed)
-                ? src.RawSha256
-                : null
-        };
+    public void DetachUnavailableOriginal(string sourceId)
+    {
+        var index = FindSourceIndex(sourceId);
+        if (index < 0 || !_sources[index].OriginalUnavailable) return;
+        _sources[index] = _sources[index] with { OriginalUnavailable = false, Original = null, CompanionSubtitle = null };
+        ResetEditor();
     }
 
     public void ConfirmAllEligiblePages()
     {
         for (var i = 0; i < _sources.Count; i++)
-        {
-            var src = _sources[i];
-            var pages = src.Pages.Select(p =>
-                p.Status is LearnFastDomainConstants.SourcePageStatuses.PendingCheck
-                    or LearnFastDomainConstants.SourcePageStatuses.PendingOcr
-                    ? p with { Status = LearnFastDomainConstants.SourcePageStatuses.Confirmed }
-                    : p).ToList();
-
-            _sources[i] = src with
-            {
-                Pages = pages,
-                ConfirmedRawSha256 = pages.Any(p => p.Status == LearnFastDomainConstants.SourcePageStatuses.Confirmed)
-                    ? src.RawSha256
-                    : null
-            };
-        }
+            if (!_sources[i].OriginalUnavailable) SetPages(i, _sources[i].Pages.Select(ConfirmEligible).ToArray());
     }
+
+    private static SourcePagePayload ConfirmEligible(SourcePagePayload page) =>
+        SourceEvidence.CanConfirm(page) ? page with { Status = PageStatus.Confirmed } : page;
+
+    /// <summary>根据原图两角的归一化坐标创建空标注。填入内容才会成为可确认的正文。</summary>
+    public string? AddRegion(string sourceId, int pageNumber, ReviewRegionKind kind, double[] box)
+    {
+        if (kind is not (ReviewRegionKind.Formula or ReviewRegionKind.Figure) || PageBox.From(box) is null)
+            return null;
+
+        string? id = null;
+        EditPage(sourceId, pageNumber, page =>
+        {
+            if (string.IsNullOrEmpty(page.ImagePath)) return page;
+            id = $"r-{Guid.NewGuid():N}";
+            return kind == ReviewRegionKind.Formula
+                ? page with { FormulaRegions = [.. page.FormulaRegions, new(id, [.. box])] }
+                : page with { FigureRegions = [.. page.FigureRegions, new(id, [.. box])] };
+        });
+        return id;
+    }
+
+    public void RemoveRegion(string sourceId, int pageNumber, ReviewRegionKind kind, string regionId) =>
+        EditPage(sourceId, pageNumber, page => kind switch
+        {
+            ReviewRegionKind.Formula when page.FormulaRegions.Any(f => f.RegionId == regionId) =>
+                page with { FormulaRegions = page.FormulaRegions.Where(f => f.RegionId != regionId).ToArray() },
+            ReviewRegionKind.Figure when page.FigureRegions.Any(f => f.RegionId == regionId) =>
+                page with { FigureRegions = page.FigureRegions.Where(f => f.RegionId != regionId).ToArray() },
+            _ => page
+        });
+
+    // 确认只适用于当时展示的内容。任何实际修改都先撤销本页确认，失败诊断和排除页不能通过编辑绕过确认而用于生成课程。
+    private void EditPage(string sourceId, int pageNumber, Func<SourcePagePayload, SourcePagePayload> edit) =>
+        UpdatePage(sourceId, pageNumber, page =>
+        {
+            if (page.Status is not (PageStatus.PendingCheck or PageStatus.PendingOcr or PageStatus.Confirmed)) return page;
+            var changed = edit(page);
+            return ReferenceEquals(changed, page) ? page : changed with { Status = PageStatus.PendingCheck };
+        });
 
     private void UpdatePage(string sourceId, int pageNumber, Func<SourcePagePayload, SourcePagePayload> updater)
     {
         var srcIdx = FindSourceIndex(sourceId);
         if (srcIdx < 0) return;
+        var pages = _sources[srcIdx].Pages.ToArray();
+        var index = Array.FindIndex(pages, page => page.PageNumber == pageNumber);
+        if (index < 0) return;
+        var updated = updater(pages[index]);
+        if (ReferenceEquals(updated, pages[index])) return;
+        pages[index] = updated;
+        SetPages(srcIdx, pages);
+    }
 
-        var src = _sources[srcIdx];
-        var pages = src.Pages.Select(p => p.PageNumber == pageNumber ? updater(p) : p).ToList();
-        _sources[srcIdx] = src with { Pages = pages };
+    private void SetPages(int index, IReadOnlyList<SourcePagePayload> pages)
+    {
+        var source = _sources[index];
+        var before = source.SourceId == SelectedSourceId ? SelectedPage : null;
+        _sources[index] = source with
+        {
+            Pages = pages,
+            ConfirmedRawSha256 = pages.Any(SourceEvidence.IsConfirmed) ? source.RawSha256 : null
+        };
+        if (before is not null && !ReferenceEquals(before, SelectedPage))
+        {
+            DiscardRecognition();
+            // 重新识别后同一个行号可能对应另一处文字。普通逐行编辑仍需保留焦点。
+            if (SelectedPage is not { } after ||
+                after.Status == PageStatus.Excluded || !Exists(after, SelectedRegion))
+                ResetEditor();
+            else EditorRevision++;
+        }
     }
 
     private int FindSourceIndex(string sourceId) =>
@@ -225,7 +305,6 @@ public sealed class TopicLaneSnapshot
     public string TopicStatus { get; set; } = LearnFastDomainConstants.TopicStatuses.Draft;
     public string LastToolCall { get; set; } = string.Empty;
     public string LastSnippet { get; set; } = string.Empty;
-    public string? EndReason { get; set; }
     public bool IsReadyToLearn => TopicStatus == LearnFastDomainConstants.TopicStatuses.Ready;
 }
 
@@ -233,7 +312,7 @@ public sealed class TopicLaneSnapshot
 public sealed record PendingReviewItem(string ItemId, string TopicId, string Kind, string Reason);
 
 /// <summary>
-/// 做熟双泳道监控面板状态机：消费实时事件或回放 <c>events.jsonl</c>，保证严格按序号去重有序、不丢帧不乱序。
+/// 课程生成双泳道进度面板状态机：消费实时事件或回放 <c>events.jsonl</c>，保证严格按序号去重有序、不丢帧不乱序。
 /// </summary>
 public sealed class CookPanelState
 {
@@ -244,28 +323,77 @@ public sealed class CookPanelState
     private readonly HashSet<long> _seenGlobalSequences = [];
 
     public string RunId { get; set; } = string.Empty;
-    public string CurrentStage { get; set; } = "plan";
-    public bool IsRunning { get; set; }
-    public bool IsPaused { get; set; }
-    public string? PauseReason { get; set; }
+    public string CurrentStage { get; private set; } = Stages.Plan;
+    public string? EndReason { get; private set; }
+    public bool IsRunning { get; private set; }
+    public bool IsStopping { get; private set; }
+    public bool IsTerminal => EndReasons.IsTerminal(EndReason);
+    public bool IsPaused => !IsTerminal && EndReason is not null;
+    public bool CanResume => IsPaused && EndReason != EndReasons.AwaitingOutlineApproval;
+    public string? PauseReason { get; private set; }
+    internal Action? PauseRequested { get; set; }
     public int MaxWriteConcurrency { get; set; } = 3;
     public long TotalInputTokens { get; set; }
     public long TotalOutputTokens { get; set; }
     public decimal? KnownCostSpent { get; set; }
-    public bool HasUnknownPriceUsage { get; set; } = true;
     public IReadOnlyList<long> AppliedGlobalSequences => _appliedGlobalSequences;
     public IReadOnlyCollection<TopicLaneSnapshot> Lanes => _lanes.Values.OrderBy(l => l.TopicId, StringComparer.Ordinal).ToList();
     public IReadOnlyList<PendingReviewItem> PendingItems => _pendingItems;
     public int ReadyTopicCount => _lanes.Values.Count(l => l.IsReadyToLearn);
 
+    /// <summary>开始一次尝试。每次恢复后角色序号重新从头计数，运行文件的全局序号继续递增。</summary>
+    public void Begin(string stage)
+    {
+        _lastAgentSeqByRunKey.Clear();
+        _pendingItems.Clear();
+        // 新一轮只认本轮复用/装配事件，避免重做某一主题时仍能打开上一轮的旧内容。
+        foreach (var lane in _lanes.Values)
+        {
+            lane.LessonStatus = lane.ExerciseStatus = lane.CardStatus = "pending";
+            lane.TopicStatus = LearnFastDomainConstants.TopicStatuses.Draft;
+            lane.LastSnippet = lane.LastToolCall = string.Empty;
+        }
+        CurrentStage = stage;
+        EndReason = PauseReason = null;
+        IsRunning = true;
+        IsStopping = false;
+    }
+
+    /// <summary>取消令牌发出后须等并行单元退出和检查点提交，期间暂不接受新命令。</summary>
+    internal void MarkStopping() => IsStopping = IsRunning;
+
+    /// <summary>结束原因决定后续允许的操作。主题全部就绪时仍可能正在写入 Git 快照。</summary>
+    public void Finish(string reason, string? detail = null)
+    {
+        IsRunning = IsStopping = false;
+        EndReason = reason;
+        PauseReason = IsPaused ? detail ?? PauseReason : null;
+        if (reason == EndReasons.Completed) CurrentStage = Stages.Completed;
+        foreach (var lane in _lanes.Values)
+        {
+            if (lane.LessonStatus == "running") lane.LessonStatus = "pending";
+            if (lane.ExerciseStatus == "running") lane.ExerciseStatus = "pending";
+            if (lane.CardStatus == "running") lane.CardStatus = "pending";
+        }
+    }
+
+    internal void PauseForBackground(string reason)
+    {
+        if (!IsRunning || IsStopping) return;
+        PauseReason = reason;
+        if (PauseRequested is { } pause) pause();
+        else Finish(EndReasons.Paused, reason);
+    }
+
     public void RegisterOutlineTopics(CookOutlinePayload outline)
     {
+        var topicIds = outline.Topics.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var id in _lanes.Keys.Where(id => !topicIds.Contains(id)).ToArray()) _lanes.Remove(id);
+        _pendingItems.RemoveAll(item => !topicIds.Contains(item.TopicId));
         foreach (var t in outline.Topics)
         {
-            if (!_lanes.ContainsKey(t.Id))
-            {
-                _lanes[t.Id] = new TopicLaneSnapshot { TopicId = t.Id, Title = t.Title };
-            }
+            if (_lanes.TryGetValue(t.Id, out var existing)) existing.Title = t.Title;
+            else _lanes[t.Id] = new TopicLaneSnapshot { TopicId = t.Id, Title = t.Title };
         }
     }
 
@@ -277,12 +405,19 @@ public sealed class CookPanelState
         }
 
         RunId = evt.RunId;
-        CurrentStage = evt.Stage;
-        IsRunning = evt.Status is "started" or "running";
-        if (evt.Stage == "completed" && evt.Status == "completed")
+        switch (evt.Status)
         {
-            IsRunning = false;
-            IsPaused = false;
+            // v0.1.0 的启动事件名为 init，回放时也应点亮规划阶段。
+            case "started" or "resumed":
+                if (!IsRunning) Begin(evt.Stage == "init" ? Stages.Plan : evt.Stage);
+                break;
+            case "running": CurrentStage = evt.Stage; break;
+            case "pending" when evt.Stage == "outline_approval": Finish(EndReasons.AwaitingOutlineApproval); break;
+            case EndReasons.Completed when evt.Stage == Stages.Completed: Finish(EndReasons.Completed); break;
+            case EndReasons.Paused or EndReasons.Cancelled or EndReasons.Failed or EndReasons.RateLimited
+                or EndReasons.MaxIterations or EndReasons.Timeout:
+                Finish(evt.Status);
+                break;
         }
 
         return true;
@@ -324,9 +459,10 @@ public sealed class CookPanelState
         {
             if (_pendingItems.All(p => p.ItemId != evt.UnitId))
             {
-                _pendingItems.Add(new PendingReviewItem(evt.UnitId, evt.TopicId, evt.UnitKind, $"单元状态：{evt.UnitStatus}"));
+                _pendingItems.Add(new PendingReviewItem(evt.UnitId, evt.TopicId, evt.UnitKind, evt.UnitStatus));
             }
         }
+        else if (evt.UnitStatus == "completed") ResolvePendingItem(evt.UnitId);
 
         return true;
     }
@@ -363,10 +499,7 @@ public sealed class CookPanelState
             {
                 lane.LastSnippet = evt.Content.Length > 80 ? evt.Content[..80] : evt.Content;
             }
-            else if (evt.Kind == "end")
-            {
-                lane.EndReason = evt.EndReason ?? evt.Content;
-            }
+            // 单个角色结束不代表主题已装配。主题状态只取自宿主发出的进度事件。
         }
 
         return true;
@@ -402,10 +535,7 @@ public sealed class CookPanelState
                 var a = JsonSerializer.Deserialize(entry.PayloadJson, ContractsJsonContext.Default.CookAgentEventPayload);
                 if (a is not null && ApplyAgentEvent(a, entry.Sequence)) applied++;
             }
-            else if (entry.Channel is LearnFastDomainConstants.EventChannels.CookStarted
-                or LearnFastDomainConstants.EventChannels.CookStage
-                or LearnFastDomainConstants.EventChannels.CookCompleted
-                or LearnFastDomainConstants.EventChannels.CookApprovalRequired)
+            else if (LearnFastDomainConstants.EventChannels.CookStageChannels.Contains(entry.Channel))
             {
                 var s = JsonSerializer.Deserialize(entry.PayloadJson, ContractsJsonContext.Default.CookStageEventPayload);
                 if (s is not null && ApplyStageEvent(s, entry.Sequence)) applied++;

@@ -120,6 +120,15 @@ public static class BuiltinSampleCourseFactory
         var topic1 = new TopicFilePayload
         {
             TopicId = "t01",
+            Templates =
+            [
+                new ExerciseTemplatePayload
+                {
+                    Id = "reference_angle", TopicId = "t01", Pattern = "求第二象限角 {{angle}}° 的参考角（用度数作答）。",
+                    Parameters = new() { ["angle"] = new() { Min = 91, Max = 179 } },
+                    AnswerExpression = "180 - angle", DefaultSeed = 1, Difficulty = 2, Tolerance = 0, Refs = ["cit_ref"]
+                }
+            ],
             Lessons =
             [
                 new LessonPayload
@@ -215,7 +224,18 @@ public static class BuiltinSampleCourseFactory
                             new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Heading, Text = "单位圆坐标" },
                             new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Text, Markdown = "在半径为 1 的单位圆上，交点坐标即为 $(\\cos\\theta, \\sin\\theta)$。", Refs = ["cit_unit"] },
                             new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.Diagram, Kind = LearnFastDomainConstants.AssetSourceKinds.Builtin, Variant = "unit_circle", Title = "单位圆与直角三角形", Refs = ["cit_unit"] },
-                            new ContentBlockPayload { Type = LearnFastDomainConstants.BlockTypes.FunctionPlot, Expression = "sin(x)", XMin = -Math.PI, XMax = Math.PI, Title = "正弦曲线", Refs = ["cit_unit"] }
+                            new ContentBlockPayload
+                            {
+                                Type = LearnFastDomainConstants.BlockTypes.FunctionPlot, Expressions = ["a*sin(x)", "cos(x)"],
+                                XRange = [-Math.PI, Math.PI], YRange = [-2.1, 2.1], Parameters = [new("a", 0, 2, 1, 0.1)],
+                                Title = "正弦振幅与余弦曲线", Refs = ["cit_unit"]
+                            },
+                            new ContentBlockPayload
+                            {
+                                Type = LearnFastDomainConstants.BlockTypes.Diagram, Kind = LearnFastDomainConstants.AssetSourceKinds.Mermaid,
+                                Mermaid = "flowchart TD\n  A[单位圆上的点] --> B[横坐标为余弦]\n  A --> C[纵坐标为正弦]",
+                                Title = "单位圆坐标关系", Refs = ["cit_unit"]
+                            }
                         ]
                     ],
                     ExerciseIds = ["e04", "e05", "e06"],
@@ -227,7 +247,7 @@ public static class BuiltinSampleCourseFactory
                 new ExercisePayload
                 {
                     Id = "e04", Type = LearnFastDomainConstants.ExerciseTypes.ShortAnswer, TopicId = "t02", Difficulty = 2,
-                    Prompt = "单位圆圆心位于原点，其半径对应的几何名称是什么？写出英文圆名（如 unit circle）。",
+                    Prompt = "圆心在原点、半径为 1 的圆用英语怎么说？",
                     Answer = ParseClonedJson("\"unit circle\""),
                     AcceptedAnswers = ["unit circle"],
                     Hints = ["由两个英文单词组成。", "意思是“单位”的圆。"],
@@ -257,7 +277,12 @@ public static class BuiltinSampleCourseFactory
             ],
             Cards =
             [
-                new CardPayload { Id = "k02", TopicId = "t02", Front = "毕达哥拉斯三角恒等式", Back = "sin²θ + cos²θ = 1", Refs = ["cit_unit"] }
+                new CardPayload
+                {
+                    Id = "k02", TopicId = "t02", Front = "毕达哥拉斯三角恒等式", Back = "sin²θ + cos²θ = 1", Refs = ["cit_unit"],
+                    Cloze = [new("单位圆上，横坐标是 "), new("cos θ", true), new("，纵坐标是 "), new("sin θ", true), new("。")],
+                    BackMedia = new(Latex: @"\sin^2\theta+\cos^2\theta=1")
+                }
             ]
         };
 

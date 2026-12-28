@@ -3,15 +3,15 @@ using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Chunking;
 using LearnFast.Core.Cook;
-using LearnFast.Core.Security;
 using LearnFast.Core.Validation;
 using Microsoft.Extensions.AI;
 
 namespace LearnFast.Agent.Tools;
 
 /// <summary>
-/// 做熟工具注册表：按角色白名单构造只读检索/翻页工具与经宿主 <see cref="ICourseValidator"/> 守卫的 <c>submit_*</c> 草稿提交工具。
+/// 课程生成工具注册表：按角色白名单构造只读检索/翻页工具与经宿主 <see cref="ICourseValidator"/> 守卫的 <c>submit_*</c> 草稿提交工具。
 /// </summary>
 /// <remarks>
 /// 遵循不变量 2 与 3：代理无文件写入、无联网、无委派权限；所有草稿只有在命中本回合已检索证据集合且通过宿主校验后才会进入 <see cref="ICookDraftSession"/>；
@@ -24,7 +24,10 @@ public static class CookToolRegistry
         """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""");
 
     private static readonly JsonElement ReadPageSchema = AgentToolHelpers.ParseClonedSchema(
-        """{"type":"object","properties":{"source_id":{"type":"string"},"page_number":{"type":"integer"}},"required":["source_id","page_number"]}""");
+        """{"type":"object","properties":{"source_id":{"type":"string","minLength":1},"page_number":{"type":"integer","minimum":1}},"required":["source_id","page_number"],"additionalProperties":false}""");
+
+    private static readonly JsonElement RegionSchema = AgentToolHelpers.ParseClonedSchema(
+        """{"type":"object","properties":{"source_id":{"type":"string","minLength":1},"page_number":{"type":"integer","minimum":1},"box":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"minItems":4,"maxItems":4}},"required":["source_id","page_number","box"],"additionalProperties":false}""");
 
     private static readonly JsonElement SubmitPayloadSchema = AgentToolHelpers.ParseClonedSchema(
         """{"type":"object","properties":{"payload_json":{"type":"string"}},"required":["payload_json"]}""");
@@ -36,6 +39,15 @@ public static class CookToolRegistry
         ICourseValidator validator,
         CourseManifestPayload baseManifest)
     {
+        var submit = new AgentToolHelpers.DelegateTool(submitToolName, $"向宿主提交 {submitToolName} 草稿；仅在通过宿主结构、引用与答案自检校验后接受。", SubmitPayloadSchema, "accepted", (args, _) =>
+        {
+            var raw = args.TryGetValue("payload_json", out var p) ? AgentToolHelpers.ExtractStringPayload(p) : string.Empty;
+            var (_, reply) = ValidateAndAcceptSubmissionCore(submitToolName, raw, session, validator, baseManifest);
+            return Task.FromResult(reply);
+        });
+
+        // 独立审题只接收盲化题面，不能通过检索或页图读回出题资料中的答案。
+        if (submitToolName == "submit_answer") return [submit];
         var tools = new List<AITool>
         {
             new AgentToolHelpers.DelegateTool("search_sources", "检索本课已确认资料，返回带引用编号与原文摘录的片段。", SearchSchema, "accepted", async (args, ct) =>
@@ -47,21 +59,70 @@ public static class CookToolRegistry
             }),
             new AgentToolHelpers.DelegateTool("read_page", "读取指定已确认资料页全文（结果包在随机防注入围栏内）。", ReadPageSchema, "accepted", async (args, ct) =>
             {
-                var sourceId = args.TryGetValue("source_id", out var s) ? s?.ToString() ?? string.Empty : string.Empty;
-                var pageNo = args.TryGetValue("page_number", out var p) && int.TryParse(p?.ToString(), out var n) ? n : 1;
+                if (!TryPage(args, region: false, out var sourceId, out var pageNo, out _))
+                    return Reject("invalid_page", "请提供资料编号和正整数页码。");
                 var (text, ids) = await readCallbacks.ReadPageAsync(sourceId, pageNo, ct).ConfigureAwait(false);
                 session.AllowCitations(ids);
                 return ReuseKeyCalculator.WrapUntrustedSourceFence($"{sourceId}:p{pageNo}", text);
-            }),
-            new AgentToolHelpers.DelegateTool(submitToolName, $"向宿主提交 {submitToolName} 草稿；仅在通过宿主结构、引用与答案自检校验后接受。", SubmitPayloadSchema, "accepted", (args, _) =>
-            {
-                var raw = args.TryGetValue("payload_json", out var p) ? AgentToolHelpers.ExtractStringPayload(p) : string.Empty;
-                var (_, reply) = ValidateAndAcceptSubmissionCore(submitToolName, raw, session, validator, baseManifest);
-                return Task.FromResult(reply);
             })
         };
 
+        if (CanVerifyImages(submitToolName, readCallbacks))
+        {
+            tools.Add(VerificationTool(false));
+            tools.Add(VerificationTool(true));
+        }
+        tools.Add(submit);
         return tools;
+
+        AIFunction VerificationTool(bool region) => new AgentToolHelpers.DelegateTool(
+            region ? "ocr_region" : "ocr_page",
+            "用本地 OCR 核对已读页图，仅返回可在已确认原文中复核的文字。" +
+                (region ? "box 依次为左上角 x、y、宽、高，均按页图尺寸归一化。" : "核对整页。"),
+            region ? RegionSchema : ReadPageSchema, "accepted", async (args, ct) =>
+            {
+                if (!TryPage(args, region, out var id, out var number, out var box))
+                    return Reject("invalid_page", "请核对资料编号、页码和选区。");
+                var verified = await readCallbacks.VerifyPageTextAsync!(id, number, box, ct).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(verified)
+                    ? Reject("not_verified", "无法核对，请以已确认正文为准。如需补录请返回读取检查。")
+                    : ReuseKeyCalculator.WrapUntrustedSourceFence("verified_ocr", verified);
+            });
+    }
+
+    internal static bool CanVerifyImages(string submit, CookReadOnlyToolCallbacks callbacks) =>
+        callbacks.VerifyPageTextAsync is not null && submit is "submit_lesson" or "submit_exercises" or "submit_cards";
+
+    // 五种协议解码后都是 JsonElement。应用内直接调用也允许等价的强类型参数。
+    // 缺失页号或无效框绝不能默认为第一页或整页，防止扩大读取范围。
+    private static bool TryPage(AIFunctionArguments args, bool region, out string id, out int number, out PageBox? box)
+    {
+        box = null;
+        id = args.TryGetValue("source_id", out var source) ? source switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } value => value.GetString()!,
+            _ => string.Empty
+        } : string.Empty;
+        number = args.TryGetValue("page_number", out var page) ? page switch
+        {
+            int n => n,
+            long n when n is > 0 and <= int.MaxValue => (int)n,
+            JsonElement { ValueKind: JsonValueKind.Number } value when value.TryGetInt32(out var n) => n,
+            _ => 0
+        } : 0;
+        if (string.IsNullOrWhiteSpace(id) || number <= 0 || args.Count != (region ? 3 : 2)) return false;
+        if (!region) return true;
+        if (!args.TryGetValue("box", out var raw)) return false;
+        if (raw is double[] coords) box = PageBox.From(coords);
+        else if (raw is JsonElement { ValueKind: JsonValueKind.Array } array && array.GetArrayLength() == 4)
+        {
+            var values = new double[4];
+            for (var i = 0; i < values.Length; i++)
+                if (array[i].ValueKind != JsonValueKind.Number || !array[i].TryGetDouble(out values[i])) return false;
+            box = PageBox.From(values);
+        }
+        return box is not null;
     }
 
     public static string ValidateAndAcceptSubmission(
@@ -94,42 +155,17 @@ public static class CookToolRegistry
             {
                 case "submit_outline":
                     var outline = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookOutlinePayload);
-                    if (outline is null || string.IsNullOrWhiteSpace(outline.CourseTitle) || outline.Topics.Count == 0)
+                    if (outline is null)
                     {
                         session.RecordValidationRejection();
-                        return (false, Reject("invalid_outline", "大纲必须包含课程标题和至少一个主题。"));
+                        return (false, Reject("invalid_outline", "大纲不能为空。"));
                     }
-
-                    var seenTopicIds = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var topic in outline.Topics)
+                    var plan = validator.ValidateOutline(outline, session.AllowedEvidenceCitationIds, session.Scale,
+                        examPaperIds: session.ExamPaperIds);
+                    if (!plan.IsValid)
                     {
-                        try
-                        {
-                            PathSandbox.ValidateSafeIdentifier(topic.Id, nameof(topic.Id));
-                        }
-                        catch (ArgumentException ex)
-                        {
-                            session.RecordValidationRejection();
-                            return (false, Reject("invalid_topic_id", ex.Message));
-                        }
-
-                        if (!seenTopicIds.Add(topic.Id))
-                        {
-                            session.RecordValidationRejection();
-                            return (false, Reject("duplicate_topic_id", $"大纲包含重复主题编号：{topic.Id}"));
-                        }
-
-                        if (topic.SourceRefs.Count > 0)
-                        {
-                            foreach (var refId in topic.SourceRefs)
-                            {
-                                if (!session.AllowedEvidenceCitationIds.Contains(refId))
-                                {
-                                    session.RecordValidationRejection();
-                                    return (false, Reject("unauthorized_citation", $"大纲主题 {topic.Id} 引用了未经检索确认的编号：{refId}"));
-                                }
-                            }
-                        }
+                        session.RecordValidationRejection();
+                        return (false, RejectIssues(plan.Issues));
                     }
 
                     session.RecordOutline(outline);
@@ -137,8 +173,7 @@ public static class CookToolRegistry
 
                 case "submit_lesson":
                     var lessonDraft = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftLessonPayload);
-                    if (lessonDraft is null || lessonDraft.Lessons.Count == 0 || !MatchesTopic(lessonDraft.TopicId)
-                        || lessonDraft.Lessons.Any(lesson => lesson.Steps.Count == 0 || lesson.Steps.Any(step => step.Count == 0)))
+                    if (lessonDraft is null || lessonDraft.Lessons is not { Count: > 0 } || !MatchesTopic(lessonDraft.TopicId))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_lesson", "课草稿至少须包含一课内容。"));
@@ -146,15 +181,11 @@ public static class CookToolRegistry
 
                     var lessonManifest = MergeCitations(baseManifest, lessonDraft.Citations, session);
                     var lessonTopic = new TopicFilePayload { TopicId = lessonDraft.TopicId, Lessons = lessonDraft.Lessons };
-                    var lessonCheck = validator.ValidateTopic(lessonManifest, lessonTopic, session.AllowedEvidenceCitationIds);
-                    // 仅课草稿阶段忽略 exercise/card 数量下限报错，其余内容规则/引用/SVG/动画全部严格拦截。
-                    var lessonIssues = lessonCheck.Issues
-                        .Where(i => i.Code is not ("exercise_count_out_of_range" or "card_count_out_of_range"))
-                        .ToList();
-                    if (lessonIssues.Count > 0)
+                    var lessonCheck = validator.ValidateDraft(lessonManifest, lessonTopic, session.AllowedEvidenceCitationIds, DraftPart.Lesson, session.Scale);
+                    if (!lessonCheck.IsValid)
                     {
                         session.RecordValidationRejection();
-                        return (false, RejectIssues(lessonIssues));
+                        return (false, RejectIssues(lessonCheck.Issues));
                     }
 
                     session.RecordLessonDraft(SanitizeDraftCitations(lessonDraft, lessonManifest));
@@ -162,8 +193,7 @@ public static class CookToolRegistry
 
                 case "submit_exercises":
                     var exDraft = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftExercisesPayload);
-                    if (exDraft is null || exDraft.Exercises.Count == 0 || !MatchesTopic(exDraft.TopicId)
-                        || exDraft.Exercises.Any(ex => ex.TopicId != exDraft.TopicId))
+                    if (exDraft is null || exDraft.Exercises is not { Count: > 0 } || !MatchesTopic(exDraft.TopicId))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_exercises", "练习草稿至少须包含一道题。"));
@@ -171,14 +201,11 @@ public static class CookToolRegistry
 
                     var exManifest = MergeCitations(baseManifest, exDraft.Citations, session);
                     var exTopic = new TopicFilePayload { TopicId = exDraft.TopicId, Exercises = exDraft.Exercises };
-                    var exCheck = validator.ValidateTopic(exManifest, exTopic, session.AllowedEvidenceCitationIds);
-                    var exIssues = exCheck.Issues
-                        .Where(i => i.Code != "card_count_out_of_range")
-                        .ToList();
-                    if (exIssues.Count > 0)
+                    var exCheck = validator.ValidateDraft(exManifest, exTopic, session.AllowedEvidenceCitationIds, DraftPart.Exercises, session.Scale);
+                    if (!exCheck.IsValid)
                     {
                         session.RecordValidationRejection();
-                        return (false, RejectIssues(exIssues));
+                        return (false, RejectIssues(exCheck.Issues));
                     }
 
                     session.RecordExercisesDraft(SanitizeDraftCitations(exDraft, exManifest));
@@ -186,8 +213,7 @@ public static class CookToolRegistry
 
                 case "submit_cards":
                     var cardDraft = JsonSerializer.Deserialize(payloadJson, ContractsJsonContext.Default.CookDraftCardsPayload);
-                    if (cardDraft is null || cardDraft.Cards.Count == 0 || !MatchesTopic(cardDraft.TopicId)
-                        || cardDraft.Cards.Any(card => card.TopicId != cardDraft.TopicId))
+                    if (cardDraft is null || cardDraft.Cards is not { Count: > 0 } || !MatchesTopic(cardDraft.TopicId))
                     {
                         session.RecordValidationRejection();
                         return (false, Reject("invalid_cards", "闪卡草稿至少须包含一张卡片。"));
@@ -195,14 +221,11 @@ public static class CookToolRegistry
 
                     var cardManifest = MergeCitations(baseManifest, cardDraft.Citations, session);
                     var cardTopic = new TopicFilePayload { TopicId = cardDraft.TopicId, Cards = cardDraft.Cards };
-                    var cardCheck = validator.ValidateTopic(cardManifest, cardTopic, session.AllowedEvidenceCitationIds);
-                    var cardIssues = cardCheck.Issues
-                        .Where(i => i.Code != "exercise_count_out_of_range")
-                        .ToList();
-                    if (cardIssues.Count > 0)
+                    var cardCheck = validator.ValidateDraft(cardManifest, cardTopic, session.AllowedEvidenceCitationIds, DraftPart.Cards, session.Scale);
+                    if (!cardCheck.IsValid)
                     {
                         session.RecordValidationRejection();
-                        return (false, RejectIssues(cardIssues));
+                        return (false, RejectIssues(cardCheck.Issues));
                     }
 
                     session.RecordCardsDraft(SanitizeDraftCitations(cardDraft, cardManifest));
@@ -266,6 +289,7 @@ public static class CookToolRegistry
         {
             foreach (var (k, submitted) in added)
             {
+                if (submitted is null) continue;
                 if (hostEvidence is not null && hostEvidence.TryGetValue(k, out var authoritative))
                 {
                     // 仅当摘录逐字出现在宿主已读证据中才可缩短，否则保留宿主原文。
@@ -283,13 +307,13 @@ public static class CookToolRegistry
     }
 
     private static CookDraftLessonPayload SanitizeDraftCitations(CookDraftLessonPayload draft, CourseManifestPayload authoritativeManifest) =>
-        draft with { Citations = FilterAuthoritativeCitations(draft.Lessons.SelectMany(l => l.Steps).SelectMany(s => s).SelectMany(b => b.Refs), authoritativeManifest) };
+        draft with { Citations = FilterAuthoritativeCitations(CitationReferences.FromLessons(draft.Lessons), authoritativeManifest) };
 
     private static CookDraftExercisesPayload SanitizeDraftCitations(CookDraftExercisesPayload draft, CourseManifestPayload authoritativeManifest) =>
-        draft with { Citations = FilterAuthoritativeCitations(draft.Exercises.SelectMany(e => e.Refs), authoritativeManifest) };
+        draft with { Citations = FilterAuthoritativeCitations(CitationReferences.FromExercises(draft.Exercises), authoritativeManifest) };
 
     private static CookDraftCardsPayload SanitizeDraftCitations(CookDraftCardsPayload draft, CourseManifestPayload authoritativeManifest) =>
-        draft with { Citations = FilterAuthoritativeCitations(draft.Cards.SelectMany(c => c.Refs), authoritativeManifest) };
+        draft with { Citations = FilterAuthoritativeCitations(CitationReferences.FromCards(draft.Cards), authoritativeManifest) };
 
     // 模型可省略 citations 字典。只保留已经通过校验、被内容实际引用的宿主证据。
     private static Dictionary<string, CitationPayload> FilterAuthoritativeCitations(

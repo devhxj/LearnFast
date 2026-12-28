@@ -1,15 +1,24 @@
+using LearnFast.Contracts.Cook;
 using LearnFast.Contracts.Course;
+using LearnFast.Core.Validation;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Learning;
 
 namespace LearnFast.Core.Abstractions;
 
+/// <summary>判分器产生的系统消息和格式参数。仅用于当前会话，参数按数值、单位或原文传递，不拼接界面文案。</summary>
+public sealed record GradingMessage(string Code, params object[] Arguments);
+
 /// <summary>单题五态判分结果（纯逻辑，永不抛异常）。</summary>
+/// <remarks>DiagnosticCode 用于诊断归类。Message 指示界面如何本地化，留空表示 Feedback 是课程原文，不能翻译或当成格式串。</remarks>
 public sealed record GradingResult(
     string Outcome,
     double Score,
     string? DiagnosticCode = null,
-    string? Feedback = null);
+    string? Feedback = null)
+{
+    public GradingMessage? Message { get; init; } = new(DiagnosticCode ?? Outcome);
+}
 
 /// <summary>主题掌握度汇总与 80% 可信区间。</summary>
 public sealed record MasterySummary(
@@ -52,7 +61,7 @@ public interface IFsrsScheduler
         ReviewsSnapshotPayload snapshot,
         DateTimeOffset utcNow,
         string localDate,
-        int dailyNewLimit = 20);
+        int? dailyNewLimit = null);
 }
 
 /// <summary>带遗忘 Beta 掌握度计算器契约。</summary>
@@ -93,6 +102,14 @@ public interface IDailyPlanService
 /// <summary>课程包校验器契约。</summary>
 public interface ICourseValidator
 {
+    /// <summary>规划模型与人工审批共用同一份引用、先修图与规模校验。用户可在批准时精简主题。</summary>
+    CourseValidationResult ValidateOutline(CookOutlinePayload outline, IReadOnlySet<string> allowedEvidenceCitationIds,
+        CourseScaleProfile? scale = null, bool editedByUser = false, IReadOnlySet<string>? examPaperIds = null);
+
+    /// <summary>只检查当前提交单元的配额和内容，不要求其他并行写作单元已完成。</summary>
+    CourseValidationResult ValidateDraft(CourseManifestPayload manifest, TopicFilePayload draft,
+        IReadOnlySet<string> allowedEvidenceCitationIds, DraftPart part, CourseScaleProfile? scale);
+
     CourseValidationResult ValidateTopic(
         CourseManifestPayload manifest,
         TopicFilePayload topic,
@@ -108,6 +125,8 @@ public interface ICourseRepository
     Task<TopicFilePayload?> LoadTopicAsync(string courseId, string topicId, CancellationToken cancellationToken = default);
     Task SaveTopicAsync(string courseId, TopicFilePayload topic, string? expectedBaselineHash = null, CancellationToken cancellationToken = default);
     Task<SourceManifestPayload?> LoadSourceAsync(string courseId, string sourceId, CancellationToken cancellationToken = default);
+    /// <summary>枚举课程内实际存在的资料编号，包含未被成课内容引用的已导入资料。</summary>
+    IEnumerable<string> ListSourceIds(string courseId);
     Task SaveSourceAsync(string courseId, SourceManifestPayload source, CancellationToken cancellationToken = default);
     Task<ProgressPayload> LoadProgressAsync(string courseId, CancellationToken cancellationToken = default);
     Task SaveProgressAsync(string courseId, ProgressPayload progress, CancellationToken cancellationToken = default);
@@ -115,5 +134,7 @@ public interface ICourseRepository
     Task SaveReviewsAsync(string courseId, ReviewsSnapshotPayload reviews, ReviewLogEntryPayload? appendLog = null, CancellationToken cancellationToken = default);
     Task<ExamInstancePayload?> LoadExamAsync(string courseId, string examId, CancellationToken cancellationToken = default);
     Task SaveExamAsync(string courseId, ExamInstancePayload exam, CancellationToken cancellationToken = default);
+    /// <summary>课程库根目录。任何用户导出都不能覆盖其内部文件。</summary>
+    string CoursesDirectory { get; }
     string GetCourseDirectory(string courseId);
 }

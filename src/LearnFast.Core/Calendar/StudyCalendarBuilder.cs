@@ -13,37 +13,37 @@ public static class StudyCalendarBuilder
     public static IReadOnlyList<CalendarEventPayload> BuildEvents(
         IReadOnlyList<CoursePlanInput> courses,
         DateTimeOffset utcNow,
-        string todayLocalDate)
+        string todayLocalDate,
+        TimeZoneInfo? timeZone = null)
     {
         ArgumentNullException.ThrowIfNull(courses);
         var events = new List<CalendarEventPayload>();
 
-        var hasToday = DateOnly.TryParseExact(todayLocalDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var todayDate);
-        var todayUtcDate = DateOnly.FromDateTime(utcNow.UtcDateTime);
-        var dayOffset = hasToday ? todayDate.DayNumber - todayUtcDate.DayNumber : 0;
+        var todayDate = StudyDate.Parse(todayLocalDate);
 
         string ToEffectiveLocalDate(DateTimeOffset dueUtc)
         {
-            var d = DateOnly.FromDateTime(dueUtc.UtcDateTime).AddDays(dayOffset);
-            if (hasToday && d < todayDate)
+            // 当前日期与 UTC 相差几天并不足以推断时区，尤其是跨午夜及夏令时变化的到期卡。
+            var local = timeZone is null ? dueUtc.ToOffset(utcNow.Offset) : TimeZoneInfo.ConvertTime(dueUtc, timeZone);
+            var d = DateOnly.FromDateTime(local.DateTime);
+            if (d < todayDate)
             {
                 // 逾期未完成项统一归并到当日待办，避免静默沉入过去日期被用户遗漏。
                 return todayLocalDate;
             }
 
-            return d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            return StudyDate.Write(d);
         }
 
         foreach (var c in courses)
         {
-            if (!string.IsNullOrWhiteSpace(c.Manifest.ExamDate)
-                && DateOnly.TryParseExact(c.Manifest.ExamDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            if (c.Manifest.ExamDate is { } date && StudyDate.Parse(date) is not null)
             {
                 events.Add(new CalendarEventPayload(
                     $"exam-{c.Manifest.Id}",
                     c.Manifest.Id,
                     "exam",
-                    c.Manifest.ExamDate,
+                    date,
                     c.Manifest.Title,
                     1));
             }
@@ -95,7 +95,7 @@ public static class StudyCalendarBuilder
         var dtStamp = utcNow.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
         foreach (var ev in events)
         {
-            if (!DateOnly.TryParseExact(ev.LocalDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            if (StudyDate.Parse(ev.LocalDate) is not { } parsedDate)
             {
                 // 拒绝非法或含换行的日期字段进入 ICS 防止属性注入。
                 continue;

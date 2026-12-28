@@ -32,15 +32,15 @@
 
 ## 已落地范围
 
-- **状态机与渲染辅助**（[StudyAndAssessmentState.cs](../../src/LearnFast.App/State/StudyAndAssessmentState.cs)）：
+- **状态机与渲染辅助**（[StudyAndAssessmentState.cs](../../src/LearnFast.UI/State/StudyAndAssessmentState.cs)）：
   - `BuiltinWatercolorObjects`：内置水彩单位圆与函数图像采样 SVG（复用 `DiagramSerializer` 与 `MathExpressionEngine.SampleCurve`，随暖纸/松墨自动换色，均通过 `SvgProfileValidator`）及 `TryRenderMermaidOrFallback`。
   - `ExerciseCardState`：五态答题卡状态机（`FormatError` 不扣尝试次数、实时解析预览、逐级提示与解析）。
   - `StudyPageState`：三种走法（分步引导 / 自由浏览 / 纯阅读）、`ask`「先猜一猜」阻塞下一步、8 FPS 整数帧动画双模式（复用 `WatercolorFilmClock`）、引用摘录侧栏与两次独立首答掌握追踪。
   - `ReviewSessionState`：FSRS-6 当日队列、翻转、`1–4` 评分、`Z` 单步撤销回滚与自由复习。
   - `ExamSessionState`：按模板与种子组卷（严格排除 `disputed` 题）、实时草稿与剩余秒数持久化恢复、交卷报告、分主题得分率、「练薄弱点」与「只看错题」。
 - **模块化 AwAUI 视图与路由**：
-  - [StudyView.cs](../../src/LearnFast.App/UI/Pages/StudyView.cs)（含未知块温和占位）、[ReviewView.cs](../../src/LearnFast.App/UI/Pages/ReviewView.cs)、[ExamView.cs](../../src/LearnFast.App/UI/Pages/ExamView.cs)、[TodayAndSearchView.cs](../../src/LearnFast.App/UI/Pages/TodayAndSearchView.cs)（`TodayPlanView` + `GlobalSearchView`）。
-  - [AppStrings.cs](../../src/LearnFast.App/UI/Localization/AppStrings.cs) 与 [MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)（接入 `TabStudy`、`TabReview`、`TabExam`、`TabToday`、`TabSearch`）。
+  - [StudyView.cs](../../src/LearnFast.UI/UI/Pages/StudyView.cs)（含未知块温和占位）、[ReviewView.cs](../../src/LearnFast.UI/UI/Pages/ReviewView.cs)、[ExamView.cs](../../src/LearnFast.UI/UI/Pages/ExamView.cs)、[TodayAndSearchView.cs](../../src/LearnFast.UI/UI/Pages/TodayAndSearchView.cs)（`TodayPlanView` + `GlobalSearchView`）。
+  - [AppStrings.cs](../../src/LearnFast.UI/UI/Localization/AppStrings.cs) 与 [MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)（接入 `TabStudy`、`TabReview`、`TabExam`、`TabToday`、`TabSearch`）。
 - **单文件 C# 许可与分包脚本**：
   - [generate_notices.cs](../../scripts/generate_notices.cs)
   - [package_release.cs](../../scripts/package_release.cs)

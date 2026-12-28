@@ -92,7 +92,12 @@ public sealed class LlmAndBudgetTests
     public void BudgetLedgerEnforcesRunDailyLimitsAndPreservesUnknownPrice()
     {
         var unknown = new BudgetLedger(ModelPricing.Unknown);
+        Assert.Null(unknown.ReadTotals().Cost);
+        Assert.False(unknown.HasUnknownPriceUsage);
+        var free = new BudgetLedger(new ModelPricing(0, 0, 0));
+        Assert.Equal(0m, free.ReadTotals().Cost);
         unknown.RecordCall(inputTokens: 1_000, outputTokens: 200);
+        Assert.Equal(new BudgetTotals(1000, 200, null), unknown.ReadTotals());
         Assert.True(unknown.HasUnknownPriceUsage);
         Assert.Null(unknown.KnownCostSpent);
         Assert.Equal(LearnFastDomainConstants.PriceSources.Unknown, unknown.PriceSource);

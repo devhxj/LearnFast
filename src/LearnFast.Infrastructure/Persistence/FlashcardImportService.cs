@@ -4,19 +4,25 @@ using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Core.Abstractions;
 using LearnFast.Core.Export;
+using LearnFast.Core.Scheduling;
 using LearnFast.Core.Validation;
 
 namespace LearnFast.Infrastructure.Persistence;
 
-/// <summary>将 CSV 导入为独立的外部卡组。忽略文件携带的课内引用与路径，按原始行重建可追溯摘录。</summary>
+/// <summary>将 CSV 或 Anki TSV 导入为独立的外部卡组。忽略文件携带的课内引用与路径，按行重建可追溯摘录。</summary>
 public sealed class FlashcardImportService(ICourseRepository repository, IGradingEngine grading)
 {
-    public async Task<(CourseManifestPayload Manifest, int Count)> ImportAsync(string title, string csv, CancellationToken ct = default)
+    public Task<(CourseManifestPayload Manifest, int Count)> ImportAsync(string title, string csv, CancellationToken ct = default) =>
+        SaveAsync(title, csv, "csv", CourseExporter.ImportFlashcardsCsv(csv), ct);
+
+    public Task<(CourseManifestPayload Manifest, int Count)> ImportAnkiAsync(string title, string text, CancellationToken ct = default) =>
+        SaveAsync(title, text, "tsv", CourseExporter.ImportFlashcardsAnkiTsv(text), ct);
+
+    private async Task<(CourseManifestPayload Manifest, int Count)> SaveAsync(string title, string text, string sourceId,
+        IReadOnlyList<CardPayload> cards, CancellationToken ct)
     {
-        var cards = CourseExporter.ImportFlashcardsCsv(csv);
-        if (cards.Count == 0) throw new InvalidDataException("CSV · front,back");
+        if (cards.Count == 0) throw new InvalidDataException($"{sourceId} · front,back");
         var id = $"cards-{Guid.NewGuid():N}";
-        const string sourceId = "csv";
         var pages = new List<SourcePagePayload>(cards.Count);
         var topics = new List<TopicFilePayload>();
         var summaries = new List<TopicSummaryPayload>();
@@ -30,8 +36,8 @@ public sealed class FlashcardImportService(ICourseRepository repository, IGradin
             foreach (var card in batch)
             {
                 var page = pages.Count + 1;
-                var quote = $"{card.Front}\n{card.Back}";
-                var citation = $"csv_{page}";
+                var quote = $"{FlashcardContent.Text(card, false)}\n{FlashcardContent.Text(card, true)}";
+                var citation = $"{sourceId}_{page}";
                 pages.Add(new SourcePagePayload { PageNumber = page, Text = quote });
                 citations.Add(citation, new CitationPayload { SourceId = sourceId, Locator = new() { Kind = "page", Page = page }, Quote = quote });
                 normalized.Add(card with { TopicId = topicId, Refs = [citation] });
@@ -53,7 +59,7 @@ public sealed class FlashcardImportService(ICourseRepository repository, IGradin
         var source = new SourceManifestPayload
         {
             SourceId = sourceId, Title = title, SourceKind = LearnFastDomainConstants.SourceKinds.Flashcards,
-            RawSha256 = AtomicJsonStore.ComputeNormalizedSha256(Encoding.UTF8.GetBytes(csv)),
+            RawSha256 = AtomicJsonStore.ComputeNormalizedSha256(Encoding.UTF8.GetBytes(text)),
             TrustLevel = LearnFastDomainConstants.TrustLevels.ExternalUntrusted, Pages = pages
         };
         await repository.SaveSourceAsync(id, source, ct);

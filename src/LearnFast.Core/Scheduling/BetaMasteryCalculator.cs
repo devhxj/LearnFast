@@ -91,6 +91,27 @@ public sealed class BetaMasteryCalculator : IMasteryCalculator
         };
     }
 
+    /// <summary>闪卡按 FSRS 的回忆成功定义计分。没有题库难度时取中等，沿用闪卡低权重与封顶规则。</summary>
+    public TopicMasteryPayload RecordReview(TopicMasteryPayload? previous, ReviewLogEntryPayload review) =>
+        RecordAttempt(previous ?? new(), review.Rating > 1 ? 1 : 0, 3, false, "flashcard", review.ReviewedAtUtc);
+
+    /// <summary>只移除这次复习的增量，保留之后练习或考试的证据。没有中间操作时精确恢复原值（含未学习状态）。</summary>
+    public TopicMasteryPayload? UndoReview(TopicMasteryPayload current, TopicMasteryPayload? before, TopicMasteryPayload after)
+    {
+        if (current == after) return before;
+        if (current.LastDecayUtc is not { } time || after.LastDecayUtc is not { } reviewed) return current;
+        // 两个快照必须先衰减到同一时刻再相减，避免将撤销之后的练习证据一起删除。
+        var baseline = ApplyDecay(ApplyDecay(before ?? new(), reviewed), time);
+        var withRating = ApplyDecay(after, time);
+        return current with
+        {
+            Alpha = Math.Max(1.0, current.Alpha - (withRating.Alpha - baseline.Alpha)),
+            Beta = Math.Max(1.0, current.Beta - (withRating.Beta - baseline.Beta)),
+            FlashcardEvidenceCount = Math.Max(0, current.FlashcardEvidenceCount -
+                (withRating.FlashcardEvidenceCount - baseline.FlashcardEvidenceCount))
+        };
+    }
+
     public MasterySummary Summarize(TopicMasteryPayload state, DateTimeOffset utcNow)
     {
         var decayed = ApplyDecay(state, utcNow);
@@ -344,6 +365,7 @@ public static class ConceptMasteryTracker
             return current with
             {
                 ConsecutiveFirstTryCorrect = Math.Min(2, current.ConsecutiveFirstTryCorrect + 1),
+                PassedUnchecked = false,
                 NeedsReteach = false,
                 UsedExerciseIds = used
             };
@@ -352,6 +374,7 @@ public static class ConceptMasteryTracker
         return current with
         {
             ConsecutiveFirstTryCorrect = 0,
+            PassedUnchecked = false,
             NeedsReteach = true,
             UsedExerciseIds = used
         };
@@ -359,4 +382,8 @@ public static class ConceptMasteryTracker
 
     public static bool IsMastered(ConceptStatePayload state) =>
         state.ConsecutiveFirstTryCorrect >= 2 && !state.NeedsReteach;
+
+    /// <summary>跳过检查只记录通读，不能替代两次独立验证，已掌握的概念也不因再次浏览而降级。</summary>
+    public static ConceptStatePayload Skip(ConceptStatePayload state) => IsMastered(state)
+        ? state : state with { PassedUnchecked = true, NeedsReteach = false };
 }

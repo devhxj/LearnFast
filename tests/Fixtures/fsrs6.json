@@ -1,0 +1,15 @@
+{
+  "reference": "open-spaced-repetition/py-fsrs@cb8b14e5157d14e7f8e448be2e5cbb933197ff6c",
+  "start_utc": "2022-11-29T12:30:00Z",
+  "review_when_due": {
+    "ratings": [3, 3, 3, 3, 3, 3, 1, 1, 3, 3, 3, 3, 3],
+    "interval_days": [0, 2, 11, 46, 163, 498, 0, 0, 2, 4, 7, 12, 21]
+  },
+  "review_at_offsets": {
+    "ratings": [1, 3, 3, 3, 3, 3],
+    "elapsed_days": [0, 0, 1, 3, 8, 21],
+    "final_stability": 53.62691,
+    "final_difficulty": 6.3574867,
+    "absolute_tolerance": 0.0001
+  }
+}

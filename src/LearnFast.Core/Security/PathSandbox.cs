@@ -41,10 +41,10 @@ public static class PathSandbox
         }
 
         var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var fullRoot = Path.GetFullPath(rootDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDirectory));
         var fullCandidate = Path.GetFullPath(Path.Combine(fullRoot, normalizedRelative.Replace('/', Path.DirectorySeparatorChar)));
 
-        var rootPrefix = fullRoot + Path.DirectorySeparatorChar;
+        var rootPrefix = Path.EndsInDirectorySeparator(fullRoot) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
         if (!fullCandidate.StartsWith(rootPrefix, pathComparison))
         {
             throw new InvalidOperationException($"解析路径越界: {relativePath}");
@@ -61,6 +61,11 @@ public static class PathSandbox
                 {
                     throw new InvalidOperationException($"禁止访问符号链接或重解析点: {relativePath}");
                 }
+            }
+            else if (new FileInfo(probe).LinkTarget is not null)
+            {
+                // 目标尚不存在的链接也会影响后续 CreateNew、目录创建或移动。
+                throw new InvalidOperationException($"禁止访问无效链接: {relativePath}");
             }
 
             var parent = Path.GetDirectoryName(probe);

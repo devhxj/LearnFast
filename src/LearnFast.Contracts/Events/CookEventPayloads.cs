@@ -1,6 +1,6 @@
 namespace LearnFast.Contracts.Events;
 
-/// <summary>做熟运行阶段变更事件载荷。</summary>
+/// <summary>课程生成任务阶段变更事件载荷。</summary>
 public sealed record CookStageEventPayload(
     string RunId,
     string Stage,
@@ -8,7 +8,7 @@ public sealed record CookStageEventPayload(
     int CompletedUnits,
     int TotalUnits);
 
-/// <summary>做熟运行单元或主题进度事件载荷。</summary>
+/// <summary>课程生成任务单元或主题进度事件载荷。</summary>
 public sealed record CookProgressEventPayload(
     string RunId,
     long Sequence,

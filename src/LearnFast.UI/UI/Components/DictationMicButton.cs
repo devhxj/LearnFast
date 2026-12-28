@@ -7,7 +7,7 @@ using LearnFast.Infrastructure.Speech;
 namespace LearnFast.App.UI.Components;
 
 /// <summary>
-/// 输入框旁复用的口述麦克风状态条与操作组件（统一等高对齐，支持按住 <c>F9</c> 与撤销术语纠偏）。
+/// 口述状态条与操作组件，展示用户设置的快捷键和术语纠偏操作。
 /// </summary>
 public sealed partial class DictationMicButton : Component
 {
@@ -45,7 +45,7 @@ public sealed partial class DictationMicButton : Component
                     Children =
                     {
                         new Div { Style = $"width: 8px; height: 8px; border-radius: 999px; background-color: {accent}; flex-shrink: 0;" },
-                        new Text(Controller.StatusMessage) { Style = $"font-size: 13px; color: {p.MutedInk};" }
+                        new Text(DiagnosticLocalizer.Dictation(Controller)) { Style = $"font-size: 13px; color: {p.MutedInk};" }
                     }
                 },
                 actions

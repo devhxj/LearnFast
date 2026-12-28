@@ -30,7 +30,7 @@
 - [ScriptedCookFakeChatClient.cs](../../src/LearnFast.Infrastructure/Cook/ScriptedCookFakeChatClient.cs)：面向 G7 / `LEARNFAST_FAKE_AI=1` 的角色感知模拟客户端，覆盖工具模式（先 `search_sources` 再 `submit_*`）与无工具模式（围栏 JSON），支持注入首次非法引用触发修复循环、429 限流与流式延迟。
 - [BuiltinSampleCourseFactory.cs](../../src/LearnFast.Infrastructure/Cook/BuiltinSampleCourseFactory.cs)：原创示例课程《三角函数与单位圆》（`origin: "local"`），包含已确认 `topic_seed`、2 个主题、一期全部 8 种内容块与全部 6 种练习题型，经 `CourseValidator` 零问题校验通过。
 
-### MAF 工具、角色执行器、工作流、Git 快照与做熟编排器
+### MAF 工具、角色执行器、工作流、Git 快照与课程生成编排器
 
 - [CookToolRegistry.cs](../../src/LearnFast.Agent/Tools/CookToolRegistry.cs)：只读 `search_sources`、`read_page`（带随机围栏并将引用编号写入本回合允许集）与 `submit_outline`/`submit_lesson`/`submit_exercises`/`submit_cards`/`submit_answer`/`submit_verdict`；全部经宿主 `ICourseValidator` 校验后才接收，否则返回结构化错误清单供模型同轮修正。
 - [CookPipelineRoleRunner.cs](../../src/LearnFast.Agent/Runners/CookPipelineRoleRunner.cs)：按 `CapabilityProfile.SupportsTools` 自动分派 MAF `HarnessAgent` 工具模式或无工具单次 JSON 提交回退模式（最多 3 轮修复，截断输出拒收）。

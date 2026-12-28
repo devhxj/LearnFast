@@ -47,6 +47,9 @@ public sealed record EnhancersConfigPayload
 /// <summary><c>.lfpack</c> 封闭分享清单中的单个文件条目。</summary>
 public sealed record LfpackEntryPayload(string RelativePath, long SizeBytes, string Sha256);
 
+/// <summary>分享范围。附带资料包括所有页、原件及字幕，学习进度包括模考作答，两项互相独立。</summary>
+public readonly record struct LfpackExportOptions(bool IncludeSources = false, bool IncludeProgress = false);
+
 /// <summary><c>.lfpack</c> 课程包封闭分享清单（不含密钥、模型配置、<c>.git</c> 与检索索引）。</summary>
 public sealed record LfpackManifestPayload
 {
@@ -55,6 +58,8 @@ public sealed record LfpackManifestPayload
     public required string CourseId { get; init; }
     public required string Title { get; init; }
     public bool IncludesProgress { get; init; }
+    /// <summary>旧格式未声明时以实际资料清单为准。显式关闭后拒绝所有资料条目。</summary>
+    public bool? IncludesSources { get; init; }
     public DateTimeOffset CreatedAtUtc { get; init; }
     public IReadOnlyList<LfpackEntryPayload> Entries { get; init; } = [];
 }

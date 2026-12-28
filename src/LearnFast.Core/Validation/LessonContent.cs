@@ -10,6 +10,20 @@ namespace LearnFast.Core.Validation;
 /// <summary>课程写入校验和外部课包显示共享的内容块解析规则。</summary>
 public static class LessonContent
 {
+    /// <summary>可视化配额只计入有渲染路径的块，图形参数由对应校验器继续检查。</summary>
+    public static bool IsVisual(ContentBlockPayload block) => block.Type switch
+    {
+        LearnFastDomainConstants.BlockTypes.FunctionPlot => true,
+        LearnFastDomainConstants.BlockTypes.Film => IsUnitCircle(block) || block.Primitives is { Count: > 0 },
+        LearnFastDomainConstants.BlockTypes.Diagram => block.Kind is LearnFastDomainConstants.AssetSourceKinds.Primitives
+            or LearnFastDomainConstants.AssetSourceKinds.Svg or LearnFastDomainConstants.AssetSourceKinds.Mermaid
+            or LearnFastDomainConstants.AssetSourceKinds.Image || IsUnitCircle(block),
+        _ => false
+    };
+
+    public static bool IsUnitCircle(ContentBlockPayload block) =>
+        block.Kind == LearnFastDomainConstants.AssetSourceKinds.Builtin && block.Variant == "unit_circle";
+
     public static bool TryCreateQuestion(ContentBlockPayload block, [NotNullWhen(true)] out ExercisePayload? exercise)
     {
         exercise = null;
@@ -26,9 +40,20 @@ public static class LessonContent
         return true;
     }
 
-    public static bool ValidPlot(ContentBlockPayload block) =>
-        block.Expression is { Length: > 0 and <= 512 } expression && block.XMin is { } min && block.XMax is { } max
-        && double.IsFinite(max - min) && min < max && MathExpressionEngine.SampleCurve(expression, "x", min, max, 41).Count >= 2;
+    public static bool ValidPlot(ContentBlockPayload block) => FunctionPlot.Create(block)?.Draw() is not null;
+
+    /// <summary>资料图片只通过块内的已核引用定位。导入课程没有原件时由显示端保留图注。</summary>
+    public static string? PictureReference(ContentBlockPayload block) =>
+        block.Kind == LearnFastDomainConstants.AssetSourceKinds.Image && block.ImageRef is { Length: > 0 } id
+        && block.Refs.Contains(id, StringComparer.Ordinal) ? id : null;
+
+    /// <summary>Mermaid 仅交给本地渲染器。限制输入规模，排除外链、配置指令和原始标记，失败时可显示图注。</summary>
+    public static bool ValidMermaid(string? source) =>
+        !string.IsNullOrWhiteSpace(source) && source.Length <= CourseScaleLimits.Default.MaxBlockChars
+        && source.Count(c => c == '\n') < DiagramBudgets.MaxPrimitives
+        && !source.Contains("%%{", StringComparison.Ordinal) && !source.Contains("://", StringComparison.Ordinal)
+        && !source.Contains("javascript:", StringComparison.OrdinalIgnoreCase)
+        && !source.AsSpan().TrimStart().StartsWith("---");
 
     public static string? ValidSvg(ContentBlockPayload block) =>
         block.ExtraFields?.TryGetValue("svg", out var element) == true && element.ValueKind == JsonValueKind.String

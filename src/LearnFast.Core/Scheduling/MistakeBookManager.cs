@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using LearnFast.Contracts.Learning;
+using LearnFast.Contracts.Course;
 
 namespace LearnFast.Core.Scheduling;
 
@@ -10,12 +11,23 @@ public static class MistakeBookManager
 {
     public static ImmutableArray<int> IntervalDays => MistakeBookScheduler.IntervalsDays;
 
+    /// <summary>课上、练习或考试的有效首答。提前练习和借助提示答对不能越过间隔，错误则重新开始计时。</summary>
+    public static ProgressPayload RecordAttempt(ProgressPayload progress, ExercisePayload question, bool correct,
+        bool assisted, DateTimeOffset now)
+    {
+        if (!correct) return RecordWrongAttempt(progress, question.Id, question.TopicId, now, question);
+        return !assisted && progress.MistakeBook.TryGetValue(question.Id, out var entry)
+            && entry.NextDueUtc <= now && entry.TopicId == question.TopicId
+            ? RecordCorrectReview(progress, question.Id, now) : progress;
+    }
+
     /// <summary>记录一次做错（练习、「先猜一猜」或模拟考）：新题入第 0 阶段，已有题重置回第 0 阶段并累计错次。</summary>
     public static ProgressPayload RecordWrongAttempt(
         ProgressPayload progress,
         string exerciseId,
         string topicId,
-        DateTimeOffset utcNow)
+        DateTimeOffset utcNow,
+        ExercisePayload? question = null)
     {
         ArgumentNullException.ThrowIfNull(progress);
         var book = new Dictionary<string, MistakeEntryPayload>(progress.MistakeBook, StringComparer.Ordinal);
@@ -23,7 +35,7 @@ public static class MistakeBookManager
         var next = MistakeBookScheduler.ApplyAttempt(existing, exerciseId, topicId, isCorrect: false, utcNow);
         if (next is not null)
         {
-            book[exerciseId] = next;
+            book[exerciseId] = next with { Question = question ?? existing?.Question };
         }
 
         return progress with { MistakeBook = book };

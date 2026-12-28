@@ -9,7 +9,7 @@ namespace LearnFast.Infrastructure.Git;
 /// 基于 <c>LibGit2Sharp</c> 的课程包本地版本历史服务（`.git` 位于 <c>Courses/&lt;courseId&gt;/</c>）。
 /// </summary>
 /// <remarks>
-/// 每次做熟定稿或增量改课各提交一次；仅纳入课程包内容与引用元数据，
+/// 每次课程生成完毕或增量改课各提交一次；仅纳入课程包内容与引用元数据，
 /// 自动忽略运行日志（<c>runs/</c>）、检索库（<c>index.sqlite*</c>）、语音缓存与敏感加密文件。
 /// </remarks>
 public sealed class GitCourseHistoryService : ICourseGitService, ICourseHistoryReader
@@ -28,6 +28,9 @@ public sealed class GitCourseHistoryService : ICourseGitService, ICourseHistoryR
         progress.json
         reviews.json
         reviews.jsonl
+        sources/*/raw/
+        exams/
+        tutor/
         """;
 
     public bool HasRepository(string courseDirectory) =>
@@ -56,6 +59,8 @@ public sealed class GitCourseHistoryService : ICourseGitService, ICourseHistoryR
             }
 
             using var repo = new Repository(courseDirectory);
+            // 旧课程可能已有自定义 .gitignore，不能覆盖。运行时同时保护新引入的原件目录和作答草稿。
+            repo.Ignore.AddTemporaryRules(["sources/*/raw/", "exams/", "tutor/"]);
             Commands.Stage(repo, "*");
 
             var status = repo.RetrieveStatus(new StatusOptions { IncludeIgnored = false });

@@ -1,0 +1,114 @@
+using AwAUI;
+using AwAUI.Headless;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Text.Testing;
+using AwAUI.UI;
+using LearnFast.Core.Layout;
+using Xunit;
+
+namespace LearnFast.IntegrationTests;
+
+/// <summary>通过可访问名称定位真实布局框，点击窗口内的控件。测试不需要知道组件内部的事件处理器。</summary>
+internal ref struct InteractionWindow
+{
+    private readonly LearnFast.App.HeadlessSession _session = new();
+    private readonly SoftwareRenderBackend _backend = new();
+    private readonly HeadlessWindow _window;
+    private readonly Size _size;
+    private long _clock;
+    public UIHost Host { get; }
+    public AdaptiveLayoutProfile Layout { get; }
+
+    // 结构的隐式无参构造只做清零。显式转发确保每种窗口尺寸都拥有可释放的平台与后端。
+    public InteractionWindow() : this(420, 1000) { }
+
+    public InteractionWindow(int width, int height)
+    {
+        LearnFast.App.UI.Styles.LearnFastStyleSheet.EnsureRegistered();
+        var platform = _session.Platform;
+        _size = new Size(width, height);
+        var options = new WindowOptions { Size = _size };
+        Layout = AdaptiveLayoutProfile.Resolve(ViewportMetrics.DesktopDefault with { WidthDp = width, HeightDp = height });
+        _window = Assert.IsType<HeadlessWindow>(platform.CreateWindow(options));
+        Host = new UIHost(_window, _backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+    }
+
+    public void Mount(Node view)
+    {
+        Host.Mount(view);
+        Frame();
+    }
+
+    public bool Has(string name) => Host.Root.Accessibility.FindFirstByName(name) is not null;
+
+    public Rect Bounds(string name, string? role = null)
+    {
+        var target = Host.Root.Accessibility.FindByName(name).FirstOrDefault(node => role is null || node.Role == role);
+        Assert.True(target is not null, name);
+        var rect = target.Element.GetBoundingClientRect();
+        Assert.True(rect.Width > 0 && rect.Height > 0 && rect.X >= 0 && rect.Y >= 0
+            && rect.X + rect.Width <= _size.Width && rect.Y + rect.Height <= _size.Height, $"{name} {rect}");
+        return rect;
+    }
+
+    public void Click(string name)
+    {
+        var rect = Bounds(name);
+        Click(new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2));
+    }
+
+    public void Click(Point point) => Press(point, 20);
+
+    public void Press(Point point, int milliseconds)
+    {
+        _window.SendPointer(new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1,
+            point, PointerButtons.Left, PointerButtons.Left, default, TimeSpan.FromMilliseconds(_clock += 20)));
+        _window.SendPointer(new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1,
+            point, PointerButtons.Left, PointerButtons.None, default, TimeSpan.FromMilliseconds(_clock += milliseconds)));
+        Frame();
+    }
+
+    public void Type(string name, string content)
+    {
+        // 题注和输入框可能同名，必须真正点击可编辑控件。
+        Click(Bounds(name, "textbox").Center);
+        _window.SendText(content);
+        Frame();
+    }
+
+    public void Frame()
+    {
+        _session.Platform.RunFrame();
+        Host.RunFrame();
+        _session.Platform.RunFrame();
+    }
+
+    /// <summary>在创建窗口的线程泵送后台工作回调，直到指定的实际控件出现或测试超时。</summary>
+    public void WaitFor(string name)
+    {
+        var limit = Environment.TickCount64 + 10000;
+        while (!Has(name) && Environment.TickCount64 < limit)
+        {
+            TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+            Thread.Yield();
+            Frame();
+        }
+        Assert.True(Has(name), name);
+    }
+
+    public void Capture(string name, bool compare = false)
+    {
+        using var snapshot = Host.CaptureSnapshot(1);
+        Assert.NotNull(snapshot);
+        VisualEvidence.Capture(snapshot, name, compare);
+    }
+
+    public void Dispose()
+    {
+        Host.Dispose();
+        _window.Dispose();
+        _backend.Dispose();
+        _session.Dispose();
+    }
+}

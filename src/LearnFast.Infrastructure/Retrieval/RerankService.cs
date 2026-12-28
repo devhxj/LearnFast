@@ -46,6 +46,8 @@ public sealed class RerankService : IRerankService, IDisposable
         }
     }
 
+    public RetrievalWindow Window => RetrievalWindow.From(_configProvider());
+
     public bool IsAvailable
     {
         get
@@ -80,6 +82,8 @@ public sealed class RerankService : IRerankService, IDisposable
         }
 
         var cfg = _configProvider();
+        var window = RetrievalWindow.From(cfg);
+        if (documents.Count > window.Candidates) documents = documents.Take(window.Candidates).ToArray();
         if (string.Equals(cfg.Mode, "local", StringComparison.OrdinalIgnoreCase))
         {
             if (!_local.IsAvailable(cfg))
@@ -88,7 +92,7 @@ public sealed class RerankService : IRerankService, IDisposable
             }
 
             using var localTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            localTimeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(cfg.TimeoutSeconds, 1, 60)));
+            localTimeoutCts.CancelAfter(TimeSpan.FromSeconds(window.TimeoutSeconds));
             try
             {
                 return await _local.ScoreAsync(query, documents, cfg, localTimeoutCts.Token).ConfigureAwait(false);
@@ -115,7 +119,7 @@ public sealed class RerankService : IRerankService, IDisposable
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(cfg.TimeoutSeconds, 1, 60)));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(window.TimeoutSeconds));
 
         try
         {
@@ -123,7 +127,7 @@ public sealed class RerankService : IRerankService, IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Post, url);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
 
-            var topN = Math.Clamp(cfg.TopK, 1, Math.Min(20, documents.Count));
+            var topN = Math.Min(window.TopK, documents.Count);
             var body = JsonSerializer.Serialize(
                 new CohereRerankRequest(cfg.Model!, query, documents, topN),
                 InfrastructureJsonContext.Default.CohereRerankRequest);
@@ -146,8 +150,8 @@ public sealed class RerankService : IRerankService, IDisposable
             }
 
             return parsed.Results
-                .Where(r => r.Index >= 0 && r.Index < documents.Count)
-                .OrderByDescending(r => r.RelevanceScore)
+                .Where(r => r.Index >= 0 && r.Index < documents.Count && double.IsFinite(r.RelevanceScore))
+                .OrderByDescending(r => r.RelevanceScore).DistinctBy(r => r.Index).Take(topN)
                 .Select(r => new RerankScoreItem(r.Index, r.RelevanceScore))
                 .ToList();
         }

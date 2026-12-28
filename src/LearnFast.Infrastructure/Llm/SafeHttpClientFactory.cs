@@ -21,6 +21,9 @@ public static class SafeHttpClientFactory
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
+            // 不继承进程代理或站点 Cookie。连接检查的主机必须是实际请求主机，网页导入也不能沿用先前授权。
+            UseProxy = false,
+            UseCookies = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectCallback = ConnectToVerifiedPublicHostAsync
         };

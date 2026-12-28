@@ -16,6 +16,7 @@ public sealed partial class EnhancersAndShareView : Component
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     private readonly State<bool> _includeProgress = new(false);
+    private readonly State<bool> _includeSources = new(false);
     public string? StatusMessage { get; init; }
     public Action<string>? OnToggleEnhancer { get; init; }
     public Action<string>? OnToggleConsent { get; init; }
@@ -35,7 +36,7 @@ public sealed partial class EnhancersAndShareView : Component
     private string _description = "";
     public Action? OnPreviewTts { get; init; }
     public Action? OnTranscribeAudio { get; init; }
-    public Action<bool>? OnExportLfpack { get; init; }
+    public Action<LfpackExportOptions>? OnExportLfpack { get; init; }
     public Action? OnImportLfpack { get; init; }
 
     protected override Node Build()
@@ -65,7 +66,14 @@ public sealed partial class EnhancersAndShareView : Component
             var id = draft.Id;
             var fields = new List<Node>
             {
-                Field("HTTPS", draft.Endpoint, s => draft.Endpoint = s),
+                Field("HTTPS", draft.Endpoint, s =>
+                {
+                    if (s == draft.Endpoint) return;
+                    draft.Endpoint = s;
+                    if (draft.Key.Length == 0) return;
+                    draft.Key = "";
+                    Invalidate();
+                }),
                 Field(AppStrings.Get("settings.model_id"), draft.Model, s => draft.Model = s),
                 Field("API Key", draft.Key, s => draft.Key = s, true)
             };
@@ -97,9 +105,13 @@ public sealed partial class EnhancersAndShareView : Component
         // 3. .lfpack 课程包分享与导入
         var shareRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
         shareRow.Children.Add(UiPrimitives.Button(p, layout, _includeProgress.Value ? AppStrings.Get("share.include_progress_on") : AppStrings.Get("share.include_progress_off"), _includeProgress.Value ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => _includeProgress.Value = !_includeProgress.Value));
-        shareRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.export_lfpack"), UiButtonVariant.Primary, () => OnExportLfpack?.Invoke(_includeProgress.Value)));
+        shareRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(_includeSources.Value ? "share.sources_on" : "share.sources_off"),
+            _includeSources.Value ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () => _includeSources.Value = !_includeSources.Value));
+        shareRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.export_lfpack"), UiButtonVariant.Primary,
+            () => OnExportLfpack?.Invoke(new(_includeSources.Value, _includeProgress.Value))));
         shareRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("share.import_lfpack"), UiButtonVariant.Secondary, () => OnImportLfpack?.Invoke()));
-        root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("share.lfpack_heading"), children: [shareRow]));
+        root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("share.lfpack_heading"),
+            subtitle: AppStrings.Get("share.scope"), children: [shareRow]));
 
         if (!string.IsNullOrWhiteSpace(StatusMessage))
         {

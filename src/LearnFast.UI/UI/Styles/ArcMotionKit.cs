@@ -8,6 +8,15 @@ namespace LearnFast.App.UI.Styles;
 /// <summary>全仓动效等级的单一事实源：将设置字符串与系统减少动效偏好统一解析为 <see cref="ArcMotionLevel"/>。</summary>
 public static class ArcMotionPolicy
 {
+    /// <summary>设置页展示顺序，与 ui-theme.json 存储值一致。</summary>
+    public static IReadOnlyList<string> Options { get; } = ["system", "full", "reduced", "off"];
+
+    /// <summary>软件绘制时，跟随系统默认只暂停无限循环的装饰动画，保留切页、翻卡和课内播放。
+    /// 用户选择全部动效时仍可开启装饰，减弱和关闭时避免持续的背景运动。</summary>
+    public static ArcMotionLevel Decorations(string? setting, ArcMotionLevel resolved, bool software) =>
+        resolved == ArcMotionLevel.Full && (!software || string.Equals(setting, "full", StringComparison.OrdinalIgnoreCase))
+            ? ArcMotionLevel.Full : ArcMotionLevel.Off;
+
     public static ArcMotionLevel Resolve(string? setting, bool systemPrefersReducedMotion = false)
     {
         if (string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase))
@@ -67,7 +76,14 @@ public static class LearnFastStyleSheet
         var gentle = ArcMotionPresets.Get(ArcSpring.Gentle).ToCssLinear(12);
         var morph = ArcMotionPresets.Get(ArcSpring.Morph).ToCssLinear(12);
 
+        // AwAUI.Controls 的 Slider 用轨道实际宽度换算指针位置。只有滑杆外框有宽度时，键盘可操作但拖动无效。
         return $$"""
+            .aw-slider { display:flex; align-items:center; height:36px; width:100%; padding:0 10px; box-sizing:border-box; cursor:pointer; }
+            .aw-slider [data-slot="slider-track"] { width:100%; height:6px; border-radius:3px; background-color:{{ThemePalette.WarmPaper.Border}}; }
+            .aw-slider [data-slot="slider-range"] { border-radius:3px; background-color:{{ThemePalette.WarmPaper.Indigo}}; }
+            .aw-slider [data-slot="slider-thumb"] { width:16px; height:16px; border-radius:8px; background-color:{{ThemePalette.WarmPaper.Indigo}}; }
+            .lf-dark .aw-slider [data-slot="slider-track"] { background-color:{{ThemePalette.PineInk.Border}}; }
+            .lf-dark .aw-slider [data-slot="slider-range"], .lf-dark .aw-slider [data-slot="slider-thumb"] { background-color:{{ThemePalette.PineInk.Indigo}}; }
             @keyframes lf-cloud-drift {
               0% { transform: translateX(-10px) translateY(0px); }
               50% { transform: translateX(12px) translateY(-4px); }
@@ -377,8 +393,7 @@ public sealed partial class ArcLivingFloat : Component
 }
 
 /// <summary>
-/// 基于 <see cref="MotionValue"/> 与 <see cref="ArcSpring"/> 的舞台弹簧切场容器：
-/// 首次挂载即刻清晰首绘；当 <see cref="TransitionKey"/> 变化（切页、切步、翻卡）时，以真实物理弹簧完成轻柔上浮缩放与淡入过渡。
+/// 首次挂载立即显示。仅当 <see cref="TransitionKey"/> 变化时，用 <see cref="MotionValue"/> 驱动弹簧过渡。
 /// </summary>
 public sealed partial class ArcSpringStage : Component
 {
@@ -386,8 +401,12 @@ public sealed partial class ArcSpringStage : Component
     private readonly MotionValue _progress = new(1.0);
     private string? _lastTransitionKey;
 
-    public required string TransitionKey { get; init; }
-    public required Node Child { get; init; }
+    // AwAUI 的生成器只会为 set 属性生成 AdoptProps。若 Child 为 init，父页面每次重绘
+    // 都会卸载整棵子树，打断输入法、光标及正在执行的弹簧动画。
+    public required string TransitionKey { get; set; }
+    public required Node Child { get; set; }
+    /// <summary>整页过渡只平移，避免为长表单生成整页的透明缩放层。卡片和学习步骤仍可缩放淡入。</summary>
+    public bool IsPage { get; init; }
     public ArcMotionLevel MotionLevel { get; init; } = ArcMotionLevel.Full;
     public ArcSpring SpringPreset { get; init; } = ArcSpring.Morph;
     public float SlideDistancePx { get; init; } = 12f;
@@ -439,7 +458,7 @@ public sealed partial class ArcSpringStage : Component
     private void TriggerSpringTransition()
     {
         var clock = Root?.Clock;
-        if (clock is null || MotionLevel == ArcMotionLevel.Off)
+        if (clock is null || MotionLevel == ArcMotionLevel.Off || (IsPage && MotionLevel == ArcMotionLevel.Reduced))
         {
             _progress.Jump(1.0);
             _stageRef.Current?.ClearVisualOverride();
@@ -469,10 +488,13 @@ public sealed partial class ArcSpringStage : Component
         else
         {
             props.TranslateY = (float)((1.0 - t) * SlideDistancePx);
-            var scale = (float)(0.986 + 0.014 * t);
-            props.ScaleX = scale;
-            props.ScaleY = scale;
-            props.Opacity = (float)Math.Clamp(0.32 + 0.68 * t, 0.0, 1.0);
+            if (!IsPage)
+            {
+                var scale = (float)(0.986 + 0.014 * t);
+                props.ScaleX = scale;
+                props.ScaleY = scale;
+                props.Opacity = (float)Math.Clamp(0.32 + 0.68 * t, 0.0, 1.0);
+            }
         }
 
         el.SetVisualOverride(in props);

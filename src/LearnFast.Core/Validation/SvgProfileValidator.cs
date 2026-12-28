@@ -46,7 +46,13 @@ public static partial class SvgProfileValidator
         "script", "foreignObject", "text", "tspan", "filter", "mask", "pattern", "marker", "image", "iframe", "a"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    public static SvgValidationResult Validate(string? svg, SvgProfileLimits? limits = null)
+    public static SvgValidationResult Validate(string? svg, SvgProfileLimits? limits = null) =>
+        ValidateCore(svg, limits, localChart: false);
+
+    /// <summary>只用于本机图表引擎刚生成的内存图形，可保留图中文字和箭头。此输出不得作为课包 SVG 进行存储或导出。</summary>
+    public static SvgValidationResult ValidateRenderedChart(string? svg) => ValidateCore(svg, null, localChart: true);
+
+    private static SvgValidationResult ValidateCore(string? svg, SvgProfileLimits? limits, bool localChart)
     {
         limits ??= SvgProfileLimits.Default;
         var issues = new List<SvgValidationIssue>();
@@ -115,11 +121,12 @@ public static partial class SvgProfileValidator
                             return new SvgValidationResult(false, issues);
                         }
 
-                        if (ForbiddenExplicitElements.Contains(localName))
+                        var localOnly = localChart && localName is "text" or "tspan" or "marker";
+                        if (!localOnly && ForbiddenExplicitElements.Contains(localName))
                         {
                             issues.Add(new SvgValidationIssue(BuildPath(stack, localName), "forbidden_element", $"禁止使用元素 <{localName}>。"));
                         }
-                        else if (!AllowedElements.Contains(localName))
+                        else if (!localOnly && !AllowedElements.Contains(localName))
                         {
                             issues.Add(new SvgValidationIssue(BuildPath(stack, localName), "unknown_element", $"元素 <{localName}> 不在 LearnFast SVG 子集内。"));
                         }

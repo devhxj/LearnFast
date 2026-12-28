@@ -1,6 +1,5 @@
 using AwA.Arc;
 using AwA.Arc.Motion;
-using AwAUI.Svg;
 using AwAUI.UI;
 using LearnFast.App.State;
 using LearnFast.App.UI.Components;
@@ -11,8 +10,6 @@ using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Core.Layout;
 using LearnFast.Core.Validation;
-using LearnFast.Core.Diagrams;
-using LearnFast.Core.Watercolor;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -23,20 +20,33 @@ namespace LearnFast.App.UI.Pages;
 public sealed partial class StudyView : Component
 {
     public required StudyPageState State { get; init; }
+    public LearnFast.Core.Abstractions.PagePreviewPixels? Cover { get; init; }
+    public LearnFast.Core.Abstractions.ISourcePageReader? SourceReader { get; init; }
     public required ThemePalette Palette { get; init; }
-    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
+    /// <summary>同一课节的进度版本。更换 State 时重建视图，进度或尺寸变化保留输入焦点。</summary>
+    public int Revision { get; set; }
+    public double ReadingHeight { get; set; } = LearnFast.Contracts.App.UiThemePayload.DefaultLineHeight;
+    public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
     public ArcMotionLevel MotionLevel { get; init; } = ArcMotionLevel.Full;
     public TutorPageState? EmbeddedTutorState { get; init; }
-    public Node? TutorPanel { get; init; }
+    public Node? TutorPanel { get; set; }
     public Action? OnToggleTutor { get; init; }
-    public bool ShowTutorSidebar { get; init; }
+    public bool ShowTutorSidebar { get; set; }
     public Action? OnStateChanged { get; init; }
     public Action<string>? OnOpenSideQuestion { get; init; }
     public Action? OnReadAloudStep { get; init; }
+    public bool ReadingAloud { get; set; }
+    public Action? OnStopReading { get; init; }
     public IReadOnlyList<TopicFilePayload> Lessons { get; init; } = [];
     public IReadOnlyList<ExerciseCardState> PracticeCards { get; init; } = [];
+    public ExerciseCardState? Recommended { get; init; }
+    public Action? OnReference { get; init; }
+    public Action? OnNextVariant { get; init; }
+    public Action<ExerciseCardState>? OnAssisted { get; init; }
     public Action<ExerciseCardState>? OnAnswerFocus { get; init; }
     public Action<ExerciseCardState>? OnSubmitPractice { get; init; }
+    public Action<ExerciseCardState>? OnAskHint { get; init; }
+    public Action<ExercisePayload, LearnFast.Core.Abstractions.GradingResult>? OnAnsweredQuestion { get; init; }
     public Action<string, string>? OnSelectLesson { get; init; }
 
     protected override Node Build()
@@ -66,11 +76,15 @@ public sealed partial class StudyView : Component
         var rightTools = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;" };
         rightTools.Children.Add(UiPrimitives.SegmentedControl(p, layout,
         [
-            new(AppStrings.Get("study.mode_guided"), State.Mode == StudyWalkMode.Guided, () => { State.Mode = StudyWalkMode.Guided; OnStateChanged?.Invoke(); }),
-            new(AppStrings.Get("study.mode_free"), State.Mode == StudyWalkMode.Free, () => { State.Mode = StudyWalkMode.Free; OnStateChanged?.Invoke(); }),
-            new(AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); })
+            new(AppStrings.Get("study.mode_guided"), State.Mode == StudyWalkMode.Guided, () => { OnStopReading?.Invoke(); State.Mode = StudyWalkMode.Guided; OnStateChanged?.Invoke(); }),
+            new(AppStrings.Get("study.mode_free"), State.Mode == StudyWalkMode.Free, () => { OnStopReading?.Invoke(); State.Mode = StudyWalkMode.Free; OnStateChanged?.Invoke(); }),
+            new(AppStrings.Get("study.mode_reading"), State.Mode == StudyWalkMode.Reading, () => { OnStopReading?.Invoke(); State.Mode = StudyWalkMode.Reading; OnStateChanged?.Invoke(); })
         ]));
-        rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.read_aloud"), UiButtonVariant.Secondary, () => OnReadAloudStep?.Invoke(), compact: true, icon: UiIconKind.Speaker));
+        rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(ReadingAloud ? "source.stop_audio" : "study.read_aloud"),
+            UiButtonVariant.Secondary, () => { if (ReadingAloud) OnStopReading?.Invoke(); else OnReadAloudStep?.Invoke(); },
+            compact: true, icon: UiIconKind.Speaker));
+        if (OnReference is not null)
+            rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.reference"), UiButtonVariant.Secondary, OnReference, compact: true));
         rightTools.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("nav.tutor"), ShowTutorSidebar ? UiButtonVariant.TintInfo : UiButtonVariant.Secondary, () =>
         {
             OnToggleTutor?.Invoke();
@@ -100,15 +114,15 @@ public sealed partial class StudyView : Component
 
         var blocks = State.Mode == StudyWalkMode.Reading
             ? State.Lesson.Steps.SelectMany(s => s).ToList()
-            : State.CurrentBlocks;
+            : State.VisibleBlocks;
 
         // 建立本页引用编号表（展示简洁编号 [1]/[2] 而非原始技术键 [cit_ref]）
         var citationIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var b in blocks)
         {
-            foreach (var r in b.Refs)
+            foreach (var r in b.Refs ?? [])
             {
-                if (!citationIndex.ContainsKey(r))
+                if (!string.IsNullOrWhiteSpace(r) && !citationIndex.ContainsKey(r))
                 {
                     citationIndex[r] = citationIndex.Count + 1;
                 }
@@ -118,7 +132,7 @@ public sealed partial class StudyView : Component
         var sheetPad = layout.IsCompactPhone ? 20 : 30;
         var sheet = new Div
         {
-            Style = $"padding: {sheetPad}px; border-radius: {UiDesignTokens.RadiusLg + 8}px; background-color: {p.ReadingPaper}; backdrop-filter: blur(14px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; gap: 18px; width: 100%; box-sizing: border-box;"
+            Style = $"padding: {sheetPad}px; border-radius: {UiDesignTokens.RadiusLg + 8}px; background-color: {p.ReadingPaper}; {p.BackdropBlur(14)} border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; display: flex; flex-direction: column; gap: 18px; width: 100%; box-sizing: border-box;"
         };
 
         for (var i = 0; i < blocks.Count; i++)
@@ -150,7 +164,7 @@ public sealed partial class StudyView : Component
                 layout,
                 "← " + AppStrings.Get("study.prev_step"),
                 UiButtonVariant.Secondary,
-                () => { State.TryPrevStep(); OnStateChanged?.Invoke(); },
+                () => { OnStopReading?.Invoke(); State.TryPrevStep(); OnStateChanged?.Invoke(); },
                 enabled: State.CurrentStepIndex > 0));
 
             if (blocked)
@@ -182,7 +196,7 @@ public sealed partial class StudyView : Component
                 layout,
                 AppStrings.Get("study.next_step") + " →",
                 UiButtonVariant.Success,
-                () => { State.TryNextStep(); OnStateChanged?.Invoke(); },
+                () => { OnStopReading?.Invoke(); State.TryNextStep(); OnStateChanged?.Invoke(); },
                 enabled: !blocked && State.CurrentStepIndex < totalSteps - 1));
 
             mainColumn.Children.Add(footer);
@@ -190,7 +204,7 @@ public sealed partial class StudyView : Component
 
         bodyRow.Children.Add(mainColumn);
 
-        // 3. 右侧「小导师与出处」检查器侧栏（会轻轻呼吸浮动的小猫头鹰对话气泡 + 柔和引用摘录）
+        // 3. 右侧栏可并排核对原始资料和导师对话。
         var hasInspector = State.ActiveCitation is not null || (ShowTutorSidebar && EmbeddedTutorState is not null);
         if (hasInspector)
         {
@@ -204,51 +218,20 @@ public sealed partial class StudyView : Component
 
             if (State.ActiveCitation is { } cit)
             {
-                var mascotBubble = new Div
+                sidebar.Children.Add(new SourceCitationView
                 {
-                    Style = $"padding: 13px; border-radius: 14px; background-color: {p.HeroWash}; background-image: {p.HeroGradient}; border: 1px solid {p.BorderSoft}; display: flex; flex-direction: row; align-items: center; gap: 11px;",
-                    Children =
-                    {
-                        new ArcLivingFloat
-                        {
-                            MotionLevel = MotionLevel,
-                            Mode = LivingFloatMode.GentleBob,
-                            AmplitudePx = 2.6f,
-                            PeriodSeconds = 4.6,
-                            Child = WatercolorIllustrations.OwlMascot(p, sizePx: 48)
-                        },
-                        new Text(AppStrings.Get("study.tutor_cheer"))
-                        {
-                            Style = $"font-size: 13px; font-weight: 500; color: {p.Ink}; line-height: 1.5; flex: 1;"
-                        }
-                    }
-                };
-
-                sidebar.Children.Add(UiPrimitives.SectionCard(
-                    p,
-                    layout,
-                    title: AppStrings.Get("study.tutor_tip_title"),
-                    subtitle: AppStrings.Format("study.source_label", cit.SourceId, cit.Locator.Page ?? cit.Locator.Slide ?? 1),
-                    headerRight: UiPrimitives.Button(p, layout, AppStrings.Get("common.collapse"), UiButtonVariant.Secondary, () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); }, compact: true),
-                    children:
-                    [
-                        mascotBubble,
-                        UiPrimitives.AccentCallout(
-                            p.SurfaceSubtleGlass,
-                            p.Indigo,
-                            p.Border,
-                            new Text(cit.Quote ?? AppStrings.Get("study.no_quote"))
-                            {
-                                Style = $"font-size: 13px; color: {p.Ink}; line-height: 1.6;"
-                            })
-                    ]));
+                    Key = (State.Manifest.Id, State.ActiveCitationId),
+                    Reader = SourceReader, CourseId = State.Manifest.Id, Citation = cit,
+                    Layout = layout, Palette = p,
+                    OnClose = () => { State.ActiveCitationId = null; OnStateChanged?.Invoke(); }
+                });
             }
 
             if (ShowTutorSidebar && EmbeddedTutorState is not null)
             {
                 sidebar.Children.Add(new Div
                 {
-                    Style = $"padding: 16px; border-radius: {UiDesignTokens.RadiusLg + 4}px; background-color: {p.CardGlass}; backdrop-filter: blur(10px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; box-sizing: border-box;",
+                    Style = $"padding: 16px; border-radius: {UiDesignTokens.RadiusLg + 4}px; background-color: {p.CardGlass}; {p.BackdropBlur(10)} border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowCard}; box-sizing: border-box;",
                     Children =
                     {
                         TutorPanel ?? new TutorView
@@ -268,17 +251,37 @@ public sealed partial class StudyView : Component
         root.Children.Add(bodyRow);
         if (State.Mode != StudyWalkMode.Reading && !State.CurrentStepHasBlockingAsk)
         {
-            var next = PracticeCards.FirstOrDefault(c => !State.ConceptState.UsedExerciseIds.Contains(c.Exercise.Id));
-            if (State.ConceptState.NeedsReteach && next is not null)
+            var guided = State.Mode == StudyWalkMode.Guided;
+            var next = guided ? Recommended : null;
+            var mastered = LearnFast.Core.Scheduling.ConceptMasteryTracker.IsMastered(State.ConceptState);
+            if (guided && State.ConceptState.NeedsReteach && next is not null)
             {
-                var explanation = next.Exercise.Hints.FirstOrDefault() ?? State.Lesson.Steps.SelectMany(step => step)
+                // 不用下一题的提示讲解上一题，避免把带提示的解答当成独立首答，也不提前展示后续步骤。
+                var explanation = State.VisibleBlocks
                     .FirstOrDefault(block => block.Type == LearnFastDomainConstants.BlockTypes.Text)?.Markdown;
                 root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("study.retry_concept") + " " + explanation, UiTone.Info));
             }
-            else if (LearnFast.Core.Scheduling.ConceptMasteryTracker.IsMastered(State.ConceptState))
+            else if (guided && mastered)
                 root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("study.mastered"), UiTone.Success));
-            foreach (var card in PracticeCards.OrderByDescending(c => State.ConceptState.NeedsReteach && c == next))
-                root.Children.Add(ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), () => OnStateChanged?.Invoke(), () => OnAnswerFocus?.Invoke(card)));
+            if (guided && !mastered && currentStep == totalSteps)
+            {
+                if (State.ConceptState.PassedUnchecked)
+                    root.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Get("study.unchecked"), UiTone.Info));
+                else root.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get(next is null ? "study.complete_unchecked" : "study.skip_check"),
+                    UiButtonVariant.Secondary, () => { State.SkipCheck(); OnStateChanged?.Invoke(); }));
+            }
+            if (OnNextVariant is not null)
+                root.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.variant"), UiButtonVariant.Secondary, OnNextVariant));
+            foreach (var card in PracticeCards.OrderByDescending(c => c == next))
+            {
+                if (card == next) root.Children.Add(new Text(AppStrings.Get("study.recommended")) { Style = $"color:{p.MossText}; font-weight:600;" });
+                // 解析预览仅影响本页，逐字编辑不应触发保存学习进度。换题时按题卡身份隔离编辑状态。
+                var practice = ExerciseResponse.Practice(p, layout, card, c => OnSubmitPractice?.Invoke(c), Invalidate,
+                    () => OnAnswerFocus?.Invoke(card), OnAskHint is null ? null : () => OnAskHint(card),
+                    () => OnAssisted?.Invoke(card));
+                practice.Key = card;
+                root.Children.Add(practice);
+            }
         }
         return root;
     }
@@ -307,7 +310,7 @@ public sealed partial class StudyView : Component
             case LearnFastDomainConstants.BlockTypes.Text:
                 section.Children.Add(new Text(UiPrimitives.CleanInlineMarkdown(b.Markdown ?? b.Text))
                 {
-                    Style = $"font-size: 15px; color: {p.Ink}; line-height: 1.75;"
+                    Style = $"font-size: 15px; color: {p.Ink}; line-height: {UiDesignTokens.ReadingLineHeight(ReadingHeight)};"
                 });
                 break;
 
@@ -339,7 +342,7 @@ public sealed partial class StudyView : Component
                     borderAccent,
                     p.Border,
                     titleRow,
-                    new Text(UiPrimitives.CleanInlineMarkdown(b.Markdown)) { Style = $"font-size: 14px; color: {p.Ink}; line-height: 1.6;" }));
+                    new Text(UiPrimitives.CleanInlineMarkdown(b.Markdown)) { Style = $"font-size: 14px; color: {p.Ink}; line-height: {UiDesignTokens.ReadingLineHeight(ReadingHeight)};" }));
                 break;
             }
 
@@ -361,21 +364,11 @@ public sealed partial class StudyView : Component
             case LearnFastDomainConstants.BlockTypes.Diagram:
             case LearnFastDomainConstants.BlockTypes.FunctionPlot:
             {
-                var plot = b.Type == LearnFastDomainConstants.BlockTypes.FunctionPlot;
-                var svg = plot
-                    ? LessonContent.ValidPlot(b) ? BuiltinWatercolorObjects.RenderFunctionPlotSvg(b.Expression!, b.XMin!.Value, b.XMax!.Value, p.ModeId) : null
-                    : b.Kind switch
-                    {
-                        LearnFastDomainConstants.AssetSourceKinds.Builtin when b.Variant == "unit_circle" => BuiltinWatercolorObjects.RenderUnitCircleSvg(p.ModeId),
-                        LearnFastDomainConstants.AssetSourceKinds.Primitives when LessonContent.ResolveDiagram(b) is { } spec =>
-                            DiagramSerializer.RenderToSvg(spec, BuiltinWatercolorObjects.ToCorePalette(p.ModeId)),
-                        LearnFastDomainConstants.AssetSourceKinds.Svg => LessonContent.ValidSvg(b),
-                        _ => null
-                    };
-                var fallback = AppStrings.Format("study.unknown_block", b.Type);
-                section.Children.Add(svg is null ? new Text(b.Title ?? fallback) { Style = $"color:{p.MutedInk};" }
-                    : RenderVisualFrame(p, b.Title ?? AppStrings.Get(plot ? "study.default_plot_title" : "study.default_diagram_title"),
-                        svg, layout.IsCompactPhone ? 250 : 340, 200, fallback));
+                section.Children.Add(new LessonVisualView
+                {
+                    Key = (State.Manifest, b), Block = b, Manifest = State.Manifest, SourceReader = SourceReader,
+                    Layout = layout, Palette = p, OnAsk = OnOpenSideQuestion
+                });
                 break;
             }
 
@@ -410,7 +403,11 @@ public sealed partial class StudyView : Component
                 });
 
                 var options = (b.Options ?? [])
-                    .Select((opt, i) => UiPrimitives.Button(p, layout, opt, UiButtonVariant.Secondary, () => { State.AnswerAsk(b, i); OnStateChanged?.Invoke(); }, fullWidth: true))
+                    .Select((opt, i) => UiPrimitives.Button(p, layout, opt, UiButtonVariant.Secondary, () =>
+                    {
+                        if (State.AnswerAsk(b, i) is { } attempt) OnAnsweredQuestion?.Invoke(attempt.Question, attempt.Result);
+                        OnStateChanged?.Invoke();
+                    }, fullWidth: true, enabled: State.Mode != StudyWalkMode.Reading))
                     .ToList();
                 if (options.Count > 0)
                 {
@@ -419,56 +416,25 @@ public sealed partial class StudyView : Component
                 }
 
                 if (State.AnswerFor(b) is { } result)
-                    askBox.Children.Add(UiPrimitives.AlertBanner(p, result.Feedback ?? result.Outcome,
+                    askBox.Children.Add(UiPrimitives.AlertBanner(p, DiagnosticLocalizer.FormatGrade(result),
                         result.Score == 1 ? UiTone.Success : UiTone.Warning));
+                if (State.PreviewedAnswer(b) is { } answer)
+                    askBox.Children.Add(UiPrimitives.AlertBanner(p, AppStrings.Format("study.ask_answer", answer), UiTone.Info));
+                else if (State.Mode != StudyWalkMode.Guided && LessonContent.TryCreateQuestion(b, out _))
+                    askBox.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("exercise.solution"), UiButtonVariant.Secondary,
+                        () => { State.PreviewAnswer(b); Invalidate(); }));
                 section.Children.Add(askBox);
                 break;
             }
 
             case LearnFastDomainConstants.BlockTypes.Film:
             {
-                var frame = State.EvaluateFilmFrame(b, MotionLevel != ArcMotionLevel.Full);
-                var lastFrame = Math.Max(1, State.FilmLength(b) - 1);
-                var scene = b.Scenes is { Count: > 0 } ? b.Scenes[Math.Clamp(frame.SceneIndex, 0, b.Scenes.Count - 1)] : null;
-                var filmBox = new Div
+                var playback = State.Playback(b);
+                section.Children.Add(new WatercolorFilmView
                 {
-                    Style = $"padding: 18px; border-radius: 16px; background-color: {p.SurfaceSubtleGlass}; border: 1px solid {p.BorderSoft}; display: flex; flex-direction: column; align-items: center; gap: 12px;"
-                };
-                filmBox.Children.Add(new Div
-                {
-                    Style = "display: flex; flex-direction: row; justify-content: space-between; align-items: center; width: 100%; gap: 8px;",
-                    Children =
-                    {
-                        new Text(b.Title ?? string.Empty) { Style = $"font-size: 15px; font-weight: 700; color: {p.Ink};" },
-                        UiPrimitives.Badge(p, $"{frame.SceneIndex + 1} · {frame.GlobalFrame}f", UiTone.Info)
-                    }
+                    Key = playback, Playback = playback, Layout = layout, Palette = p, Cover = Cover, OnInteraction = OnStopReading,
+                    ReducedMotion = MotionLevel != ArcMotionLevel.Full || State.Mode == StudyWalkMode.Reading
                 });
-
-                if (WatercolorIllustrations.FilmFrameArt(p, b, frame, widthPx: layout.IsCompactPhone ? 250 : 300,
-                    heightPx: layout.IsCompactPhone ? 184 : 218) is { } frameArt) filmBox.Children.Add(frameArt);
-
-                if (scene is not null)
-                {
-                    filmBox.Children.Add(new Text($"{scene.Title} · {scene.Caption}") { Style = $"font-size: 13px; color: {p.Ink}; text-align: center; line-height: 1.5;" });
-                }
-
-                filmBox.Children.Add(new AwAUI.Controls.Slider
-                {
-                    Minimum = 0, Maximum = lastFrame, SmallChange = 1, Value = frame.GlobalFrame,
-                    ValueChanged = value =>
-                    {
-                        State.FilmStepPageMode = true;
-                        State.FilmGlobalFrame = (int)Math.Round(value);
-                        OnStateChanged?.Invoke();
-                    }
-                });
-                var filmCtrl = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;" };
-                filmCtrl.Children.Add(UiPrimitives.Button(p, layout, State.FilmStepPageMode ? AppStrings.Get("study.film_play") : AppStrings.Get("study.film_pages"), UiButtonVariant.Primary, () => { State.FilmStepPageMode = !State.FilmStepPageMode; OnStateChanged?.Invoke(); }, compact: true, icon: UiIconKind.Play));
-                filmCtrl.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.film_next_frames"), UiButtonVariant.Secondary, () => { State.FilmGlobalFrame = Math.Min(lastFrame, frame.GlobalFrame + (State.FilmStepPageMode
-                    ? frame.SceneTotalFrames - frame.SceneLocalFrame : WatercolorFilmClock.Fps)); OnStateChanged?.Invoke(); }, compact: true));
-                filmCtrl.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("study.film_reset"), UiButtonVariant.Ghost, () => { State.FilmGlobalFrame = 0; OnStateChanged?.Invoke(); }, compact: true, icon: UiIconKind.Refresh));
-                filmBox.Children.Add(filmCtrl);
-                section.Children.Add(filmBox);
                 break;
             }
 
@@ -481,13 +447,16 @@ public sealed partial class StudyView : Component
         }
 
         // 用干净的圆润数字书签胶囊 [1] 替代原始技术 ID [cit_ref]
-        if (b.Refs.Count > 0 || (OnOpenSideQuestion is not null && !string.IsNullOrWhiteSpace(b.Markdown ?? b.Prompt)))
+        if (b.Refs is { Count: > 0 } || (OnOpenSideQuestion is not null && !string.IsNullOrWhiteSpace(b.Markdown ?? b.Prompt)))
         {
             var refRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 7px;" };
-            foreach (var r in b.Refs)
+            foreach (var r in b.Refs ?? [])
             {
+                if (string.IsNullOrWhiteSpace(r)) continue;
                 var isSelected = string.Equals(State.ActiveCitationId, r, StringComparison.Ordinal);
                 var num = citationIndex.TryGetValue(r, out var n) ? n : 1;
+                var label = State.Manifest.Citations.GetValueOrDefault(r)?.SourceKind == LearnFastDomainConstants.SourceKinds.TopicSeed
+                    ? AppStrings.Format("tutor.topic_seed_badge", num) : $"[{num}]";
                 refRow.Children.Add(new Div
                 {
                     Class = "lf-pill-chip",
@@ -496,7 +465,7 @@ public sealed partial class StudyView : Component
                     Children =
                     {
                         WatercolorIllustrations.Icon(UiIconKind.Book, isSelected ? p.TextOnAccent : p.Indigo, isSelected ? p.TextOnAccent : p.Indigo, 12),
-                        new Text($"[{num}]") { Style = $"font-size: 11px; font-weight: 700; color: {(isSelected ? p.TextOnAccent : p.Indigo)};" }
+                        new Text(label) { Style = $"font-size: 11px; font-weight: 700; color: {(isSelected ? p.TextOnAccent : p.Indigo)};" }
                     }
                 });
             }
@@ -527,23 +496,5 @@ public sealed partial class StudyView : Component
         return section;
     }
 
-    private static Node RenderVisualFrame(ThemePalette p, string title, string svgMarkup, int widthPx, int heightPx, string fallbackSummary)
-    {
-        var frame = new Div
-        {
-            Style = $"padding: 16px; border-radius: 16px; background-color: {p.SurfaceSubtleGlass}; border: 1px solid {p.BorderSoft}; display: flex; flex-direction: column; align-items: center; gap: 10px;"
-        };
-        frame.Children.Add(new Text(title) { Style = $"font-size: 14px; font-weight: 700; color: {p.Ink}; align-self: flex-start;" });
 
-        if (SvgDocument.TryParse(svgMarkup, out var doc, out _) && doc is not null)
-        {
-            frame.Children.Add(new Svg(doc) { Width = widthPx, Height = heightPx });
-        }
-        else
-        {
-            frame.Children.Add(new Text(fallbackSummary) { Style = $"font-size: 12px; color: {p.MutedInk};" });
-        }
-
-        return frame;
-    }
 }

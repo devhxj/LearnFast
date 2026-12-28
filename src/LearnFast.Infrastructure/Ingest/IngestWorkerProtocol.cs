@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -14,7 +15,14 @@ namespace LearnFast.Infrastructure.Ingest;
 public sealed record IngestWorkerRequest(string JobId, string Kind, string? Payload = null);
 
 /// <summary>父子进程 stdio JSON-Lines 响应帧。</summary>
-public sealed record IngestWorkerResponse(string JobId, string Kind, int CurrentPage = 0, int TotalPages = 0, string? Message = null);
+public sealed record IngestWorkerResponse(string JobId, string Kind, int CurrentPage = 0, int TotalPages = 0, string? Message = null)
+{
+    /// <summary>同一任务内，页数固定且当前页递增才算有进展。图片解码允许从第 0 页开始。</summary>
+    public bool AdvancesPage(string jobId, IngestWorkerResponse? previous) =>
+        Kind == "progress" && JobId == jobId && TotalPages > 0 && CurrentPage >= 0 && CurrentPage <= TotalPages &&
+        (previous is null || (previous.Kind == "progress" && previous.JobId == jobId &&
+            previous.TotalPages == TotalPages && CurrentPage > previous.CurrentPage));
+}
 
 /// <summary><c>ingest_source</c> 内部请求载荷。</summary>
 public sealed record IngestSourceJobPayload(
@@ -23,13 +31,15 @@ public sealed record IngestSourceJobPayload(
     string StagingDir,
     double PdfDpi = 150.0,
     bool EnableOcr = true,
-    bool RenderPdfImages = true);
+    bool RenderPdfImages = true,
+    string OcrMode = LearnFastDomainConstants.OcrModes.Fast,
+    OcrEngineProfile? Engine = null);
 
 /// <summary><c>ingest_source</c> 内部结果载荷：仅返回暂存目录内相对文件名，主进程核验后再移入课程包。</summary>
 public sealed record IngestSourceJobResult(IReadOnlyList<SourcePagePayload> Pages);
 
 /// <summary><c>ocr_region</c> 内部请求载荷。</summary>
-public sealed record OcrRegionJobPayload(string ImageFilePath, double[]? NormalizedBox = null);
+public sealed record OcrRegionJobPayload(string ImageFilePath, double[]? NormalizedBox = null, OcrEngineProfile? Engine = null);
 
 /// <summary><c>ocr_region</c> 内部结果载荷。</summary>
 public sealed record OcrRegionJobResult(IReadOnlyList<OcrLinePayload> Lines);
@@ -178,13 +188,14 @@ public static class IngestWorkerHost
                 LearnFastDomainConstants.SourceKinds.Docx => IngestOffice(req.JobId, job, isPptx: false, output),
                 LearnFastDomainConstants.SourceKinds.Image => IngestImage(req.JobId, job, stagingRoot, output, ocrQueue),
                 LearnFastDomainConstants.SourceKinds.Subtitle => IngestSubtitle(req.JobId, job, output),
+                LearnFastDomainConstants.SourceKinds.Text => TextMaterialReader.ReadFile(job.SourceFilePath),
                 _ => throw new InvalidDataException($"unsupported_source_kind:{job.SourceKind}")
             };
 
             var resultJson = JsonSerializer.Serialize(new IngestSourceJobResult(pages), IngestIpcJsonContext.Default.IngestSourceJobResult);
             Write(output, new IngestWorkerResponse(req.JobId, "result", pages.Count, pages.Count, resultJson));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsReaderFailure(ex, output))
         {
             Write(output, new IngestWorkerResponse(req.JobId, "error", Message: $"ingest_failed:{ex.GetType().Name}:{ex.Message}"));
         }
@@ -197,73 +208,45 @@ public static class IngestWorkerHost
         TextWriter output,
         OcrEngineQueue ocrQueue)
     {
-        var bytes = File.ReadAllBytes(job.SourceFilePath);
-        var rawPages = PdfReader.ReadAllPages(bytes, dpi: job.PdfDpi, renderImages: job.RenderPdfImages || job.EnableOcr);
-        var reordered = PdfLayoutReorderer.ReorderPages(
-            rawPages.Select(p => new RawPdfPageText(p.PageNumber, p.Lines)).ToList());
+        using var document = PdfReader.Open(job.SourceFilePath);
+        var layout = new List<RawPdfPageText>(document.PageCount);
+        for (var number = 1; number <= document.PageCount; number++)
+            layout.Add(document.ReadText(number));
 
-        var result = new List<SourcePagePayload>(rawPages.Count);
-        for (var i = 0; i < rawPages.Count; i++)
+        // 跨页去重只需要文字和坐标。页图在下一个循环逐张生成，像素不会随页数累计。
+        var reordered = PdfLayoutReorderer.ReorderPages(layout);
+        var result = new List<SourcePagePayload>(document.PageCount);
+        for (var i = 0; i < layout.Count; i++)
         {
-            var raw = rawPages[i];
-            var lines = reordered[i];
-            Write(output, new IngestWorkerResponse(jobId, "progress", i + 1, rawPages.Count, "pdf_page"));
+            var number = layout[i].PageNumber;
+            Write(output, new IngestWorkerResponse(jobId, "progress", number, document.PageCount, "pdf_page"));
+            result.Add(ReadPdfPage(document, number, reordered[i], job, stagingRoot, ocrQueue));
+        }
+        return result;
+    }
 
-            string? relImage = null;
-            if (raw.Bgr24Pixels.Length > 0 && raw.WidthPx > 0 && raw.HeightPx > 0)
-            {
-                relImage = $"page-{raw.PageNumber:D4}.png";
-                var imgPath = PathSandbox.ResolveSafePath(stagingRoot, relImage);
-                BgrImageEncoder.SaveBgr24AsPng(raw.Bgr24Pixels, raw.WidthPx, raw.HeightPx, raw.Stride, imgPath);
-            }
-
-            var text = string.Join('\n', lines.Select(l => l.Text));
-            var nonWsCount = text.Count(c => !char.IsWhiteSpace(c));
-            var status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck;
-
-            // 文本层稀疏的扫描页自动触发 OCR；未开启或失败时标为 pending_ocr 而非静默跳过。
-            if (nonWsCount < 10)
-            {
-                if (job.EnableOcr && raw.Bgr24Pixels.Length > 0)
-                {
-                    try
-                    {
-                        var ocrLines = ocrQueue
-                            .RecognizeBgr24Async(raw.Bgr24Pixels, raw.WidthPx, raw.HeightPx, raw.Stride)
-                            .GetAwaiter()
-                            .GetResult();
-                        if (ocrLines.Count > 0)
-                        {
-                            lines = ocrLines;
-                            text = string.Join('\n', lines.Select(l => l.Text));
-                        }
-                        else
-                        {
-                            status = LearnFastDomainConstants.SourcePageStatuses.PendingOcr;
-                        }
-                    }
-                    catch
-                    {
-                        status = LearnFastDomainConstants.SourcePageStatuses.PendingOcr;
-                    }
-                }
-                else
-                {
-                    status = LearnFastDomainConstants.SourcePageStatuses.PendingOcr;
-                }
-            }
-
-            result.Add(new SourcePagePayload
-            {
-                PageNumber = raw.PageNumber,
-                Status = status,
-                Text = text,
-                ImagePath = relImage,
-                Lines = lines
-            });
+    private static SourcePagePayload ReadPdfPage(IPdfDocument document, int number, IReadOnlyList<OcrLinePayload> lines,
+        IngestSourceJobPayload job, string stagingRoot, OcrEngineQueue ocrQueue)
+    {
+        var text = string.Join('\n', lines.Select(l => l.Text));
+        var needsOcr = text.Count(c => !char.IsWhiteSpace(c)) < 10;
+        string? relImage = null;
+        if ((job.RenderPdfImages || (job.EnableOcr && needsOcr)) && document.Render(number, job.PdfDpi) is { } bitmap)
+        {
+            relImage = $"page-{number:D4}.png";
+            var imgPath = PathSandbox.ResolveSafePath(stagingRoot, relImage);
+            if (job.EnableOcr && needsOcr)
+                return ocrQueue.ReadDocumentAsync(bitmap.Bgr24Pixels, bitmap.WidthPx, bitmap.HeightPx, bitmap.Stride,
+                    number, job.OcrMode, imgPath, profile: job.Engine).GetAwaiter().GetResult();
+            BgrImageEncoder.SaveBgr24AsPng(bitmap.Bgr24Pixels, bitmap.WidthPx, bitmap.HeightPx, bitmap.Stride, imgPath);
         }
 
-        return result;
+        return new()
+        {
+            PageNumber = number,
+            Status = needsOcr ? LearnFastDomainConstants.SourcePageStatuses.PendingOcr : LearnFastDomainConstants.SourcePageStatuses.PendingCheck,
+            Text = text, ImagePath = relImage, Lines = lines
+        };
     }
 
     private static IReadOnlyList<SourcePagePayload> IngestOffice(
@@ -275,6 +258,8 @@ public static class IngestWorkerHost
         using var fs = File.OpenRead(job.SourceFilePath);
         var officePages = isPptx ? OfficeDocumentReader.ReadPptx(fs) : OfficeDocumentReader.ReadDocx(fs);
         var pages = new List<SourcePagePayload>(officePages.Count);
+        var images = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        long remaining = ZipSafetyLimits.Default.MaxTotalUncompressedBytes;
 
         for (var i = 0; i < officePages.Count; i++)
         {
@@ -283,14 +268,38 @@ public static class IngestWorkerHost
 
             var parts = new List<string>();
             if (!string.IsNullOrWhiteSpace(p.Text)) parts.Add(p.Text);
-            if (p.TableRows.Count > 0) parts.Add(string.Join('\n', p.TableRows));
             if (!string.IsNullOrWhiteSpace(p.SpeakerNotes)) parts.Add($"[讲者备注]\n{p.SpeakerNotes}");
+            var figures = new List<FigureRegionPayload>();
+            foreach (var picture in p.Pictures)
+            {
+                // 不把文档内的文件名、外部路径或关系 ID 当作落盘路径。同一部件只解码一次。
+                if (!images.TryGetValue(picture.PartName, out var name))
+                {
+                    if (Sdcb.SimdCodecs.ImageCodecs.TryReadInfo(picture.Bytes.Span, out var info))
+                    {
+                        FileSystemIngestService.ValidatePageSize(info.Width, info.Height);
+                        name = $"picture-{Convert.ToHexStringLower(SHA256.HashData(picture.Bytes.Span))}.png";
+                        var path = PathSandbox.ResolveSafePath(job.StagingDir, name);
+                        if (!File.Exists(path))
+                        {
+                            OcrEngineQueue.TranscodeToPng(picture.Bytes.ToArray(), path);
+                            if ((remaining -= new FileInfo(path).Length) < 0)
+                                throw new InvalidDataException("Office 图示解码总量超出上限。");
+                        }
+                    }
+                    images[picture.PartName] = name;
+                }
+                // Office 没有整页栅格图，坐标仅表示该独立位图的全部范围。
+                if (name is not null || !string.IsNullOrWhiteSpace(picture.Description))
+                    figures.Add(new($"picture-{figures.Count + 1}", [0, 0, 1, 1], name, picture.Description));
+            }
 
             pages.Add(new SourcePagePayload
             {
                 PageNumber = p.PageNumber > 0 ? p.PageNumber : i + 1,
                 Status = LearnFastDomainConstants.SourcePageStatuses.PendingCheck,
-                Text = string.Join("\n\n", parts)
+                Text = string.Join("\n\n", parts),
+                FigureRegions = figures
             });
         }
 
@@ -309,10 +318,9 @@ public static class IngestWorkerHost
 
         var relImage = "page-0001.png";
         var imgPath = PathSandbox.ResolveSafePath(stagingRoot, relImage);
-        OcrEngineQueue.TranscodeToPng(bytes, imgPath);
-
         if (!job.EnableOcr)
         {
+            OcrEngineQueue.TranscodeToPng(bytes, imgPath);
             Write(output, new IngestWorkerResponse(jobId, "progress", 1, 1, "image_pending_ocr"));
             return
             [
@@ -325,24 +333,9 @@ public static class IngestWorkerHost
             ];
         }
 
-        var (lines, _, _) = ocrQueue.RecognizeImageBytesAsync(bytes).GetAwaiter().GetResult();
+        var page = ocrQueue.ReadPhotoAsync(bytes, job.OcrMode, imgPath, profile: job.Engine).GetAwaiter().GetResult();
         Write(output, new IngestWorkerResponse(jobId, "progress", 1, 1, "image_ocr_done"));
-
-        var status = lines.Count > 0
-            ? LearnFastDomainConstants.SourcePageStatuses.PendingCheck
-            : LearnFastDomainConstants.SourcePageStatuses.PendingOcr;
-
-        return
-        [
-            new SourcePagePayload
-            {
-                PageNumber = 1,
-                Status = status,
-                Text = string.Join('\n', lines.Select(l => l.Text)),
-                ImagePath = relImage,
-                Lines = lines
-            }
-        ];
+        return [page];
     }
 
     private static IReadOnlyList<SourcePagePayload> IngestSubtitle(
@@ -350,8 +343,7 @@ public static class IngestWorkerHost
         IngestSourceJobPayload job,
         TextWriter output)
     {
-        var content = File.ReadAllText(job.SourceFilePath, Encoding.UTF8);
-        var segments = SubtitleParser.Parse(content);
+        var segments = SubtitleParser.ReadAsync(job.SourceFilePath, CancellationToken.None).GetAwaiter().GetResult();
         Write(output, new IngestWorkerResponse(jobId, "progress", segments.Count, Math.Max(1, segments.Count), "subtitle_parsed"));
         return segments;
     }
@@ -370,15 +362,19 @@ public static class IngestWorkerHost
             }
 
             var bytes = File.ReadAllBytes(job.ImageFilePath);
-            var (lines, _, _) = ocrQueue.RecognizeImageBytesAsync(bytes, job.NormalizedBox).GetAwaiter().GetResult();
+            var (lines, _, _) = ocrQueue.RecognizeImageBytesAsync(bytes, job.NormalizedBox, profile: job.Engine).GetAwaiter().GetResult();
             var json = JsonSerializer.Serialize(new OcrRegionJobResult(lines), IngestIpcJsonContext.Default.OcrRegionJobResult);
             Write(output, new IngestWorkerResponse(req.JobId, "result", 1, 1, json));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsReaderFailure(ex, output))
         {
             Write(output, new IngestWorkerResponse(req.JobId, "error", Message: $"ocr_region_failed:{ex.GetType().Name}:{ex.Message}"));
         }
     }
+
+    private static bool IsReaderFailure(Exception error, TextWriter output) =>
+        error is not OperationCanceledException &&
+        !ReferenceEquals(error, (output as IngestJobOutput)?.ProgressFailure);
 
     private static void Write(TextWriter output, IngestWorkerResponse response)
     {
@@ -390,6 +386,8 @@ public static class IngestWorkerHost
 /// <summary>资料读取作业执行器抽象：桌面端走 <see cref="IngestWorkerClient"/> 子进程隔离，Android 等受限平台走 <see cref="InProcessIngestJobRunner"/> 或隔离 Service。</summary>
 public interface IIngestJobRunner
 {
+    /// <summary>执行一份资料。timeout 约束两次有效页进度之间的等待，调用方令牌可对整个任务设置独立期限。</summary>
+    /// <remarks>超时或调用方取消时返回已接收的进度和空退出码。进度回调的其他异常直接传播给调用方。</remarks>
     Task<(bool Succeeded, IReadOnlyList<IngestWorkerResponse> Responses, int? ExitCode)> RunSingleJobAsync(
         IngestWorkerRequest request,
         TimeSpan timeout,
@@ -415,39 +413,23 @@ public sealed class InProcessIngestJobRunner : IIngestJobRunner, IDisposable
         timeoutCts.CancelAfter(timeout);
 
         var inputJson = JsonSerializer.Serialize(request, IngestIpcJsonContext.Default.IngestWorkerRequest);
-        var responses = new List<IngestWorkerResponse>();
+        using var output = new IngestJobOutput(request.JobId, timeoutCts, timeout, onProgress);
 
         try
         {
             var exitCode = await Task.Run(() =>
             {
                 using var reader = new StringReader(inputJson + "\n");
-                using var writer = new StringWriter();
-                var code = IngestWorkerHost.Run(reader, writer, _sharedOcrQueue);
-                foreach (var line in writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var trimmed = line.Trim();
-                    if (string.IsNullOrEmpty(trimmed)) continue;
-                    var resp = JsonSerializer.Deserialize(trimmed, IngestIpcJsonContext.Default.IngestWorkerResponse);
-                    if (resp is not null)
-                    {
-                        responses.Add(resp);
-                        if (resp.Kind == "progress")
-                        {
-                            onProgress?.Invoke(resp);
-                        }
-                    }
-                }
-
-                return code;
+                // 直接消费每个响应。整份文件完成后才回放进度会令取消失效，也会额外复制整份结果。
+                return IngestWorkerHost.Run(reader, output, _sharedOcrQueue);
             }, timeoutCts.Token).ConfigureAwait(false);
 
-            var ok = exitCode == 0 && responses.Any(r => r.Kind == "result");
-            return (ok, responses, exitCode);
+            timeoutCts.Token.ThrowIfCancellationRequested();
+            return (exitCode == 0 && output.HasResult, output.Responses, exitCode);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
-            return (false, responses, null);
+            return (false, output.Responses, null);
         }
     }
 
@@ -508,7 +490,7 @@ public sealed class IngestWorkerClient : IIngestJobRunner
         // 异步排空 stderr，防止子进程输出诊断信息填满管道导致死锁。
         var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
-        var responses = new List<IngestWorkerResponse>();
+        using var output = new IngestJobOutput(request.JobId, timeoutCts, timeout, onProgress);
         try
         {
             var json = JsonSerializer.Serialize(request, IngestIpcJsonContext.Default.IngestWorkerRequest);
@@ -518,29 +500,16 @@ public sealed class IngestWorkerClient : IIngestJobRunner
 
             while (await process.StandardOutput.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false) is { } line)
             {
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                var resp = JsonSerializer.Deserialize(line, IngestIpcJsonContext.Default.IngestWorkerResponse);
-                if (resp is not null)
-                {
-                    responses.Add(resp);
-                    if (resp.Kind == "progress")
-                    {
-                        onProgress?.Invoke(resp);
-                    }
-                }
+                output.WriteLine(line);
             }
 
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            var ok = process.ExitCode == 0 && responses.Any(r => r.Kind == "result");
-            return (ok, responses, process.ExitCode);
+            timeoutCts.Token.ThrowIfCancellationRequested();
+            return (process.ExitCode == 0 && output.HasResult, output.Responses, process.ExitCode);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
-            return (false, responses, null);
+            return (false, output.Responses, null);
         }
         finally
         {

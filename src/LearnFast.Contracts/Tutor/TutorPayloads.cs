@@ -62,6 +62,9 @@ public sealed record TutorCitationPayload(
     bool FromCourseContent = false,
     bool IsTopicSeed = false);
 
+/// <summary>用户选中的公开文献元数据。不能提供课程引用编号、原文摘录或任何可执行的链接操作。</summary>
+public sealed record TutorWebSourcePayload(string Title, string Publisher, string Doi);
+
 /// <summary>
 /// 导师审批卡片载荷（状态变更逐项征求用户确认，一次性消费且带过期时间）。
 /// </summary>
@@ -96,6 +99,7 @@ public sealed record TutorMessagePayload
     public required string Role { get; init; }
     public required string Text { get; init; }
     public IReadOnlyList<TutorCitationPayload> Citations { get; init; } = [];
+    public TutorWebSourcePayload? WebSource { get; init; }
     public ExercisePayload? ProposedExercise { get; init; }
     public IReadOnlyList<TutorApprovalRequestPayload> PendingApprovals { get; init; } = [];
     public bool HasUntrustedExternalInput { get; init; }
@@ -124,11 +128,17 @@ public sealed record TutorTurnRequestPayload
     public required string ConversationId { get; init; }
     public required string CourseId { get; init; }
     public required string UserPrompt { get; init; }
+    /// <summary>仅主对话的普通提问可以明确附带一条公开文献，搜索关键词与其他候选不会进入请求。</summary>
+    public TutorWebSourcePayload? WebSource { get; init; }
+    /// <summary>由“出一道题”操作设置。提议仅用于本轮对话，保存仍需要课程审批。</summary>
+    public bool RequestExercise { get; init; }
     public string? ActiveTopicId { get; init; }
     public string? ActiveExerciseId { get; init; }
     public string? ActiveExercisePrompt { get; init; }
     public string? StudentAttempt { get; init; }
     public string? SideQuestionExcerpt { get; init; }
+    /// <summary>用户仍打开的这次旁问的上下文。不会作为主会话历史自动持久化。</summary>
+    public IReadOnlyList<TutorMessagePayload> SideHistory { get; init; } = [];
     public bool IsSideQuestion { get; init; }
     public bool AllowMemoryWriteProposal { get; init; } = true;
 }
@@ -139,6 +149,7 @@ public sealed record TutorTurnResultPayload
     public required string ConversationId { get; init; }
     public required string Mode { get; init; }
     public required string ReplyText { get; init; }
+    public TutorWebSourcePayload? WebSource { get; init; }
     public IReadOnlyList<TutorCitationPayload> Citations { get; init; } = [];
     public ExercisePayload? ProposedExercise { get; init; }
     public IReadOnlyList<TutorApprovalRequestPayload> PendingApprovals { get; init; } = [];

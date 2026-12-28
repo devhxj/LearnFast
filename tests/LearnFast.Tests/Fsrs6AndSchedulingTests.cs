@@ -114,6 +114,28 @@ public sealed class Fsrs6AndSchedulingTests
     }
 
     [Fact]
+    public void TodayCountsActualTimeAcrossCoursesAndWeightsAccuracyByAttempts()
+    {
+        const string today = "2026-12-25";
+        var scheduler = new DailyPlanScheduler(new BetaMasteryCalculator());
+        var a = new CoursePlanInput(new() { Id = "a", Title = "A" }, new()
+        {
+            DailyStudySeconds = new() { [today] = 300, ["2026-12-23"] = 60 },
+            CorrectAttempts = 1, TotalAttempts = 1
+        }, new());
+        var b = new CoursePlanInput(new() { Id = "b", Title = "B" }, new()
+        {
+            DailyStudySeconds = new() { [today] = 120, ["2026-12-24"] = 90, ["2026-12-21"] = 60 },
+            CorrectAttempts = 2, TotalAttempts = 9
+        }, new());
+        var plan = scheduler.BuildPlan([a, b], BaseUtc, today, 45);
+        Assert.Equal(0, plan.PlannedMinutes);
+        Assert.Equal(new LibraryStudySummary(420, 3, 0.3), plan.Study);
+        Assert.Equal(new LibraryStudySummary(0, 3, 0.3), scheduler.BuildPlan([a, b], BaseUtc.AddDays(1), "2026-12-26").Study);
+        Assert.Equal(new LibraryStudySummary(0, 0, null), scheduler.BuildPlan([], BaseUtc, today).Study);
+    }
+
+    [Fact]
     public void DailyPlanRespectsBudgetCapsExamStagesAndAdaptiveSelector()
     {
         var calc = new BetaMasteryCalculator();

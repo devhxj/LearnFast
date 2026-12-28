@@ -9,6 +9,16 @@ namespace LearnFast.Core.Security;
 /// </summary>
 public static class PublicNetworkAddressPolicy
 {
+    /// <summary>可存入资料清单的公开网页地址。只有用户主动提交的地址可用于首次下载，课程内容中的链接不会触发下载。</summary>
+    public static bool IsPublicPage(Uri? uri) =>
+        uri is { IsAbsoluteUri: true } && uri.Scheme == Uri.UriSchemeHttps && uri.AbsoluteUri.Length <= 4096 &&
+        uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
+        !IsDisallowedHostOrIp(uri.IdnHost);
+
+    public static bool SameOrigin(Uri target, Uri origin) =>
+        target.Scheme == origin.Scheme && target.Port == origin.Port &&
+        target.IdnHost.TrimEnd('.').Equals(origin.IdnHost.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>校验主机名或字面量 IP 是否属于禁止访问的本机/私网/保留地址（自动去除 FQDN 尾点）。</summary>
     public static bool IsDisallowedHostOrIp(string? host)
     {

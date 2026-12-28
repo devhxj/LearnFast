@@ -71,12 +71,13 @@ internal static class DistributionChecks
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var clock = Stopwatch.StartNew();
-        var engine = new LocalSpeechWorker(() => null);
+        // 此自检由用户或 CI 显式启动，从命令所在目录的 models 读取测试权重。图形程序只在受管目录发现模型。
+        var engine = new LocalSpeechWorker(() => null, Environment.CurrentDirectory);
         var audio = await engine.SynthesizeWavAsync("今天我们学习三角函数。请在纸上画一个圆。", "0", 1.0, timeout.Token);
         Console.WriteLine($"[G5] Kokoro cold={clock.ElapsedMilliseconds}ms wav={audio.Length}B");
         using var wav = new MemoryStream(audio);
         using var pcm = WavePcmReader.Open(wav);
-        using var asr = new HybridSpeechRecognizer(() => new());
+        using var asr = new HybridSpeechRecognizer(() => new(), dataDirectory: Environment.CurrentDirectory);
         clock.Restart();
         var final = false;
         await foreach (var segment in asr.StreamAsync(pcm, cancellationToken: timeout.Token))

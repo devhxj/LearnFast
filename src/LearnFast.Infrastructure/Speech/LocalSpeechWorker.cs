@@ -3,7 +3,9 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Chunking;
 using LearnFast.Infrastructure.Retrieval;
+using LearnFast.Infrastructure.Persistence;
 
 namespace LearnFast.Infrastructure.Speech;
 
@@ -21,12 +23,13 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
     internal static string? Locate(string? configured, string model, string? data) =>
         LocalModelLocator.ResolveModelDirectory(configured, model, dir =>
         {
-            bool Has(string name) => File.Exists(Path.Combine(dir, name));
+            bool Has(string name) => LocalFile.IsRegular(Path.Combine(dir, name));
             return Has("tokens.txt") && model switch
             {
                 Streaming => new[] { "encoder", "decoder", "joiner" }.All(part => Has($"{part}-epoch-99-avg-1.int8.onnx")),
                 Offline => Has("model.int8.onnx"),
-                Kokoro => Has("model.int8.onnx") && Has("voices.bin") && Directory.Exists(Path.Combine(dir, "espeak-ng-data")),
+                Kokoro => Has("model.int8.onnx") && Has("voices.bin") &&
+                    new DirectoryInfo(Path.Combine(dir, "espeak-ng-data")) is { Exists: true, LinkTarget: null },
                 _ => false
             };
         }, data);
@@ -66,7 +69,8 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
         var path = Path.GetFullPath(file);
         if (path.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(path))
             throw new InvalidDataException("Media");
-        using var decoder = OperatingSystem.IsLinux() ? StartFfmpeg() : Start("decode", path);
+        using var decoder = OperatingSystem.IsLinux()
+            ? LinuxMediaDecoder.Start(SourceFileFormats.Extension(path)) : Start("decode", path);
         using var registration = ct.Register(() => Stop(decoder));
         try
         {
@@ -112,7 +116,8 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
     }
 
     internal static async IAsyncEnumerable<SpeechTranscriptSegment> Recognize(
-        Stream pcm, string model, string? language, [EnumeratorCancellation] CancellationToken ct)
+        Stream pcm, string model, string? language, [EnumeratorCancellation] CancellationToken ct,
+        MemoryStream? recording = null)
     {
         using var process = Start(language is null ? "listen" : "transcribe", model, language ?? "auto");
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -142,23 +147,13 @@ public sealed class LocalSpeechWorker(Func<string?> ttsDirectory, string? dataDi
 
         async Task PumpAsync()
         {
-            try { await pcm.CopyToAsync(process.StandardInput.BaseStream, 3200, cancel.Token).ConfigureAwait(false); }
+            try
+            {
+                if (recording is null) await pcm.CopyToAsync(process.StandardInput.BaseStream, 3200, cancel.Token).ConfigureAwait(false);
+                else await Pcm16Mono.RecordAsync(pcm, recording, process.StandardInput.BaseStream, cancel.Token).ConfigureAwait(false);
+            }
             finally { process.StandardInput.Close(); }
         }
-    }
-
-    // FFmpeg 仅可从匿名管道读取，播放列表无法触发网络请求或打开其他本地文件。
-    private static Process StartFfmpeg()
-    {
-        var info = new ProcessStartInfo("/usr/bin/ffmpeg")
-        {
-            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            ArgumentList = { "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0",
-                "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1" }
-        };
-        var process = Process.Start(info) ?? throw new IOException("FFmpeg");
-        process.BeginErrorReadLine();
-        return process;
     }
 
     private static Process Start(params string[] args)

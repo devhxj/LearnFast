@@ -1,4 +1,10 @@
 using System.Diagnostics;
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Render;
+using AwAUI.UI;
+using LearnFast.App.UI.Illustrations;
+using LearnFast.App.UI.Styles;
 using LearnFast.App.Platform;
 using LearnFast.App.State;
 using LearnFast.Contracts;
@@ -30,10 +36,8 @@ public sealed class G5PerformanceBenchmarkTests
 
     public G5PerformanceBenchmarkTests(ITestOutputHelper output) => _output = output;
 
-    [Fact]
-    public async Task PrintedLessonOcrAfterWarmup()
+    internal static byte[] RenderPrintedLesson()
     {
-        var ct = TestContext.Current.CancellationToken;
         var fonts = new AwAUI.Text.FontCollection();
         var font = new[] { Environment.GetEnvironmentVariable("LEARNFAST_TEST_FONT"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "msyh.ttc"),
@@ -41,9 +45,10 @@ public sealed class G5PerformanceBenchmarkTests
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc" }.FirstOrDefault(File.Exists);
         Assert.NotNull(font);
         fonts.RegisterFile(font);
-        var platform = new AwAUI.Headless.HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new AwAUI.Platform.WindowOptions { Title = "OCR", Size = new AwAUI.Size(600, 320) };
-        var window = platform.CreateWindow(options);
+        using var window = Assert.IsType<AwAUI.Headless.HeadlessWindow>(platform.CreateWindow(options));
         using var backend = new AwAUI.Render.SoftwareRenderBackend();
         var host = new AwAUI.UI.UIHost(window, backend,
             new AwAUI.Text.DefaultTextEngine(fonts, defaultFontFamilies: fonts.FamilyNames),
@@ -56,7 +61,14 @@ public sealed class G5PerformanceBenchmarkTests
         var bitmap = host.CaptureSnapshot(1.0f);
         Assert.NotNull(bitmap);
         VisualEvidence.Capture(bitmap, "ocr-page");
-        var bytes = File.ReadAllBytes(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/screens/ocr-page.png")));
+        return File.ReadAllBytes(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/screens/ocr-page.png")));
+    }
+
+    [Fact]
+    public async Task PrintedLessonOcrAfterWarmup()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var bytes = RenderPrintedLesson();
         using var queue = new LearnFast.Infrastructure.Ingest.OcrEngineQueue();
         var warm = await queue.RecognizeImageBytesAsync(bytes, cancellationToken: ct);
         Assert.Contains(warm.Lines, line => line.Text.Contains("circle", StringComparison.OrdinalIgnoreCase));
@@ -66,6 +78,22 @@ public sealed class G5PerformanceBenchmarkTests
         var avg = timer.Elapsed.TotalMilliseconds / 3;
         Record($"[G5] small_ocr_600x320_ms={avg:F2}, lines={warm.Lines.Count}");
         Assert.True(avg < 250, $"OCR: {avg:F2} ms");
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "page.png");
+            Task<SourcePagePayload> ReadPage() => queue.ReadPhotoAsync(bytes, LearnFastDomainConstants.OcrModes.Fast, path, ct);
+            var page = await ReadPage();
+            Assert.False(page.Recognition!.UsedFallback);
+            Assert.Contains("circle", page.Text, StringComparison.OrdinalIgnoreCase);
+            timer.Restart();
+            for (var i = 0; i < 3; i++)
+                Assert.NotEmpty((await ReadPage()).Lines);
+            var full = timer.Elapsed.TotalMilliseconds / 3;
+            Record($"[G5] fast_page_with_orientation_and_png_600x320_ms={full:F2}, lines={page.Lines.Count}");
+            Assert.True(full < 250, $"OCR with page image: {full:F2} ms");
+        }
+        finally { directory.Delete(true); }
     }
 
     [Fact]
@@ -141,6 +169,44 @@ public sealed class G5PerformanceBenchmarkTests
         Directory.CreateDirectory(path);
         File.AppendAllText(Path.Combine(path, "G5.txt"), line + Environment.NewLine);
         _output.WriteLine(line);
+    }
+
+    [Fact]
+    public void WatercolorCachedSurfaceCompositesActualFrames()
+    {
+        var (manifest, topics, _, _) = LearnFast.Infrastructure.Cook.BuiltinSampleCourseFactory.Create();
+        var lesson = topics[0].Lessons[0];
+        var block = lesson.Steps.SelectMany(step => step).Single(b => b.Type == LearnFastDomainConstants.BlockTypes.Film);
+        var playback = new StudyPageState(manifest, topics[0], lesson).Playback(block);
+        playback.ShowScene(1);
+        var start = playback.Frame;
+        var count = playback.Evaluate(false).SceneTotalFrames;
+        using var backend = new SoftwareRenderBackend();
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(300, 218), 1);
+        var options = new RenderOptions(Color.Parse(ThemePalette.WarmPaper.Paper));
+        var text = new AwAUI.Text.Testing.TestTextEngine();
+        int Draw(int index)
+        {
+            playback.Seek(start + index % count);
+            var art = WatercolorIllustrations.FilmFrameArt(ThemePalette.WarmPaper, block, playback.Evaluate(false), 300, 218)!;
+            using var dc = new DrawingContext();
+            art.Draw!(new DrawingSurfacePaintContext(dc, new Rect(0, 0, 300, 218), text, AwAUI.Css.ComputedStyle.Initial, 1));
+            var list = dc.Finish();
+            target.Render(list, options);
+            return art.PaintVersion;
+        }
+
+        var versions = Enumerable.Range(0, count).Select(Draw).ToArray();
+        Assert.True(versions.Distinct().Count() > 2);
+        var cached = true;
+        var clock = Stopwatch.StartNew();
+        const int repetitions = 4;
+        for (var i = 0; i < repetitions * count; ++i)
+            cached &= Draw(i) == versions[i % count];
+        var average = clock.Elapsed.TotalMilliseconds / (repetitions * count);
+        Record($"[G5] watercolor_cached_surface_300x218_ms={average:F3} frames={count} cache_hits={cached}");
+        Assert.True(cached);
+        Assert.InRange(average, 0, Math.BitDecrement(4d));
     }
 
     [Fact]

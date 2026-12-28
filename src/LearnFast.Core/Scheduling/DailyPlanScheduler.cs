@@ -1,8 +1,9 @@
-using System.Globalization;
+using LearnFast.Core.Calendar;
 using LearnFast.Contracts;
 using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Learning;
 using LearnFast.Core.Abstractions;
+using LearnFast.Core.Exercises;
 
 namespace LearnFast.Core.Scheduling;
 
@@ -19,6 +20,7 @@ public sealed class DailyPlanScheduler : IDailyPlanService
     private const double ReviewBudgetShare = 0.40;
     private const double MistakeBudgetShare = 0.30;
     private const double MinutesPerFlashcard = 0.4;
+    public static int ReviewMinutes(int count) => (int)Math.Ceiling(Math.Max(0, count) * MinutesPerFlashcard);
     private const double MinutesPerMistake = 1.5;
 
     private readonly IMasteryCalculator _mastery;
@@ -42,8 +44,9 @@ public sealed class DailyPlanScheduler : IDailyPlanService
         }
 
         // 先按考试临近度排序，无考期课程排在后面。
+        var today = StudyDate.Parse(localDate);
         var ordered = courses
-            .Select(c => (Input: c, DaysLeft: ComputeDaysUntilExam(c.Manifest.ExamDate, localDate)))
+            .Select(c => (Input: c, DaysLeft: StudyDate.DaysUntilExam(c.Manifest.ExamDate, today)))
             .OrderBy(x => x.DaysLeft ?? int.MaxValue)
             .ThenBy(x => x.Input.Manifest.Id, StringComparer.Ordinal)
             .ToList();
@@ -59,12 +62,11 @@ public sealed class DailyPlanScheduler : IDailyPlanService
             if (reviewUsed >= reviewCap) break;
             var dueCount = course.Reviews.Cards.Values.Count(c => c.State != "new" && c.DueUtc <= utcNow);
             if (dueCount <= 0) continue;
-            var need = Math.Max(1, (int)Math.Ceiling(dueCount * MinutesPerFlashcard));
+            var need = ReviewMinutes(dueCount);
             var alloc = Math.Min(need, reviewCap - reviewUsed);
             items.Add(new DailyPlanItemPayload(
                 course.Manifest.Id, "review", course.Manifest.Id,
-                $"复习《{course.Manifest.Title}》到期闪卡（约 {dueCount} 张）",
-                alloc, daysLeft is <= 7 ? 100 : 80, "due_review"));
+                course.Manifest.Title, alloc, daysLeft is <= 7 ? 100 : 80, "due_review") { Count = dueCount });
             reviewUsed += alloc;
             planned += alloc;
         }
@@ -81,8 +83,7 @@ public sealed class DailyPlanScheduler : IDailyPlanService
             var alloc = Math.Min(need, mistakeCap - mistakeUsed);
             items.Add(new DailyPlanItemPayload(
                 course.Manifest.Id, "mistakes", course.Manifest.Id,
-                $"重练《{course.Manifest.Title}》到期错题（{dueMistakes} 道）",
-                alloc, daysLeft is <= 7 ? 95 : 75, "due_mistake"));
+                course.Manifest.Title, alloc, daysLeft is <= 7 ? 95 : 75, "due_mistake") { Count = dueMistakes });
             mistakeUsed += alloc;
             planned += alloc;
         }
@@ -103,7 +104,7 @@ public sealed class DailyPlanScheduler : IDailyPlanService
                 var diagMin = Math.Min(10, budgetMinutes - planned);
                 items.Add(new DailyPlanItemPayload(
                     course.Manifest.Id, "diagnostic", readyTopics[0].Id,
-                    $"快速诊断：《{course.Manifest.Title}》摸底", diagMin, 90, "cold_start_diagnostic"));
+                    course.Manifest.Title, diagMin, 90, "cold_start_diagnostic"));
                 planned += diagMin;
             }
             else if (daysLeft is >= 3 and <= 7 && prediction.AttemptedWeightRatio >= 0.60 && budgetMinutes - planned >= 10)
@@ -111,7 +112,7 @@ public sealed class DailyPlanScheduler : IDailyPlanService
                 var examMin = Math.Min(20, budgetMinutes - planned);
                 items.Add(new DailyPlanItemPayload(
                     course.Manifest.Id, "mock_exam", course.Manifest.Id,
-                    $"推荐模拟考：《{course.Manifest.Title}》（距考试 {daysLeft} 天）", examMin, 88, "pre_exam_mock"));
+                    course.Manifest.Title, examMin, 88, "pre_exam_mock"));
                 planned += examMin;
             }
             else if (daysLeft is <= 2 && budgetMinutes - planned >= 5)
@@ -119,7 +120,7 @@ public sealed class DailyPlanScheduler : IDailyPlanService
                 var cramMin = Math.Min(10, budgetMinutes - planned);
                 items.Add(new DailyPlanItemPayload(
                     course.Manifest.Id, "formula_review", course.Manifest.Id,
-                    $"考前收口：《{course.Manifest.Title}》核心公式表速查", cramMin, 92, "final_cram"));
+                    course.Manifest.Title, cramMin, 92, "final_cram"));
                 planned += cramMin;
             }
         }
@@ -158,50 +159,87 @@ public sealed class DailyPlanScheduler : IDailyPlanService
             }
         }
 
-        foreach (var cand in topicCandidates
-            .OrderByDescending(c => c.GainPerMin)
-            .ThenBy(c => c.CourseId, StringComparer.Ordinal)
-            .ThenBy(c => c.Topic.Id, StringComparer.Ordinal))
+        // 每轮每门课只分到一个主题。考试近的先排，同一考试日按收益排序，同课仍先选预期收益最高的主题。
+        var dates = ordered.ToDictionary(pair => pair.Input.Manifest.Id, pair => pair.DaysLeft ?? int.MaxValue, StringComparer.Ordinal);
+        foreach (var cand in topicCandidates.GroupBy(c => c.CourseId, StringComparer.Ordinal)
+            .SelectMany(group => group.OrderByDescending(c => c.GainPerMin).ThenBy(c => c.Topic.Id, StringComparer.Ordinal)
+                .Select((candidate, round) => (candidate, round)))
+            .OrderBy(c => c.round).ThenBy(c => dates[c.candidate.CourseId]).ThenByDescending(c => c.candidate.GainPerMin)
+            .ThenBy(c => c.candidate.CourseId, StringComparer.Ordinal).Select(c => c.candidate))
         {
             if (planned >= budgetMinutes) break;
             var remaining = budgetMinutes - planned;
             var alloc = Math.Min(Math.Max(5, cand.Topic.EstimatedMinutes), remaining);
             items.Add(new DailyPlanItemPayload(
                 cand.CourseId, "lesson", cand.Topic.Id,
-                $"学习：{cand.Topic.Title}", alloc, cand.GainPerMin * 100.0, "highest_gain_per_minute"));
+                cand.Topic.Title, alloc, cand.GainPerMin * 100.0, "highest_gain_per_minute"));
             planned += alloc;
         }
 
-        return new DailyPlanPayload(localDate, budgetMinutes, planned, items);
-    }
-
-    private static int? ComputeDaysUntilExam(string? examDate, string localDate)
-    {
-        if (!DateOnly.TryParseExact(examDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var exam)
-            || !DateOnly.TryParseExact(localDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var today))
+        return new DailyPlanPayload(localDate, budgetMinutes, planned, items)
         {
-            return null;
-        }
-
-        // 已过期考试不再占领“距考试 ≤2 天”最高优先级，避免永久阻塞常规新课学习。
-        var diff = exam.DayNumber - today.DayNumber;
-        return diff < 0 ? null : diff;
+            Study = LearningStatsCalculator.SummarizeToday(courses, localDate),
+            Exams = ordered.Where(x => x.DaysLeft.HasValue).Select(x =>
+            {
+                var course = x.Input.Manifest;
+                return new ExamCountdownPayload(course.Id, course.Title, course.ExamDate!, x.DaysLeft!.Value);
+            }).ToArray()
+        };
     }
 }
 
-/// <summary>
-/// 75% 答对概率阶梯选题器（纯函数）：避开近期做过的题，答对升难度、答错降难度。
-/// </summary>
+/// <summary>用衰减后的主题掌握度和近期首答推荐练习。题库缺少实测难度参数时，使用统一的五级估计。</summary>
 public static class AdaptiveExerciseSelector
 {
+    /// <summary>冷启动时按考纲权重在未测主题各取一道代表题。时间不足时允许继续尝试其他主题的短题。</summary>
+    public static IReadOnlyList<ExercisePayload> Diagnostic(CourseManifestPayload course, IEnumerable<ExercisePayload> pool,
+        ProgressPayload progress, IMasteryCalculator mastery, DateTimeOffset now, int minutes)
+    {
+        var available = pool.Where(ExerciseEligibility.CanPractice).ToLookup(e => e.TopicId, StringComparer.Ordinal);
+        var result = new List<ExercisePayload>();
+        foreach (var topic in course.Topics.Where(t => t.Status == LearnFastDomainConstants.TopicStatuses.Ready)
+            .OrderByDescending(t => t.Weight))
+        {
+            if (minutes <= 0) break;
+            var estimate = mastery.Summarize(progress.TopicMastery.GetValueOrDefault(topic.Id) ?? new(), now);
+            if (estimate.Level != "unseen") continue;
+            var candidates = available[topic.Id].Where(e => ExerciseEligibility.EstimatedMinutes(e) <= minutes).ToList();
+            var question = SelectNext(candidates, estimate.Mean, progress.PracticeHistory.GetValueOrDefault(topic.Id));
+            if (question is null) continue;
+            minutes -= ExerciseEligibility.EstimatedMinutes(question);
+            result.Add(question);
+        }
+        return result;
+    }
+
+    /// <summary>保留最近的不同题目。在完整练习一轮后优先重练最早的题目。</summary>
+    public static ProgressPayload Record(ProgressPayload current, ExercisePayload question, bool independentCorrect)
+    {
+        var previous = current.PracticeHistory.GetValueOrDefault(question.TopicId)?.ExerciseIds ?? [];
+        var recent = previous.Where(id => id != question.Id).Append(question.Id).TakeLast(12).ToArray();
+        return current with { PracticeHistory = new(current.PracticeHistory, StringComparer.Ordinal)
+            { [question.TopicId] = new(recent, independentCorrect, question.Difficulty) } };
+    }
+
+    public static ExercisePayload? SelectNext(IReadOnlyList<ExercisePayload> pool,
+        double estimatedMastery, PracticeHistoryPayload? history)
+    {
+        var recent = history?.ExerciseIds ?? [];
+        var eligible = pool.Where(ExerciseEligibility.CanPractice).ToArray();
+        var ids = eligible.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+        var excluded = recent.Where(ids.Contains).TakeLast(Math.Max(0, ids.Count - 1)).ToHashSet(StringComparer.Ordinal);
+        return SelectNext(eligible, estimatedMastery, excluded, history?.LastCorrect, history?.LastDifficulty);
+    }
+
     public static ExercisePayload? SelectNext(
         IReadOnlyList<ExercisePayload> pool,
         double estimatedMastery,
         IReadOnlySet<string> recentExerciseIds,
-        bool? lastWasCorrect = null)
+        bool? lastWasCorrect = null,
+        int? lastDifficulty = null)
     {
         var eligible = pool
-            .Where(e => e.Review.Status != "disputed")
+            .Where(ExerciseEligibility.CanPractice)
             .ToList();
         if (eligible.Count == 0)
         {
@@ -211,14 +249,18 @@ public static class AdaptiveExerciseSelector
         var preferred = eligible.Where(e => !recentExerciseIds.Contains(e.Id)).ToList();
         var candidates = preferred.Count > 0 ? preferred : eligible;
 
-        // 掌握度越高目标难度越高；上一题答对则 +0.5 级，答错则 -0.5 级。
-        var targetDifficulty = 1.0 + Math.Clamp(estimatedMastery, 0.0, 1.0) * 4.0;
-        if (lastWasCorrect == true) targetDifficulty += 0.5;
-        else if (lastWasCorrect == false) targetDifficulty -= 0.5;
-        targetDifficulty = Math.Clamp(targetDifficulty, 1.0, 5.0);
-
+        // 当前课程没有逐题校准参数。以掌握度对应的五级位置为 75% 锚点，每增加一级预计答对赔率减半。
+        // 相邻档可选时优先沿首答方向调整，缺档时仍按接近目标的程度选题，避免从最难直接跳到最易。
+        const double target = 0.75;
+        var anchor = 1.0 + Math.Clamp(estimatedMastery, 0.0, 1.0) * 4.0;
+        var direction = lastWasCorrect switch { true => 1, false => -1, null => 0 };
+        var previous = lastDifficulty is >= 1 and <= 5 ? lastDifficulty.Value : (int)Math.Round(anchor);
+        var adjacent = previous + direction;
+        if (direction != 0 && candidates.Any(e => e.Difficulty == adjacent))
+            candidates = candidates.Where(e => e.Difficulty == adjacent).ToList();
+        double Probability(int difficulty) => 1 / (1 + (1 - target) / target * Math.Pow(2, difficulty - anchor));
         return candidates
-            .OrderBy(e => Math.Abs(e.Difficulty - targetDifficulty))
+            .OrderBy(e => Math.Abs(Probability(e.Difficulty) - target))
             .ThenBy(e => e.Id, StringComparer.Ordinal)
             .First();
     }

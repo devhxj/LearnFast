@@ -7,9 +7,13 @@ using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
 using LearnFast.Contracts.Tutor;
 using LearnFast.Core.Abstractions;
+using LearnFast.Contracts.Editing;
+using LearnFast.Infrastructure.Editing;
 using LearnFast.Core.Capabilities;
+using LearnFast.Core.Chunking;
 using LearnFast.Core.Security;
 using LearnFast.Core.Tutor;
+using LearnFast.Core.Calendar;
 using LearnFast.Infrastructure.Persistence;
 
 namespace LearnFast.Infrastructure.Tutor;
@@ -32,8 +36,8 @@ public sealed class TutorService : ITutorService
     private readonly IMemoryStoreRepository _memoryRepository;
     private readonly ITutorConversationRepository _conversationRepository;
     private readonly ITutorRoleRunner _roleRunner;
-    private readonly IGradingEngine _gradingEngine;
-    private readonly ICourseGitService? _gitService;
+    private readonly CourseEditService _edits;
+    private readonly Dictionary<string, CourseEditPlanPayload> _pendingChanges = new(StringComparer.Ordinal);
     private readonly Func<CapabilityProfile> _capabilityProvider;
     private readonly TimeSpan _approvalTimeout;
 
@@ -50,7 +54,8 @@ public sealed class TutorService : ITutorService
         IGradingEngine gradingEngine,
         Func<CapabilityProfile> capabilityProvider,
         ICourseGitService? gitService = null,
-        TimeSpan? approvalTimeout = null)
+        TimeSpan? approvalTimeout = null,
+        CourseEditService? edits = null)
     {
         ArgumentNullException.ThrowIfNull(courseRepository);
         ArgumentNullException.ThrowIfNull(retrievalService);
@@ -65,9 +70,8 @@ public sealed class TutorService : ITutorService
         _memoryRepository = memoryRepository;
         _conversationRepository = conversationRepository;
         _roleRunner = roleRunner;
-        _gradingEngine = gradingEngine;
+        _edits = edits ?? new CourseEditService(courseRepository, gradingEngine, gitService);
         _capabilityProvider = capabilityProvider;
-        _gitService = gitService;
         _approvalTimeout = approvalTimeout ?? DefaultApprovalTimeout;
     }
 
@@ -116,6 +120,8 @@ public sealed class TutorService : ITutorService
         var existingConv = await _conversationRepository.LoadAsync(request.CourseId, request.ConversationId, cancellationToken).ConfigureAwait(false);
         var history = existingConv?.Messages ?? [];
         var callbacks = await BuildReadCallbacksAsync(manifest, request.CourseId, cancellationToken).ConfigureAwait(false);
+        var web = TutorWebSources.CanAttach(request.IsSideQuestion, request.RequestExercise, request.ActiveExercisePrompt)
+            && TutorWebSources.IsValid(request.WebSource) ? request.WebSource : null;
 
         var roleRequest = new TutorRoleRequest
         {
@@ -123,11 +129,14 @@ public sealed class TutorService : ITutorService
             CourseId = request.CourseId,
             CourseOrigin = manifest.Origin,
             UserPrompt = request.UserPrompt,
+            RequestExercise = request.RequestExercise,
+            WebSource = web,
             Capabilities = _capabilityProvider(),
             History = history,
             OnTextDelta = onTextDelta,
             SelectedMemories = memoryPreview.IncludedEntries,
-            ActiveTopicId = request.ActiveTopicId,
+            SideQuestionExcerpt = existingConv?.AnchorExcerpt,
+            ActiveTopicId = request.ActiveTopicId ?? manifest.Topics.FirstOrDefault()?.Id,
             ActiveExerciseId = request.ActiveExerciseId,
             ActiveExercisePrompt = request.ActiveExercisePrompt,
             StudentAttempt = request.StudentAttempt,
@@ -137,7 +146,10 @@ public sealed class TutorService : ITutorService
         };
 
         var execResult = await _roleRunner.RunTurnAsync(roleRequest, callbacks, cancellationToken).ConfigureAwait(false);
-        var approvals = await MaterializeApprovalsAsync(manifest, execResult.Proposals, execResult.TurnHasUntrustedExternalInput, now, cancellationToken).ConfigureAwait(false);
+        var untrusted = web is not null || execResult.TurnHasUntrustedExternalInput;
+        var approvals = await MaterializeApprovalsAsync(manifest, execResult.Proposals, execResult.VerifiedCitations,
+            untrusted, now, cancellationToken).ConfigureAwait(false);
+        var proposedExercise = approvals.LastOrDefault(a => a.Exercise is not null)?.Exercise;
 
         var userMsg = new TutorMessagePayload
         {
@@ -152,10 +164,12 @@ public sealed class TutorService : ITutorService
             MessageId = $"a-{Guid.NewGuid():N}",
             Role = "assistant",
             Text = execResult.ReplyText,
+            WebSource = web,
             Citations = execResult.VerifiedCitations,
-            ProposedExercise = execResult.ProposedExercise,
-            PendingApprovals = approvals,
-            HasUntrustedExternalInput = execResult.TurnHasUntrustedExternalInput,
+            ProposedExercise = proposedExercise,
+            // 审批令牌只在当前进程有效，历史文件保存可回看的题目，不写入审批令牌或候选记忆。
+            PendingApprovals = [],
+            HasUntrustedExternalInput = untrusted,
             CreatedAtUtc = now
         };
 
@@ -165,6 +179,8 @@ public sealed class TutorService : ITutorService
             CourseId = request.CourseId,
             Mode = LearnFastDomainConstants.TutorSessionModes.Main,
             Title = existingConv?.Title ?? (request.UserPrompt.Length > 24 ? request.UserPrompt[..24] : request.UserPrompt),
+            AnchorExcerpt = existingConv?.AnchorExcerpt,
+            ExtraFields = existingConv?.ExtraFields,
             Messages = [.. history, userMsg, assistantMsg],
             UpdatedAtUtc = now
         };
@@ -175,11 +191,12 @@ public sealed class TutorService : ITutorService
             ConversationId = request.ConversationId,
             Mode = LearnFastDomainConstants.TutorSessionModes.Main,
             ReplyText = execResult.ReplyText,
+            WebSource = web,
             Citations = execResult.VerifiedCitations,
-            ProposedExercise = execResult.ProposedExercise,
+            ProposedExercise = proposedExercise,
             PendingApprovals = approvals,
             MemoryPreview = memoryPreview,
-            TurnHasUntrustedExternalInput = execResult.TurnHasUntrustedExternalInput,
+            TurnHasUntrustedExternalInput = untrusted,
             UsedHybridRetrieval = execResult.UsedHybridRetrieval,
             EndReason = execResult.EndReason,
             ErrorMessage = execResult.ErrorMessage,
@@ -207,7 +224,7 @@ public sealed class TutorService : ITutorService
             CourseOrigin = manifest?.Origin ?? LearnFastDomainConstants.CourseOrigins.Local,
             UserPrompt = request.UserPrompt,
             Capabilities = _capabilityProvider(),
-            History = [],
+            History = request.SideHistory.TakeLast(6).ToArray(),
             SelectedMemories = [],
             SideQuestionExcerpt = request.SideQuestionExcerpt,
             IsSideQuestion = true,
@@ -249,11 +266,34 @@ public sealed class TutorService : ITutorService
             Mode = LearnFastDomainConstants.TutorSessionModes.Main,
             Title = string.IsNullOrWhiteSpace(title) ? "由旁问另存的对话" : title.Trim(),
             AnchorExcerpt = anchorExcerpt,
-            Messages = messages.ToList(),
+            Messages = messages.Select(m => m with { HasUntrustedExternalInput = true, PendingApprovals = [] }).ToArray(),
             UpdatedAtUtc = now
         };
         await _conversationRepository.SaveAsync(conv, cancellationToken).ConfigureAwait(false);
         return conv;
+    }
+
+    public async Task<TutorApprovalRequestPayload?> RequestChangeAsync(string courseId, TutorChangeRequest request,
+        bool untrusted, DateTimeOffset? utcNow = null, CancellationToken cancellationToken = default)
+    {
+        var now = utcNow ?? DateTimeOffset.UtcNow;
+        var manifest = await _courseRepository.LoadManifestAsync(courseId, cancellationToken).ConfigureAwait(false);
+        if (manifest?.Id != courseId) throw new InvalidDataException("课程不存在或编号不匹配。");
+        var draft = request switch
+        {
+            TutorChangeRequest.Exam exam => new TutorProposalDraft(LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal,
+                "修改考试日期", StudyDate.Write(exam.Date), GoalExamDate: StudyDate.Write(exam.Date)),
+            TutorChangeRequest.Memory m when MemorySelectionPolicy.IsKnownLayer(m.Layer) && !string.IsNullOrWhiteSpace(m.Content)
+                && (m.TopicId is null || manifest.Topics.Any(t => t.Id == m.TopicId)) && !(m.ExpiresAtUtc <= now) =>
+                new TutorProposalDraft(LearnFastDomainConstants.TutorApprovalKinds.WriteMemory, "保存学习记忆", m.Content.Trim(),
+                    TopicId: m.Layer == LearnFastDomainConstants.MemoryLayers.Preference ? null : m.TopicId,
+                    MemoryLayer: m.Layer, MemoryContent: m.Content.Trim(), MemorySensitive: MemorySelectionPolicy.LooksSensitive(m.Content),
+                    MemoryExpiresAtUtc: m.ExpiresAtUtc),
+            _ => throw new ArgumentException(nameof(request))
+        };
+        var approvals = await MaterializeApprovalsAsync(manifest, [draft], [], untrusted ||
+            manifest.Origin == LearnFastDomainConstants.CourseOrigins.External, now, cancellationToken).ConfigureAwait(false);
+        return approvals.FirstOrDefault();
     }
 
     public Task<TutorApprovalRequestPayload> RequestBulkClearMemoryAsync(
@@ -277,6 +317,7 @@ public sealed class TutorService : ITutorService
 
         lock (_approvalLock)
         {
+            PruneApprovalsLocked(now);
             _pendingApprovals[approval.ApprovalId] = approval;
         }
 
@@ -292,6 +333,7 @@ public sealed class TutorService : ITutorService
     {
         var now = utcNow ?? DateTimeOffset.UtcNow;
         TutorApprovalRequestPayload approval;
+        CourseEditPlanPayload? change;
         lock (_approvalLock)
         {
             if (!_pendingApprovals.TryGetValue(approvalId, out var found))
@@ -304,14 +346,16 @@ public sealed class TutorService : ITutorService
                 return new TutorApprovalResolution(false, found.Status, "审批令牌只能使用一次，不可重复执行。");
             }
 
-            if (now > found.ExpiresAtUtc)
+            if (now >= found.ExpiresAtUtc)
             {
+                _pendingChanges.Remove(approvalId);
                 _pendingApprovals[approvalId] = found with { Status = LearnFastDomainConstants.ApprovalStatuses.Expired };
                 return new TutorApprovalResolution(false, LearnFastDomainConstants.ApprovalStatuses.Expired, "审批已超时，默认拒绝。");
             }
 
             if (!approved)
             {
+                _pendingChanges.Remove(approvalId);
                 _pendingApprovals[approvalId] = found with { Status = LearnFastDomainConstants.ApprovalStatuses.Rejected };
                 return new TutorApprovalResolution(true, LearnFastDomainConstants.ApprovalStatuses.Rejected, "已拒绝此变更请求。");
             }
@@ -324,6 +368,7 @@ public sealed class TutorService : ITutorService
 
             approval = found with { Status = LearnFastDomainConstants.ApprovalStatuses.Approved };
             _pendingApprovals[approvalId] = approval;
+            _pendingChanges.Remove(approvalId, out change);
         }
 
         try
@@ -332,8 +377,8 @@ public sealed class TutorService : ITutorService
             {
                 LearnFastDomainConstants.TutorApprovalKinds.WriteMemory => await ApplyWriteMemoryAsync(approval, now, cancellationToken).ConfigureAwait(false),
                 LearnFastDomainConstants.TutorApprovalKinds.BulkClearMemory => await ApplyBulkClearMemoryAsync(approval, cancellationToken).ConfigureAwait(false),
-                LearnFastDomainConstants.TutorApprovalKinds.SaveExercise => await ApplySaveExerciseAsync(approval, cancellationToken).ConfigureAwait(false),
-                LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal => await ApplyUpdateGoalAsync(approval, cancellationToken).ConfigureAwait(false),
+                LearnFastDomainConstants.TutorApprovalKinds.SaveExercise or LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal
+                    when change is not null => await _edits.ApplyTutorChangeAsync(change, doubleConfirmed, now, cancellationToken).ConfigureAwait(false),
                 _ => new TutorApprovalResolution(false, "unsupported_kind", $"未知审批类型：{approval.Kind}")
             };
         }
@@ -384,92 +429,21 @@ public sealed class TutorService : ITutorService
         return new TutorApprovalResolution(true, LearnFastDomainConstants.ApprovalStatuses.Approved, "已按确认范围清除学习记忆。");
     }
 
-    private async Task<TutorApprovalResolution> ApplySaveExerciseAsync(
-        TutorApprovalRequestPayload approval,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(approval.TargetCourseId)
-            || string.IsNullOrWhiteSpace(approval.TopicId)
-            || approval.Exercise is null)
-        {
-            return new TutorApprovalResolution(false, "invalid_approval", "保存练习审批缺少课程、主题或题目数据。");
-        }
-
-        try
-        {
-            PathSandbox.ValidateSafeIdentifier(approval.TopicId, nameof(approval.TopicId));
-        }
-        catch (ArgumentException ex)
-        {
-            return new TutorApprovalResolution(false, "invalid_topic_id", ex.Message);
-        }
-
-        var selfCheck = _gradingEngine.SelfCheckAnswerKey(approval.Exercise);
-        if (selfCheck.Outcome != LearnFastDomainConstants.GradingOutcomes.Correct)
-        {
-            return new TutorApprovalResolution(false, "answer_self_check_failed", $"答案自检失败：{selfCheck.Feedback}");
-        }
-
-        var courseDir = _courseRepository.GetCourseDirectory(approval.TargetCourseId);
-        var topicPath = PathSandbox.ResolveSafePath(courseDir, $"topics/{approval.TopicId}.json");
-        if (approval.BaselineHash is not null)
-        {
-            var actualHash = await ComputeFileHashIfExistsAsync(topicPath, cancellationToken).ConfigureAwait(false);
-            if (!string.Equals(actualHash, approval.BaselineHash, StringComparison.OrdinalIgnoreCase))
-            {
-                return new TutorApprovalResolution(false, "baseline_conflict", $"主题文件 {approval.TopicId}.json 已被外部修改，已拒绝覆盖。");
-            }
-        }
-
-        var topic = await _courseRepository.LoadTopicAsync(approval.TargetCourseId, approval.TopicId, cancellationToken).ConfigureAwait(false)
-            ?? new TopicFilePayload { TopicId = approval.TopicId };
-
-        if (topic.Exercises.Any(e => string.Equals(e.Id, approval.Exercise.Id, StringComparison.Ordinal)))
-        {
-            return new TutorApprovalResolution(false, "duplicate_exercise_id", $"主题 {approval.TopicId} 中已存在编号 {approval.Exercise.Id}。");
-        }
-
-        var updated = topic with { Exercises = [.. topic.Exercises, approval.Exercise] };
-        await _courseRepository.SaveTopicAsync(approval.TargetCourseId, updated, approval.BaselineHash, cancellationToken).ConfigureAwait(false);
-
-        var sha = _gitService?.CommitCourseSnapshot(courseDir, $"tutor: add exercise {approval.Exercise.Id} to {approval.TopicId}");
-        return new TutorApprovalResolution(true, LearnFastDomainConstants.ApprovalStatuses.Approved, $"已保存练习 {approval.Exercise.Id}。", sha);
-    }
-
-    private async Task<TutorApprovalResolution> ApplyUpdateGoalAsync(
-        TutorApprovalRequestPayload approval,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(approval.TargetCourseId) || string.IsNullOrWhiteSpace(approval.GoalExamDate))
-        {
-            return new TutorApprovalResolution(false, "invalid_approval", "目标更新审批缺少课程或日期。");
-        }
-
-        var manifest = await _courseRepository.LoadManifestAsync(approval.TargetCourseId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"课程 {approval.TargetCourseId} 不存在。");
-
-        var updated = manifest with { ExamDate = approval.GoalExamDate };
-        await _courseRepository.SaveManifestAsync(updated, approval.BaselineHash, cancellationToken).ConfigureAwait(false);
-
-        var courseDir = _courseRepository.GetCourseDirectory(approval.TargetCourseId);
-        var sha = _gitService?.CommitCourseSnapshot(courseDir, $"tutor: update exam_date to {approval.GoalExamDate}");
-        return new TutorApprovalResolution(true, LearnFastDomainConstants.ApprovalStatuses.Approved, $"已将考试日期更新为 {approval.GoalExamDate}。", sha);
-    }
-
     private async Task<List<TutorApprovalRequestPayload>> MaterializeApprovalsAsync(
         CourseManifestPayload manifest,
         IReadOnlyList<TutorProposalDraft> drafts,
+        IReadOnlyList<TutorCitationPayload> citations,
         bool turnWasUntrusted,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         var results = new List<TutorApprovalRequestPayload>(drafts.Count);
-        var courseDir = _courseRepository.GetCourseDirectory(manifest.Id);
 
         foreach (var draft in drafts)
         {
             var reasonCodes = new List<string>();
             var doubleConfirm = turnWasUntrusted
+                || draft.Kind == LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal
                 || draft.MemorySensitive
                 || draft.Kind == LearnFastDomainConstants.TutorApprovalKinds.BulkClearMemory;
 
@@ -483,44 +457,39 @@ public sealed class TutorService : ITutorService
                 reasonCodes.Add(LearnFastDomainConstants.MemoryReasonCodes.SensitivityBlocked);
             }
 
-            string? baselineHash = null;
-            if (draft.Kind == LearnFastDomainConstants.TutorApprovalKinds.SaveExercise && !string.IsNullOrWhiteSpace(draft.TopicId))
+            CourseEditPlanPayload? change = null;
+            if (draft.Kind is LearnFastDomainConstants.TutorApprovalKinds.SaveExercise or LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal)
             {
-                // 严格校验 TopicId 合法性并使用路径沙箱解析，杜绝模型输出 ../ 探测任意 JSON 文件哈希。
                 try
                 {
-                    PathSandbox.ValidateSafeIdentifier(draft.TopicId, nameof(draft.TopicId));
-                    var safeTopicPath = PathSandbox.ResolveSafePath(courseDir, $"topics/{draft.TopicId}.json");
-                    baselineHash = await ComputeFileHashIfExistsAsync(safeTopicPath, cancellationToken).ConfigureAwait(false);
+                    change = await _edits.PreviewTutorChangeAsync(manifest, draft, citations, turnWasUntrusted, now, cancellationToken).ConfigureAwait(false);
+                    if (change is null) continue;
                 }
-                catch
+                catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException or ArgumentException)
                 {
+                    // 主题失效、编号冲突或答案和引用未通过校验时，普通回复仍可展示，不能把草稿写入对话。
                     continue;
                 }
             }
-            else if (draft.Kind == LearnFastDomainConstants.TutorApprovalKinds.UpdateGoal)
-            {
-                var safeManifestPath = PathSandbox.ResolveSafePath(courseDir, "course.json");
-                baselineHash = await ComputeFileHashIfExistsAsync(safeManifestPath, cancellationToken).ConfigureAwait(false);
-            }
+            else if (draft.Kind != LearnFastDomainConstants.TutorApprovalKinds.WriteMemory) continue;
 
             var approval = new TutorApprovalRequestPayload
             {
                 ApprovalId = $"apr-{Guid.NewGuid():N}",
                 Kind = draft.Kind,
-                Title = draft.Title,
-                Summary = draft.Summary,
+                Title = change?.UserInstruction ?? draft.Title,
+                Summary = change?.Items[0].Summary ?? draft.MemoryContent ?? draft.Summary,
                 TargetCourseId = manifest.Id,
                 TopicId = draft.TopicId,
                 MemoryLayer = draft.MemoryLayer,
                 MemoryContent = draft.MemoryContent,
                 MemorySensitive = draft.MemorySensitive,
                 MemoryExpiresAtUtc = draft.MemoryExpiresAtUtc,
-                Exercise = draft.Exercise,
+                Exercise = draft.Kind == LearnFastDomainConstants.TutorApprovalKinds.SaveExercise ? draft.Exercise : null,
                 GoalExamDate = draft.GoalExamDate,
                 RequiresDoubleConfirm = doubleConfirm,
                 TurnWasUntrusted = turnWasUntrusted,
-                BaselineHash = baselineHash,
+                BaselineHash = change?.Items[0].BaselineHash,
                 CreatedAtUtc = now,
                 ExpiresAtUtc = now.Add(_approvalTimeout),
                 Status = LearnFastDomainConstants.ApprovalStatuses.Pending,
@@ -531,6 +500,7 @@ public sealed class TutorService : ITutorService
             {
                 PruneApprovalsLocked(now);
                 _pendingApprovals[approval.ApprovalId] = approval;
+                if (change is not null) _pendingChanges[approval.ApprovalId] = change;
             }
 
             results.Add(approval);
@@ -553,6 +523,7 @@ public sealed class TutorService : ITutorService
         foreach (var k in removable)
         {
             _pendingApprovals.Remove(k);
+            _pendingChanges.Remove(k);
         }
 
         if (_pendingApprovals.Count >= MaxPendingApprovals)
@@ -560,6 +531,7 @@ public sealed class TutorService : ITutorService
             foreach (var oldKey in _pendingApprovals.OrderBy(kv => kv.Value.CreatedAtUtc).Take(_pendingApprovals.Count - MaxPendingApprovals + 16).Select(kv => kv.Key).ToList())
             {
                 _pendingApprovals.Remove(oldKey);
+                _pendingChanges.Remove(oldKey);
             }
         }
     }
@@ -591,13 +563,16 @@ public sealed class TutorService : ITutorService
                 var hits = await _retrievalService.SearchAsync(courseId, query, topK: 5, cancellationToken: ct).ConfigureAwait(false);
                 var citations = new List<TutorCitationPayload>();
                 var sawUntrusted = courseIsExternal;
-                var usedHybrid = hits.Any(h => h.UsedVector);
+                var usedHybrid = false;
                 var sb = new StringBuilder();
 
                 for (var i = 0; i < hits.Count; i++)
                 {
                     var hit = hits[i];
                     var src = await GetSourceAsync(hit.SourceId, ct).ConfigureAwait(false);
+                    if (src is null || SourceEvidence.Resolve(src, hit.Locator, hit.PageOrSegment, hit.Text, ct) is not { } evidence)
+                        continue;
+                    usedHybrid |= hit.UsedVector;
                     var isTopicSeed = string.Equals(src?.SourceKind, LearnFastDomainConstants.SourceKinds.TopicSeed, StringComparison.OrdinalIgnoreCase);
                     if (string.Equals(src?.TrustLevel, LearnFastDomainConstants.TrustLevels.ExternalUntrusted, StringComparison.OrdinalIgnoreCase))
                     {
@@ -606,17 +581,18 @@ public sealed class TutorService : ITutorService
 
                     var matchedKey = manifest.Citations.FirstOrDefault(kv =>
                         string.Equals(kv.Value.SourceId, hit.SourceId, StringComparison.Ordinal)
-                        && (hit.Locator.Page is null || kv.Value.Locator.Page == hit.Locator.Page)).Key;
-                    var citId = !string.IsNullOrWhiteSpace(matchedKey) ? matchedKey : $"c{i + 1:00}";
-                    var quote = hit.Text.Length > 100 ? hit.Text[..100] : hit.Text;
+                        && SourceEvidence.SameLocation(kv.Value.Locator, evidence.Locator)).Key;
+                    var citId = !string.IsNullOrWhiteSpace(matchedKey) ? matchedKey : evidence.CitationId;
+                    var quote = evidence.Cite(hit.Text).Quote;
 
-                    citations.Add(new TutorCitationPayload(citId, hit.SourceId, hit.Locator, quote, FromCourseContent: false, IsTopicSeed: isTopicSeed));
-                    sb.AppendLine($"\"citation_id\":\"{citId}\" source=\"{hit.SourceId}\"");
-                    sb.AppendLine(PromptFenceBuilder.WrapUntrustedData(hit.Text, $"{hit.SourceId}:{hit.PageOrSegment}"));
+                    var citation = new TutorCitationPayload(citId, hit.SourceId, evidence.Locator, quote, FromCourseContent: false, IsTopicSeed: isTopicSeed);
+                    citations.Add(citation);
+                    var metadata = JsonSerializer.Serialize(citation, ContractsJsonContext.Default.TutorCitationPayload);
+                    sb.AppendLine(PromptFenceBuilder.WrapUntrustedData($"{metadata}\n{hit.Text}", "source"));
                 }
 
                 // 索引为空时回退读取课程内既有课文本，守住基线可用（不变量 1）。
-                if (hits.Count == 0)
+                if (citations.Count == 0)
                 {
                     var fallback = await ReadCourseSnapshotAsync(manifest, courseId, null, ct).ConfigureAwait(false);
                     return (fallback.FencedJson, fallback.Citations, false, sawUntrusted || fallback.SawUntrusted);
@@ -642,6 +618,7 @@ public sealed class TutorService : ITutorService
         var targetTopics = string.IsNullOrWhiteSpace(topicId)
             ? manifest.Topics.Take(3).ToList()
             : manifest.Topics.Where(t => string.Equals(t.Id, topicId, StringComparison.Ordinal)).ToList();
+        var references = new List<string>();
 
         foreach (var t in targetTopics)
         {
@@ -652,10 +629,13 @@ public sealed class TutorService : ITutorService
             }
 
             sb.AppendLine($"主题 {t.Id}：{t.Title}");
+            sb.AppendLine($"exercise_count={loaded.Exercises.Count}");
             foreach (var lesson in loaded.Lessons.Take(2))
             {
                 foreach (var block in lesson.Steps.SelectMany(s => s).Take(8))
                 {
+                    if (!LearnFastDomainConstants.BlockTypes.IsKnown(block.Type)) continue;
+                    references.AddRange(block.Refs);
                     if (!string.IsNullOrWhiteSpace(block.Text))
                     {
                         sb.AppendLine(block.Text);
@@ -664,28 +644,31 @@ public sealed class TutorService : ITutorService
                     {
                         sb.AppendLine(block.Markdown);
                     }
+                    else if (block.Latex is { } latex) sb.AppendLine(latex);
                 }
+            }
+            foreach (var card in loaded.Cards.Take(4))
+            {
+                sb.AppendLine(LearnFast.Core.Scheduling.FlashcardContent.Text(card, false));
+                references.AddRange(card.Refs);
             }
         }
 
-        foreach (var (cid, payload) in manifest.Citations.Take(10))
+        // 只能授权本次返回内容实际使用的引用。即使原件没有随精简包迁移，也要把对应摘录交给模型。
+        var isExternal = string.Equals(manifest.Origin, LearnFastDomainConstants.CourseOrigins.External, StringComparison.OrdinalIgnoreCase);
+        foreach (var cid in references.Distinct(StringComparer.Ordinal).Take(10))
         {
-            citations.Add(new TutorCitationPayload(cid, payload.SourceId, payload.Locator, payload.Quote, FromCourseContent: true, IsTopicSeed: false));
-            sb.AppendLine($"\"citation_id\":\"{cid}\"");
+            if (!manifest.Citations.TryGetValue(cid, out var payload) || string.IsNullOrWhiteSpace(payload.Quote)) continue;
+            var source = await _courseRepository.LoadSourceAsync(courseId, payload.SourceId, cancellationToken).ConfigureAwait(false);
+            isExternal |= source?.TrustLevel == LearnFastDomainConstants.TrustLevels.ExternalUntrusted;
+            var citation = new TutorCitationPayload(cid, payload.SourceId, payload.Locator, payload.Quote, FromCourseContent: true,
+                IsTopicSeed: (source?.SourceKind ?? payload.SourceKind) == LearnFastDomainConstants.SourceKinds.TopicSeed);
+            citations.Add(citation);
+            sb.AppendLine(JsonSerializer.Serialize(citation, ContractsJsonContext.Default.TutorCitationPayload));
         }
 
-        var isExternal = string.Equals(manifest.Origin, LearnFastDomainConstants.CourseOrigins.External, StringComparison.OrdinalIgnoreCase);
         return (PromptFenceBuilder.WrapUntrustedData(sb.ToString(), $"course:{courseId}"), citations, isExternal);
     }
 
-    private static async Task<string?> ComputeFileHashIfExistsAsync(string path, CancellationToken cancellationToken)
-    {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
 
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-        return AtomicJsonStore.ComputeNormalizedSha256(bytes);
-    }
 }

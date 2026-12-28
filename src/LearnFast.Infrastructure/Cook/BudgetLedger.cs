@@ -18,8 +18,11 @@ public sealed record ModelPricing(
 /// <summary>单次运行与全局每日预算检查结果。</summary>
 public sealed record BudgetDecision(bool Allowed, string? PauseReason = null);
 
+/// <summary>同一时刻的运行面板读数。单价未配置或历史调用无法计价时费用为 null。</summary>
+public readonly record struct BudgetTotals(long InputTokens, long OutputTokens, decimal? Cost);
+
 /// <summary>
-/// 做熟运行预算账本（V13）：同时管控单次运行（轮次、Token、金额）与可选全局每日金额上限。
+/// 课程生成任务预算账本（V13）：同时管控单次运行（轮次、Token、金额）与可选全局每日金额上限。
 /// </summary>
 /// <remarks>
 /// 失败或取消的调用同样记账；单价未知时只累计 Token，不把未知金额记作 0，并在汇总中显式标记 <c>unknown</c>。
@@ -57,6 +60,13 @@ public sealed class BudgetLedger
     public decimal? KnownCostSpent { get; private set; } = 0m;
     public bool HasUnknownPriceUsage { get; private set; }
     public string PriceSource => _pricing.Source;
+
+    /// <summary>在同一把锁下读取并行角色的 Token 与费用，避免混用两次记账或读到更新中的 decimal。</summary>
+    public BudgetTotals ReadTotals()
+    {
+        lock (_gate)
+            return new(TotalInputTokens, TotalOutputTokens, _pricing.IsKnown && !HasUnknownPriceUsage ? KnownCostSpent : null);
+    }
 
     /// <summary>以持久化账本为准。恢复同一实例时覆盖计数，审批、暂停和重开都不会重复扣费。</summary>
     internal void Restore(CookUsageSummaryPayload previous)

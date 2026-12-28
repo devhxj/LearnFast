@@ -1,67 +1,158 @@
+using LearnFast.App.State;
 using LearnFast.App.UI.Localization;
 using LearnFast.Contracts.Editing;
 
 namespace LearnFast.App.UI.Pages;
 
-/// <summary>改课计划与历史。需要二次确认的计划在首次点击时仅记录待确认的计划号。</summary>
+/// <summary>改课计划与历史。审批期间保留学习会话，回写只接受同一工作区的最新读取。</summary>
 public sealed partial class MainPage
 {
     private IReadOnlyList<CourseEditPlanPayload>? _plans;
     private IReadOnlyList<CourseCommitSummaryPayload>? _history;
     private IReadOnlyList<MergeConflictPayload> _conflicts = [];
     private CourseCommitDiffPayload? _diff;
-    private string? _confirmPlan;
+    private CourseEditPlanPayload? _confirmPlan;
+    private int _editReadVersion;
+    private int _diffVersion;
+    private CourseWorkspace? _planningCourse;
 
-    private void CreatePlan(string instruction, string operation)
+    private CourseWorkspace? _readingHistory;
+
+    /// <summary>历史记录可能包含很多次改课前后的完整主题。只在进入编辑页时核对并重算差异，不阻塞打开课文。</summary>
+    private void LoadEditHistory()
     {
-        if (_runtime is null || ActiveCourseId is not { } id) { SetStatusAndRefresh(AppStrings.Get("action.no_course")); return; }
+        if (_runtime is not { } runtime || _course is not { } course || _plans is not null || _readingHistory == course) return;
+        _readingHistory = course;
+        var id = course.Manifest.Id;
         RunUiAction(async () =>
         {
-            await _runtime.CourseEdits.CreatePlanAsync(id, instruction, StudyState?.Topic.TopicId, requestedOperation: operation);
-            if (ActiveCourseId == id) await OpenCourseAsync(id, TabCourseEdit);
+            try
+            {
+                var (plans, history) = await Task.Run(async () =>
+                {
+                    var plans = await runtime.CourseEdits.ListPlansAsync(id).ConfigureAwait(false);
+                    return (plans, runtime.HistoryReader.ListCommits(runtime.CourseRepository.GetCourseDirectory(id)));
+                }).ConfigureAwait(false);
+                DispatchUi(() =>
+                {
+                    // 已完成审批触发的刷新优先，旧查询不能覆盖当前预览。
+                    if (_course != course || _plans is not null) return;
+                    _plans = plans;
+                    _history = history;
+                    _workflowVersion.Value++;
+                });
+            }
+            finally { DispatchUi(() => { if (_readingHistory == course) _readingHistory = null; }); }
+        });
+    }
+
+    private void CreatePlan(string instruction, string operation, string topicId, CourseEditOptions options)
+    {
+        if (_runtime is null || _course is not { } course) { SetStatusAndRefresh(AppStrings.Get("action.no_course")); return; }
+        if (_planningCourse == course) return;
+        _planningCourse = course;
+        _workflowVersion.Value++;
+        RunUiAction(async () =>
+        {
+            try
+            {
+                await _runtime.CourseEdits.CreatePlanAsync(course.Manifest.Id, instruction, topicId,
+                    requestedOperation: operation, options: options);
+                await RefreshEditsAsync(course);
+            }
+            finally
+            {
+                DispatchUi(() =>
+                {
+                    if (_planningCourse != course) return;
+                    _planningCourse = null;
+                    _workflowVersion.Value++;
+                });
+            }
         });
     }
 
     private void ApplyPlan(string planId, bool needsDouble)
     {
-        if (_runtime is null || ActiveCourseId is not { } id || _plans?.FirstOrDefault(p => p.PlanId == planId) is not { } plan) return;
-        if (needsDouble && _confirmPlan != planId)
+        if (_runtime is null || _course is not { } course || _plans?.FirstOrDefault(p => p.PlanId == planId) is not { } plan) return;
+        if (needsDouble && !ReferenceEquals(_confirmPlan, plan))
         {
-            _confirmPlan = planId;
-            SetStatusAndRefresh(AppStrings.Get("edit.btn_apply_double"));
+            _confirmPlan = plan;
+            SetStatusAndRefresh(AppStrings.Get("edit.confirm_warning"));
             return;
         }
         _confirmPlan = null;
         RunUiAction(async () =>
         {
-            await _runtime.CourseEdits.ApplyPlanAsync(id, planId, plan.Items.Select(i => i.ItemId).ToHashSet(StringComparer.Ordinal), needsDouble);
-            if (ActiveCourseId == id) await OpenCourseAsync(id, TabCourseEdit);
+            var result = await _runtime.CourseEdits.ApplyPlanAsync(course.Manifest.Id, planId,
+                plan.Items.Select(i => i.ItemId).ToHashSet(StringComparer.Ordinal), needsDouble, preview: plan);
+            await RefreshEditsAsync(course, result.Items.FirstOrDefault(i => i.ErrorMessage is not null)?.ErrorMessage);
         });
     }
 
     private void ChangePlan(string planId, bool undo)
     {
-        if (_runtime is null || ActiveCourseId is not { } id) return;
+        if (_runtime is null || _course is not { } course) return;
         RunUiAction(async () =>
         {
-            IReadOnlyList<MergeConflictPayload> conflicts = [];
-            if (undo) conflicts = (await _runtime.CourseEdits.UndoPlanAsync(id, planId)).Conflicts;
-            else await _runtime.CourseEdits.AbandonPlanAsync(id, planId);
-            if (ActiveCourseId != id) return;
-            await OpenCourseAsync(id, TabCourseEdit);
-            DispatchUi(() =>
+            if (undo)
             {
-                if (ActiveCourseId != id) return;
-                _conflicts = conflicts;
-                _workflowVersion.Value++;
-            });
+                var result = await _runtime.CourseEdits.UndoPlanAsync(course.Manifest.Id, planId);
+                await RefreshEditsAsync(course, result.Message, result.Conflicts);
+            }
+            else
+            {
+                await _runtime.CourseEdits.AbandonPlanAsync(course.Manifest.Id, planId);
+                await RefreshEditsAsync(course);
+            }
+        });
+    }
+
+    /// <summary>导师保存题目、改目标与改课页复用同一个刷新入口。刷新不会切页或重新加载私人草稿。</summary>
+    private async Task RefreshEditsAsync(CourseWorkspace course, string? message = null, IReadOnlyList<MergeConflictPayload>? conflicts = null)
+    {
+        if (_runtime is not { } runtime || _course != course) return;
+        var version = Interlocked.Increment(ref _editReadVersion);
+        var id = course.Manifest.Id;
+        var ((manifest, topics), plans, history) = await Task.Run(async () =>
+        {
+            var content = await CourseWorkspace.ReadContentAsync(runtime.CourseRepository, id).ConfigureAwait(false);
+            var latest = await runtime.CourseEdits.ListPlansAsync(id).ConfigureAwait(false);
+            return (content, latest, runtime.HistoryReader.ListCommits(runtime.CourseRepository.GetCourseDirectory(id)));
+        }).ConfigureAwait(false);
+        DispatchUi(() =>
+        {
+            if (_course != course || version != _editReadVersion) return;
+            // 刷新后播放器和课文节点重新绑定。先停止旧旁白，避免新课文仍播放旧内容。
+            StopReading();
+            course.RefreshContent(manifest, topics, DateTimeOffset.UtcNow);
+            if (_focusedAnswer is { } card && !course.Practice.Contains(card)) _focusedAnswer = null;
+            _plans = plans;
+            _history = history;
+            _confirmPlan = null;
+            _conflicts = conflicts ?? [];
+            if (message is not null) _statusBanner.Value = message;
+            RefreshPlan();
         });
     }
 
     private void SelectCommit(string sha)
     {
-        if (_runtime is null || ActiveCourseId is not { } id) return;
-        _diff = _runtime.HistoryReader.GetCommitDiff(_runtime.CourseRepository.GetCourseDirectory(id), sha);
+        if (_runtime is not { } runtime || _course is not { } course) return;
+        var version = ++_diffVersion;
+        var id = course.Manifest.Id;
+        _diff = null;
         _workflowVersion.Value++;
+        RunUiAction(async () =>
+        {
+            var diff = await Task.Run(() => runtime.HistoryReader.GetCommitDiff(
+                runtime.CourseRepository.GetCourseDirectory(id), sha)).ConfigureAwait(false);
+            DispatchUi(() =>
+            {
+                if (_course != course || version != _diffVersion) return;
+                _diff = diff;
+                _workflowVersion.Value++;
+            });
+        });
     }
 }

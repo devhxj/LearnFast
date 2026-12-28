@@ -61,6 +61,19 @@ public static class AtomicJsonStore
         return LockStripes[stripe];
     }
 
+    /// <summary>仅在目标不存在时原子发布新配置。跨进程的竞争由同卷、不覆盖的 File.Move 裁决。</summary>
+    internal static async Task CreateAsync<T>(string path, T value, JsonTypeInfo<T> typeInfo, CancellationToken ct)
+    {
+        var gate = GetPathGate(path);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await WriteBytesAtomicLockedAsync(path, JsonSerializer.SerializeToUtf8Bytes(value, typeInfo), ct,
+                createOnly: true).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
     public static string ComputeNormalizedSha256(ReadOnlySpan<byte> rawBytes)
     {
         // 快路径：绝大多数磁盘 JSON 为合法 UTF-8 且不含 CR ('\r')，剥离可选 UTF-8 BOM 后直接原地计算 SHA-256（零堆分配）。
@@ -214,7 +227,8 @@ public static class AtomicJsonStore
     private static async Task WriteBytesAtomicLockedAsync(
         string filePath,
         ReadOnlyMemory<byte> bytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool createOnly = false)
     {
         var directory = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(directory))
@@ -224,17 +238,19 @@ public static class AtomicJsonStore
 
         var tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
         var bakPath = filePath + ".bak";
+        RejectLink(bakPath);
 
         try
         {
-            await using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, useAsync: true))
+            await using (var fs = StoragePaths.CreatePrivateFile(tmpPath))
             {
                 await fs.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
                 await fs.FlushAsync(cancellationToken).ConfigureAwait(false);
                 fs.Flush(flushToDisk: true);
             }
 
-            if (File.Exists(filePath))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!createOnly && File.Exists(filePath))
             {
                 File.Replace(tmpPath, filePath, bakPath, ignoreMetadataErrors: true);
             }
@@ -332,12 +348,20 @@ public static class AtomicJsonStore
         }
     }
 
+    // 调用方已校验主文件的目录链。由存储层派生的 .bak 也不得指向课程目录之外的文件。
+    private static void RejectLink(string path)
+    {
+        if (new FileInfo(path).LinkTarget is not null)
+            throw new InvalidDataException("不能通过链接读取或覆盖存储文件。");
+    }
+
     private static async Task<AtomicReadResult<T>> TryReadSingleAsync<T>(
         string path,
         JsonTypeInfo<T> typeInfo,
         bool recoveredFromBackup,
         CancellationToken cancellationToken)
     {
+        RejectLink(path);
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
         var hash = ComputeNormalizedSha256(bytes);
         var schemaVersion = TryPeekSchemaVersion(bytes);

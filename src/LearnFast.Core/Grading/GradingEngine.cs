@@ -61,7 +61,14 @@ public sealed partial class GradingEngine : IGradingEngine
             0 => LearnFastDomainConstants.GradingOutcomes.Incorrect,
             _ => LearnFastDomainConstants.GradingOutcomes.Partial
         };
-        return new(outcome, grade.NormalizedScore, Feedback: grade.Feedback);
+        GradingMessage message = grade switch
+        {
+            { SelfGraded: true, MaxPoints: > 0 and var max } => new("self_points", grade.NormalizedScore * max, max),
+            { SelfGraded: true } => new("self_score", grade.NormalizedScore),
+            { JudgeFeedback: { Length: > 0 } judge } => new("rubric_judged", grade.NormalizedScore, grade.Feedback, judge),
+            _ => new("rubric_score", grade.NormalizedScore, grade.Feedback)
+        };
+        return new(outcome, grade.NormalizedScore, Feedback: grade.Feedback) { Message = message };
     }
 
     public GradingResult SelfCheckAnswerKey(ExercisePayload exercise)
@@ -204,7 +211,8 @@ public sealed partial class GradingEngine : IGradingEngine
 
         var key = picked.ToString(CultureInfo.InvariantCulture);
         var diagnosis = ex.Diagnosis is not null && ex.Diagnosis.TryGetValue(key, out var d) ? d : null;
-        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_choice", diagnosis ?? "选项不正确，请查看解析。");
+        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_choice", diagnosis ?? "选项不正确，请查看解析。")
+        { Message = string.IsNullOrWhiteSpace(diagnosis) ? new("wrong_choice") : null };
     }
 
     private static GradingResult GradeMultiChoice(ExercisePayload ex, string? input)
@@ -246,10 +254,11 @@ public sealed partial class GradingEngine : IGradingEngine
         var wrong = picked.Except(expected).Count();
         var firstWrongDiag = picked.Except(expected)
             .Select(i => ex.Diagnosis is not null && ex.Diagnosis.TryGetValue(i.ToString(CultureInfo.InvariantCulture), out var d) ? d : null)
-            .FirstOrDefault(d => d is not null);
+            .FirstOrDefault(d => !string.IsNullOrWhiteSpace(d));
 
         var feedback = firstWrongDiag ?? $"漏选 {missing} 项，错选 {wrong} 项。";
-        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_choice_set", feedback);
+        return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_choice_set", feedback)
+        { Message = firstWrongDiag is null ? new("wrong_choice_set", missing, wrong) : null };
     }
 
     private static GradingResult GradeTrueFalse(ExercisePayload ex, string? input)
@@ -320,15 +329,16 @@ public sealed partial class GradingEngine : IGradingEngine
                 var candLoose = NormalizeLooseForNearMiss(cand);
                 if (string.Equals(actualLoose, candLoose, StringComparison.Ordinal))
                 {
-                    var hasAccentDiff = !string.Equals(StripDiacritics(actualStrict), StripDiacritics(candStrict), StringComparison.Ordinal)
-                        ? "冠词或用词"
-                        : "重音/变音符号";
-                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "near_miss", $"差一点：请检查{hasAccentDiff}。");
+                    var accentOnly = string.Equals(StripDiacritics(actualStrict), StripDiacritics(candStrict), StringComparison.Ordinal);
+                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "near_miss",
+                        accentOnly ? "差一点，请检查重音或变音符号。" : "差一点，请检查冠词或用词。")
+                    { Message = new(accentOnly ? "check_accents" : "check_articles") };
                 }
 
                 if (LevenshteinDistance(actualStrict, candStrict) == 1)
                 {
-                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "near_miss", "差一点：请检查拼写。");
+                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "near_miss", "差一点，请检查拼写。")
+                    { Message = new("check_spelling") };
                 }
             }
 
@@ -366,7 +376,8 @@ public sealed partial class GradingEngine : IGradingEngine
         {
             if (string.IsNullOrEmpty(actualUnit))
             {
-                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "missing_unit", $"数值已读取，请补上单位（例如 {expectedUnit}）。");
+                return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "missing_unit", $"数值已读取，请补上单位（例如 {expectedUnit}）。")
+                { Message = new("unit_required", expectedUnit) };
             }
 
             if (!string.Equals(actualUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
@@ -379,7 +390,8 @@ public sealed partial class GradingEngine : IGradingEngine
                 }
                 else
                 {
-                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "wrong_unit", $"单位与要求不符（期望 {expectedUnit}）。");
+                    return new GradingResult(LearnFastDomainConstants.GradingOutcomes.WrongForm, 0.0, "wrong_unit", $"单位与要求不符（期望 {expectedUnit}）。")
+                    { Message = new("unit_expected", expectedUnit) };
                 }
             }
         }
@@ -467,7 +479,7 @@ public sealed partial class GradingEngine : IGradingEngine
 
         if (actual.Count != expected.Count || actual.Distinct().Count() != actual.Count)
         {
-            return FormatError("invalid_order_length", $"排序结果须包含全部 {expected.Count} 个不重复编号。");
+            return FormatError("invalid_order_length", $"排序结果须包含全部 {expected.Count} 个不重复编号。", expected.Count);
         }
 
         var exact = 0;
@@ -484,6 +496,7 @@ public sealed partial class GradingEngine : IGradingEngine
         var ratio = (double)exact / expected.Count;
         return exact > 0
             ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_order", $"有 {exact} / {expected.Count} 个位置正确。")
+                { Message = new("partial_order", exact, expected.Count) }
             : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_order", "顺序有误，请检查先后关系。");
     }
 
@@ -527,6 +540,7 @@ public sealed partial class GradingEngine : IGradingEngine
         var ratio = (double)matched / expected.Count;
         return matched > 0
             ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_match", $"已正确匹配 {matched} / {expected.Count} 组。")
+                { Message = new("partial_match", matched, expected.Count) }
             : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_match", "配对关系不正确。");
     }
 
@@ -571,6 +585,7 @@ public sealed partial class GradingEngine : IGradingEngine
         var ratio = (double)matched / Math.Max(expected.Count, actual.Count);
         return matched > 0
             ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_labels", $"已正确标注 {matched} / {expected.Count} 个部件。")
+                { Message = new("partial_labels", matched, expected.Count) }
             : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_labels", "图示标注不匹配。");
     }
 
@@ -596,7 +611,7 @@ public sealed partial class GradingEngine : IGradingEngine
             .Split([',', '，', ' ', ';'], StringSplitOptions.RemoveEmptyEntries);
         if (rawParts.Length != expected.Count)
         {
-            return FormatError("sample_count_mismatch", $"需要 {expected.Count} 个采样点数值，实际输入 {rawParts.Length} 个。");
+            return FormatError("sample_count_mismatch", $"需要 {expected.Count} 个采样点数值，实际输入 {rawParts.Length} 个。", expected.Count, rawParts.Length);
         }
 
         var tol = ex.Tolerance ?? 0.1;
@@ -605,7 +620,7 @@ public sealed partial class GradingEngine : IGradingEngine
         {
             if (!double.TryParse(rawParts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var val) || !double.IsFinite(val))
             {
-                return FormatError("invalid_sample_number", $"第 {i + 1} 个采样值不是有效数字：{rawParts[i]}");
+                return FormatError("invalid_sample_number", $"第 {i + 1} 个采样值不是有效数字：{rawParts[i]}", i + 1);
             }
 
             if (MathExpressionEngine.NumbersClose(expected[i], val, tol))
@@ -622,6 +637,7 @@ public sealed partial class GradingEngine : IGradingEngine
         var ratio = (double)closeCount / expected.Count;
         return closeCount > 0
             ? new GradingResult(LearnFastDomainConstants.GradingOutcomes.Partial, ratio, "partial_curve", $"有 {closeCount} / {expected.Count} 个采样点落在容差内。")
+                { Message = new("partial_curve", closeCount, expected.Count) }
             : new GradingResult(LearnFastDomainConstants.GradingOutcomes.Incorrect, 0.0, "wrong_curve", "预测曲线偏差较大，请结合函数特征检查。");
     }
 
@@ -882,8 +898,8 @@ public sealed partial class GradingEngine : IGradingEngine
     }
 
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
-    private static GradingResult FormatError(string code, string message) =>
-        new(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, code, message);
+    private static GradingResult FormatError(string code, string message, params object[] arguments) =>
+        new(LearnFastDomainConstants.GradingOutcomes.FormatError, 0.0, code, message) { Message = new(code, arguments) };
 
     [GeneratedRegex(@"^\s*([+-]?\d+)\s+(\d+)\s*/\s*(\d+)\s*(.*?)\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex MixedFractionRegex();

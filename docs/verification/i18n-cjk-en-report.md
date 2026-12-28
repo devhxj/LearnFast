@@ -21,11 +21,11 @@
 - **契约常量与持久化**（[LearnFastDomainConstants.cs](../../src/LearnFast.Contracts/LearnFastDomainConstants.cs)、[AppConfigPayloads.cs](../../src/LearnFast.Contracts/App/AppConfigPayloads.cs)）：
   - 新增 `UiLocales`（`system` / `zh-Hans` / `ja` / `ko` / `en`）。
   - `UiThemePayload` 新增 `Language`（默认 `"system"`，向后兼容旧 `ui-theme.json`）。
-- **多语言中心与四套独立字典**（[AppStrings.cs](../../src/LearnFast.App/UI/Localization/AppStrings.cs)、[StringsZhHans.cs](../../src/LearnFast.App/UI/Localization/StringsZhHans.cs)、[StringsJa.cs](../../src/LearnFast.App/UI/Localization/StringsJa.cs)、[StringsKo.cs](../../src/LearnFast.App/UI/Localization/StringsKo.cs)、[StringsEn.cs](../../src/LearnFast.App/UI/Localization/StringsEn.cs)）：
+- **多语言中心与四套独立字典**（[AppStrings.cs](../../src/LearnFast.UI/UI/Localization/AppStrings.cs)、[StringsZhHans.cs](../../src/LearnFast.UI/UI/Localization/StringsZhHans.cs)、[StringsJa.cs](../../src/LearnFast.UI/UI/Localization/StringsJa.cs)、[StringsKo.cs](../../src/LearnFast.UI/UI/Localization/StringsKo.cs)、[StringsEn.cs](../../src/LearnFast.UI/UI/Localization/StringsEn.cs)）：
   - 基于 `AwAUI.Localization`（按线程隔离 `LocalizationManager`，支持 `SetCulture` 动态切换与 `zh-Hans` 缺失键兜底）。
   - 区域标签自动归一化（`zh-CN`/`zh-SG` → `zh-Hans`，`ja-JP` → `ja`，`ko-KR` → `ko`，`en-*` 及其他非中日韩系统区域 → `en`）。
   - 中文显示名继续保持 `AppStrings.ProductDisplayName`（`"学得快"`）；日/韩/英界面使用 `"LearnFast"`；语言选择按钮使用母语自称（`简体中文` / `日本語` / `한국어` / `English`）。
-- **运行时与设置页接线**（[DesktopAppRuntime.cs](../../src/LearnFast.App/Composition/DesktopAppRuntime.cs)、[MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)）：
+- **运行时与设置页接线**（[DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs)、[MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)）：
   - 启动时若 `ui-theme.json` 已显式指定语言则自动应用；设置页「外观、语言与动效」卡片内新增语言切换栏并实时刷屏与落盘。
   - 将顶部「向导」与课程入口「错题本 / 学习统计 / 增强与分享 / 动效」切换为 `AppStrings.Get(...)`。
 - **自动化测试**（[LocalizationCjkEnTests.cs](../../tests/LearnFast.IntegrationTests/LocalizationCjkEnTests.cs)）：

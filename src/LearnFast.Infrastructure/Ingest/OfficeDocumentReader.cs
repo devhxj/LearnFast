@@ -1,7 +1,7 @@
 using System.Buffers;
 using System.IO.Compression;
-using System.Text;
-using System.Xml;
+using LearnFast.Core.Chunking;
+using Kinds = LearnFast.Contracts.LearnFastDomainConstants.SourceKinds;
 
 namespace LearnFast.Infrastructure.Ingest;
 
@@ -16,78 +16,64 @@ public sealed record ZipSafetyLimits
     public static ZipSafetyLimits Default { get; } = new();
 }
 
-/// <summary>从 PPTX 或 DOCX 提取的单页结果。</summary>
-public sealed record ExtractedOfficePage(
-    int PageNumber,
-    string Text,
-    string? SpeakerNotes,
-    IReadOnlyList<string> TableRows,
-    int EmbeddedImageCount);
+/// <summary>文档中实际出现的内嵌图像。只保存包内数据，说明文字来自该次引用的替代文本。</summary>
+public sealed record OfficePicture(string PartName, ReadOnlyMemory<byte> Bytes, string? Description);
 
-/// <summary>
-/// 不依赖 Open XML SDK 的受限 PPTX / DOCX 读取器（V8）。
-/// </summary>
-/// <remarks>
-/// 全程在内存中读取压缩包条目，拒绝绝对路径、<c>..</c> 路径穿越、符号链接与高膨胀炸弹包；
-/// XML 解析禁用 DTD 与实体展开（防 XXE）。
-/// </remarks>
-public static class OfficeDocumentReader
+/// <summary>从 PPTX 或 DOCX 提取的一页。正文已按原顺序包含表格行，TableRows 只供结构化检查。</summary>
+public sealed record ExtractedOfficePage(int PageNumber, string Text, string? SpeakerNotes,
+    IReadOnlyList<string> TableRows, IReadOnlyList<OfficePicture> Pictures)
+{
+    public int EmbeddedImageCount => Pictures.Count;
+}
+
+/// <summary>受限 Office Open XML 资料读取器。仅解压文档、内部关系和受支持的位图，不执行任何嵌入内容。</summary>
+public static partial class OfficeDocumentReader
 {
     public static IReadOnlyList<ExtractedOfficePage> ReadPptx(Stream zipStream, ZipSafetyLimits? limits = null)
     {
         limits ??= ZipSafetyLimits.Default;
-        var entries = ReadSafeZipEntries(
-            zipStream,
-            limits,
-            shouldDecompress: static path =>
-                (path.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase)
-                 || path.StartsWith("ppt/notesSlides/notesSlide", StringComparison.OrdinalIgnoreCase))
-                && path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase));
-
-        var slideKeys = entries.Keys
-            .Where(k => k.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase) && k.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(ExtractTrailingNumber)
-            .ToList();
-
-        var mediaCountBySlide = CountMediaFiles(entries.Keys, "ppt/media/");
-        var pages = new List<ExtractedOfficePage>(slideKeys.Count);
-
-        for (var i = 0; i < slideKeys.Count; i++)
+        var entries = ReadSafeZipEntries(zipStream, limits, path =>
+            path.Equals("ppt/presentation.xml", StringComparison.OrdinalIgnoreCase) ||
+            path.Equals("ppt/_rels/presentation.xml.rels", StringComparison.OrdinalIgnoreCase) ||
+            ((Under(path, "ppt/slides/") || Under(path, "ppt/notesSlides/")) &&
+                (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".rels", StringComparison.OrdinalIgnoreCase))) ||
+            IsPicture(path, "ppt/"));
+        var pages = new List<ExtractedOfficePage>();
+        var content = new OfficeContent(entries, limits);
+        foreach (var part in SlideOrder(entries))
         {
-            var slideNum = ExtractTrailingNumber(slideKeys[i]);
-            var (text, tables) = ParseXmlTextAndTables(entries[slideKeys[i]], paragraphLocalName: "p", textLocalName: "t", tableRowLocalName: "tr");
-
-            string? notes = null;
-            var notesKey = $"ppt/notesSlides/notesSlide{slideNum}.xml";
-            if (entries.TryGetValue(notesKey, out var notesBytes))
+            var links = Relationships(entries, part);
+            var slide = content.Read(part, links, isSlide: true).Single();
+            var notesPart = links.Values.FirstOrDefault(path => Under(path, "ppt/notesSlides/"));
+            // 无关系清单的旧式导出可能只按编号存储备注。有清单时不得把其他幻灯片的同号备注移入。
+            if (notesPart is null && !entries.ContainsKey(RelationshipPath(part)))
+                notesPart = $"ppt/notesSlides/notesSlide{ExtractTrailingNumber(part)}.xml";
+            if (notesPart is not null && entries.ContainsKey(notesPart))
             {
-                notes = ParseXmlTextAndTables(notesBytes, paragraphLocalName: "p", textLocalName: "t", tableRowLocalName: "tr").Text;
+                var notes = content.Read(notesPart, Relationships(entries, notesPart), isSlide: true).Single();
+                slide = slide with { SpeakerNotes = notes.Text, Pictures = [.. slide.Pictures, .. notes.Pictures] };
             }
-
-            pages.Add(new ExtractedOfficePage(slideNum, text, notes, tables, i == 0 ? mediaCountBySlide : 0));
+            pages.Add(slide with { PageNumber = pages.Count + 1 });
         }
-
+        if (pages.Count == 0) throw new InvalidDataException("PPTX 缺少幻灯片。");
         return pages;
     }
 
     public static IReadOnlyList<ExtractedOfficePage> ReadDocx(Stream zipStream, ZipSafetyLimits? limits = null)
     {
+        const string part = "word/document.xml";
         limits ??= ZipSafetyLimits.Default;
-        var entries = ReadSafeZipEntries(
-            zipStream,
-            limits,
-            shouldDecompress: static path => string.Equals(path, "word/document.xml", StringComparison.OrdinalIgnoreCase));
-
-        if (!entries.TryGetValue("word/document.xml", out var docBytes))
-        {
-            throw new InvalidDataException("DOCX 缺少 word/document.xml。");
-        }
-
-        var (text, tables) = ParseXmlTextAndTables(docBytes, paragraphLocalName: "p", textLocalName: "t", tableRowLocalName: "tr");
-        var mediaCount = CountMediaFiles(entries.Keys, "word/media/");
-
-        return [new ExtractedOfficePage(1, text, null, tables, mediaCount)];
+        var entries = ReadSafeZipEntries(zipStream, limits, path =>
+            path.Equals(part, StringComparison.OrdinalIgnoreCase) || path.Equals("word/styles.xml", StringComparison.OrdinalIgnoreCase)
+            || path.Equals(RelationshipPath(part), StringComparison.OrdinalIgnoreCase) || IsPicture(path, "word/"));
+        if (!entries.ContainsKey(part)) throw new InvalidDataException("DOCX 缺少 word/document.xml。");
+        return new OfficeContent(entries, limits).Read(part, Relationships(entries, part), isSlide: false);
     }
+
+    private static bool Under(string path, string prefix) => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPicture(string path, string root) => Under(path, root + "media/") &&
+        SourceFileFormats.Matches(SourceFileFormats.Extension(path), Kinds.Image);
 
     /// <summary>校验并安全读入压缩包条目（可按需跳过大体积媒体二进制解压，同时仍执行路径安全、重名与压缩比校验）。</summary>
     public static Dictionary<string, byte[]> ReadSafeZipEntries(
@@ -134,7 +120,7 @@ public static class OfficeDocumentReader
                     throw new InvalidDataException($"压缩包包含重复路径条目: {normalizedName}");
                 }
 
-                // 对于无需解析内容的媒体文件仅记录路径用于计数，避免将大体积内嵌视频/图片全部解压到内存。
+                // 跳过视频、字体等不参与解析的资源，仍记录路径以拒绝重名。
                 if (shouldDecompress is not null && !shouldDecompress(normalizedName))
                 {
                     result[normalizedName] = [];
@@ -168,6 +154,7 @@ public static class OfficeDocumentReader
                     ms.Write(buffer, 0, read);
                 }
 
+                if (entryBytes != entry.Length) throw new InvalidDataException("Office 条目实际长度与声明不一致。");
                 result[normalizedName] = ms.ToArray();
             }
         }
@@ -193,7 +180,7 @@ public static class OfficeDocumentReader
         }
 
         var normalized = raw.Replace('\\', '/');
-        if (normalized.Split('/').Any(seg => seg == ".."))
+        if (normalized.TrimEnd('/').Split('/').Any(seg => seg is ".." or "." or ""))
         {
             throw new InvalidDataException($"禁止路径穿越条目: {raw}");
         }
@@ -205,89 +192,6 @@ public static class OfficeDocumentReader
             throw new InvalidDataException($"禁止符号链接条目: {raw}");
         }
     }
-
-    private static (string Text, IReadOnlyList<string> TableRows) ParseXmlTextAndTables(
-        byte[] xmlBytes,
-        string paragraphLocalName,
-        string textLocalName,
-        string tableRowLocalName)
-    {
-        var settings = new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null,
-            IgnoreComments = true,
-            IgnoreProcessingInstructions = true,
-            MaxCharactersInDocument = 8 * 1024 * 1024
-        };
-
-        var paragraphs = new List<string>();
-        var currentParagraph = new StringBuilder();
-        var tableRows = new List<string>();
-        var currentRow = new List<string>();
-        var inText = false;
-        var inTableRow = false;
-
-        using var ms = new MemoryStream(xmlBytes, writable: false);
-        using var reader = XmlReader.Create(ms, settings);
-
-        while (reader.Read())
-        {
-            switch (reader.NodeType)
-            {
-                case XmlNodeType.Element:
-                    if (reader.LocalName == textLocalName)
-                    {
-                        inText = true;
-                    }
-                    else if (reader.LocalName == tableRowLocalName)
-                    {
-                        inTableRow = true;
-                        currentRow.Clear();
-                    }
-                    break;
-                case XmlNodeType.Text:
-                case XmlNodeType.CDATA:
-                    if (inText)
-                    {
-                        currentParagraph.Append(reader.Value);
-                    }
-                    break;
-                case XmlNodeType.EndElement:
-                    if (reader.LocalName == textLocalName)
-                    {
-                        inText = false;
-                    }
-                    else if (reader.LocalName == paragraphLocalName)
-                    {
-                        var line = currentParagraph.ToString().Trim();
-                        currentParagraph.Clear();
-                        if (line.Length > 0)
-                        {
-                            paragraphs.Add(line);
-                            if (inTableRow)
-                            {
-                                currentRow.Add(line);
-                            }
-                        }
-                    }
-                    else if (reader.LocalName == tableRowLocalName)
-                    {
-                        inTableRow = false;
-                        if (currentRow.Count > 0)
-                        {
-                            tableRows.Add(string.Join(" | ", currentRow));
-                        }
-                    }
-                    break;
-            }
-        }
-
-        return (string.Join('\n', paragraphs), tableRows);
-    }
-
-    private static int CountMediaFiles(IEnumerable<string> keys, string prefix) =>
-        keys.Count(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !k.EndsWith('/'));
 
     private static int ExtractTrailingNumber(string path)
     {

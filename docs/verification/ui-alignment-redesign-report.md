@@ -1,6 +1,6 @@
 # 「画中浮墨 · 无框诗卷」水印木刻艺术界面与 AwA.Arc 动效验证报告
 
-[文档导航](../architecture/README.md) · [暖纸/松墨主题规范](../architecture/03-learning-and-content-design.md) · [Android 与响应式架构](../architecture/07-android-and-responsive-adaptation.md) · [验收闸门](../architecture/06-verification-roadmap-and-acceptance-gates.md)
+[文档导航](../architecture/README.md) · [暖纸/松墨主题规范](../architecture/03-ux-and-watercolor-course.md) · [Android 与响应式架构](../architecture/07-android-and-responsive-adaptation.md) · [验收闸门](../architecture/06-verification-roadmap-and-acceptance-gates.md)
 
 > 记录原则：仅记录已实际执行的 `AwAUI.Headless` 实机渲染核查、隔帧像素变化验证、自动化测试与 NativeAOT 发布实测；真实桌面 GPU 窗口手测与 Android 真机 APK 验证仍保持待人工/环境就绪状态。
 

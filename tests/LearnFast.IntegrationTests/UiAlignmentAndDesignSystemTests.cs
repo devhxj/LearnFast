@@ -60,7 +60,7 @@ public sealed class UiAlignmentAndDesignSystemTests
                 Scenes = [new() { Title = "日出", Focus = "sun", Caption = "太阳升起", Action = "rise" }]
             };
             var frame = LearnFast.Core.Watercolor.WatercolorFilmClock.Evaluate([new("日出", "sun", "太阳升起", "rise")], 2);
-            Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.FilmFrameArt(p, film, frame));
+            Assert.IsType<DrawingSurface>(WatercolorIllustrations.FilmFrameArt(p, film, frame));
             Assert.Null(WatercolorIllustrations.FilmFrameArt(p, film with { Primitives = null }, frame));
 
             foreach (var kind in Enum.GetValues<UiIconKind>())
@@ -84,12 +84,13 @@ public sealed class UiAlignmentAndDesignSystemTests
         (bool Right, bool Up) Render(int index, bool reduced = false)
         {
             var frame = LearnFast.Core.Watercolor.WatercolorFilmClock.Evaluate(scenes, index, reducedMotion: reduced);
-            var platform = new HeadlessPlatform();
+            using var headless = new LearnFast.App.HeadlessSession();
+            var platform = headless.Platform;
             var options = new WindowOptions { Size = new Size(220, 220) };
             using var backend = new SoftwareRenderBackend();
             var host = new UIHost(platform.CreateWindow(options), backend, new TestTextEngine(),
                 platform.Dispatcher, platform.HeadlessSettings, options);
-            host.Mount(Assert.IsType<AwAUI.UI.Svg>(WatercolorIllustrations.FilmFrameArt(ThemePalette.WarmPaper, block, frame, 220, 220)));
+            host.Mount(Assert.IsType<DrawingSurface>(WatercolorIllustrations.FilmFrameArt(ThemePalette.WarmPaper, block, frame, 220, 220)));
             host.RunFrame();
             using var image = host.CaptureSnapshot(1);
             Assert.NotNull(image);
@@ -107,7 +108,8 @@ public sealed class UiAlignmentAndDesignSystemTests
     public void FormulaPaintsNumeratorAndDenominatorAndKeepsFallback()
     {
         const string expression = @"\frac{1}{2}";
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Size = new Size(220, 100) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
@@ -173,6 +175,8 @@ public sealed class UiAlignmentAndDesignSystemTests
         Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Resolve("full", systemPrefersReducedMotion: true));
         Assert.Equal(ArcMotionLevel.Reduced, ArcMotionPolicy.Resolve("system", systemPrefersReducedMotion: true));
         Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Resolve("system", systemPrefersReducedMotion: false));
+        Assert.Equal(ArcMotionLevel.Full, ArcMotionPolicy.Decorations("full", ArcMotionLevel.Full, true));
+        Assert.Equal(ArcMotionLevel.Off, ArcMotionPolicy.Decorations("reduced", ArcMotionLevel.Reduced, false));
 
         var css = LearnFastStyleSheet.BuildCss();
         Assert.Contains("linear(", css, StringComparison.Ordinal);
@@ -190,7 +194,8 @@ public sealed class UiAlignmentAndDesignSystemTests
     [InlineData("ko")]
     public void DesktopActionsRemainVisibleAfterResizing(string language)
     {
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
@@ -219,7 +224,127 @@ public sealed class UiAlignmentAndDesignSystemTests
     }
 
     [Fact]
-    public void HeadlessAdvancesArcMotionAndWatercolorBackdropAcrossTabTransitions()
+    public void PaperWashFollowsAspectRatioAndThemeAndRestoresTheSameColors()
+    {
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
+        var options = new WindowOptions { Size = new Size(1024, 680) };
+        using var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+
+        var daylight = Sample(ThemePalette.WarmPaper);
+        var night = Sample(ThemePalette.PineInk);
+        Assert.True(daylight.R > .75f && night.R < .35f);
+        Assert.Equal(daylight, Sample(ThemePalette.WarmPaper));
+
+        Color Sample(ThemePalette palette)
+        {
+            host.Mount(new WatercolorAtmosphereBackdrop { Palette = palette, MotionLevel = ArcMotionLevel.Off });
+            var landscape = Measure(1024, 680);
+            var portrait = Measure(680, 1024);
+            // 径向光晕仍然是圆形，窗口旋转后同一相对位置的颜色会变化。
+            Assert.NotEqual(landscape, portrait);
+            Assert.Equal(landscape, Measure(1024, 680));
+            return landscape;
+        }
+
+        Color Measure(int width, int height)
+        {
+            window.SetClientSize(new Size(width, height));
+            host.RunFrame();
+            using var image = host.CaptureSnapshot(1);
+            Assert.NotNull(image);
+            Assert.Equal((width, height), (image.Width, image.Height));
+            // 在中央阅读区比较色带，避免把靠边的插画当作纸面。
+            var color = image.GetPixel(width * 3 / 10, height / 2);
+            Assert.NotEqual(color, image.GetPixel(width / 2, height * 3 / 5));
+            return color;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void BackdropCoversTheViewportWhenChangingDisplayScale(bool dark, bool software, bool animate)
+    {
+        using var session = new LearnFast.App.HeadlessSession();
+        var platform = session.Platform;
+        var options = new WindowOptions { Size = new Size(816, 552) };
+        using var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        host.ClearColor = Color.Transparent;
+        host.Root.Clock = new ManualUIClock();
+        host.Mount(new WatercolorAtmosphereBackdrop
+        {
+            Palette = dark ? ThemePalette.PineInk : ThemePalette.WarmPaper,
+            MotionLevel = animate ? ArcMotionLevel.Full : ArcMotionLevel.Off,
+            SoftwareMode = software
+        });
+        foreach (var scale in new[] { 1f, 1.25f, 2f, 1f })
+        {
+            Assert.True(window.SetClientSizeAndScale(options.Size, scale));
+            host.RunFrame();
+            using var image = host.CaptureSnapshot();
+            Assert.NotNull(image);
+            Assert.Equal((int)(options.Size.Width * scale), image.Width);
+            Assert.Equal((int)(options.Size.Height * scale), image.Height);
+            // 透明清屏才能发现色带间的细缝。两边同时检查，避免漏掉靠近插画的边界。
+            foreach (var x in new[] { 0, image.Width / 2, image.Width - 1 })
+            {
+                for (var y = 0; y < image.Height; y++)
+                    Assert.True(image.GetPixel(x, y).IsOpaque, $"scale={scale}, x={x}, y={y}");
+            }
+            var center = image.GetPixel(image.Width / 2, image.Height / 2);
+            Assert.True(dark ? center.R < .35f : center.R > .75f);
+            Assert.NotEqual(center, image.GetPixel(image.Width / 2, 0));
+            Assert.Equal(animate, ArcAmbientMotion.GetActiveCount(host.Root) > 0);
+        }
+    }
+
+    [Theory]
+    [InlineData(MainPage.TabToday, true, false)]
+    [InlineData(MainPage.TabStudy, false, true)]
+    [InlineData(MainPage.TabExam, true, false)]
+    public void EmptyPagesStopRequestingFramesWhenDecorationsAreDisabled(string tab, bool software, bool reduceMotion)
+    {
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
+        var options = new WindowOptions { Size = new Size(1024, 680) };
+        using var window = platform.CreateWindow(options);
+        using var backend = new SoftwareRenderBackend();
+        using var host = new UIHost(window, backend, new TestTextEngine(), platform.Dispatcher, platform.HeadlessSettings, options);
+        var clock = new ManualUIClock();
+        host.Root.Clock = clock;
+        host.Mount(new MainPage
+        {
+            SoftwareMode = software,
+            SystemPrefersReducedMotion = reduceMotion,
+            AllowBackdropBlur = false,
+            InitialTab = tab
+        });
+        for (var i = 0; i < 4; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            host.RunFrame();
+        }
+
+        // 空页也有插画。即使背景已经静止，遗漏一个无限动画仍会让整个窗口持续提交画面。
+        var requests = 0;
+        host.Root.FrameRequested += _ => requests++;
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0, requests);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void HeadlessAdvancesArcMotionAndWatercolorBackdropAcrossTabTransitions(bool software, bool allowBlur)
     {
         var (manifest, topics, _, _) = BuiltinSampleCourseFactory.Create();
         var topic = topics[0];
@@ -229,7 +354,8 @@ public sealed class UiAlignmentAndDesignSystemTests
             24,
             [new DailyPlanItemPayload(manifest.Id, "learn", topic.TopicId, topic.Lessons[0].Title, 12, 1.0, "主线推进")]);
 
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast Arc Motion", Size = new Size(1280, 800) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();
@@ -237,7 +363,8 @@ public sealed class UiAlignmentAndDesignSystemTests
 
         var page = new MainPage
         {
-            SoftwareMode = true,
+            SoftwareMode = software,
+            AllowBackdropBlur = allowBlur,
             Viewport = ViewportMetrics.DesktopDefault,
             InitialTab = MainPage.TabToday,
             InitialThemeMode = "warm_paper",
@@ -246,7 +373,8 @@ public sealed class UiAlignmentAndDesignSystemTests
 
         host.Mount(page);
         host.RunFrame();
-        Assert.True(ArcAmbientMotion.GetActiveCount(host.Root) >= 1, "WatercolorAtmosphereBackdrop should attach AwA.Arc ambient breathing motion.");
+        Assert.Equal(!software, ArcAmbientMotion.GetActiveCount(host.Root) > 0);
+        Assert.Equal(!software && allowBlur, host.PresentedFrame.HasBackdrop);
 
         // 触发切页弹簧动画并连续推进多帧，确认无异常且稳定渲染
         page.NavigateTo(MainPage.TabCourses);
@@ -305,7 +433,8 @@ public sealed class UiAlignmentAndDesignSystemTests
             IsTouchPrimary: isTouch,
             HasHardwareKeyboard: !isTouch);
 
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast G4", Size = new Size(width, height) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();

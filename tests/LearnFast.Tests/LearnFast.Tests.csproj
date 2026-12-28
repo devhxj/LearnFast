@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="../Fixtures/fsrs6.json" LogicalName="fsrs6.json" />
     <ProjectReference Include="..\..\src\LearnFast.Contracts\LearnFast.Contracts.csproj" />
     <ProjectReference Include="..\..\src\LearnFast.Core\LearnFast.Core.csproj" />
   </ItemGroup>

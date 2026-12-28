@@ -20,7 +20,8 @@ public interface ICourseEditService
         string approvalMode = "manual",
         string? requestedOperation = null,
         DateTimeOffset? utcNow = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        CourseEditOptions? options = null);
 
     Task<CourseEditPlanPayload> ApplyPlanAsync(
         string courseId,
@@ -28,7 +29,8 @@ public interface ICourseEditService
         IReadOnlySet<string> approvedItemIds,
         bool doubleConfirmedForOverwriteOrUntrusted = false,
         DateTimeOffset? utcNow = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        CourseEditPlanPayload? preview = null);
 
     Task<CourseEditPlanPayload> AbandonPlanAsync(
         string courseId,

@@ -2,8 +2,6 @@ using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using LearnFast.Contracts;
-using LearnFast.Contracts.Course;
 using LearnFast.Contracts.Ingest;
 using LearnFast.Contracts.Serialization;
 
@@ -27,7 +25,7 @@ public sealed record DocumentChunk(
 /// </remarks>
 public static class DocumentChunker
 {
-    public const string CurrentChunkerVersion = "v1";
+    public const string CurrentChunkerVersion = "v2";
     public const int LocalMaxChunkChars = 480;
     public const int OnlineMaxChunkChars = 1_800;
 
@@ -45,33 +43,24 @@ public static class DocumentChunker
 
         foreach (var source in sources.OrderBy(s => s.SourceId, StringComparer.Ordinal))
         {
-            var confirmedPages = source.Pages
-                .Where(p => string.Equals(p.Status, LearnFastDomainConstants.SourcePageStatuses.Confirmed, StringComparison.Ordinal))
-                .OrderBy(p => p.PageNumber)
-                .ToList();
-
-            foreach (var page in confirmedPages)
+            foreach (var evidence in SourceEvidence.ConfirmedPages(source))
             {
-                var normalizedText = BuildConfirmedPageText(page);
-                if (string.IsNullOrWhiteSpace(normalizedText))
-                {
-                    continue;
-                }
+                var page = evidence.Page;
+                var normalizedText = evidence.Text;
+                var locator = evidence.Locator;
+                var locatorJson = JsonSerializer.Serialize(locator, ContractsJsonContext.Default.SourceLocatorPayload);
 
                 fpBuilder.Append(source.SourceId)
                     .Append('|').Append(source.RawSha256)
+                    .Append(source.CompanionSubtitle is { } file ? $"|{file.Sha256}" : string.Empty)
                     .Append('|').Append(page.PageNumber)
+                    .Append('|').Append(locatorJson)
                     .Append('|').Append(normalizedText.Length)
                     .Append('|').Append(ComputeShortHash(normalizedText))
                     .Append('\n');
 
-                var locator = BuildLocator(source.SourceKind, page);
-                var locatorJson = JsonSerializer.Serialize(locator, ContractsJsonContext.Default.SourceLocatorPayload);
-                var isTimeBased = source.SourceKind is LearnFastDomainConstants.SourceKinds.Subtitle or LearnFastDomainConstants.SourceKinds.Audio;
-                var pageOrSegment = isTimeBased
-                    ? $"seg-{page.PageNumber:D4}"
-                    : $"p{page.PageNumber:D4}";
-                var headingPath = $"{source.Title} / {(source.SourceKind == LearnFastDomainConstants.SourceKinds.Pptx ? $"幻灯片 {page.PageNumber}" : isTimeBased ? $"片段 {page.PageNumber}" : $"第 {page.PageNumber} 页")}";
+                var pageOrSegment = evidence.PageOrSegment;
+                var headingPath = evidence.HeadingPath;
 
                 var parts = SplitIntoParagraphChunks(normalizedText, maxChunkChars);
                 for (var i = 0; i < parts.Count; i++)
@@ -89,65 +78,39 @@ public static class DocumentChunker
 
     public static IReadOnlyList<string> SplitIntoParagraphChunks(string text, int maxChunkChars)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxChunkChars, 2);
         var normalized = NormalizeLineEndings(text);
-        var rawParagraphs = normalized.Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (rawParagraphs.Length == 0)
+        var result = new List<string>();
+        var start = -1;
+        var end = 0;
+        void Flush()
         {
-            return [];
+            if (start >= 0) result.Add(normalized[start..end].Trim());
+            start = -1;
         }
 
-        var paragraphs = new List<string>(rawParagraphs.Length);
-        for (var i = 0; i < rawParagraphs.Length; i++)
+        // 每个片段都必须能逐字返回已确认正文。合并自然段时保留原有分隔符，
+        // 长段内的断句只切分，不能再次用空行拼接，否则引用回查时会找不到原文。
+        foreach (var range in normalized.AsSpan().Split("\n\n"))
         {
-            var p = rawParagraphs[i];
-            if (string.IsNullOrWhiteSpace(p))
+            if (normalized.AsSpan(range).IsWhiteSpace()) continue;
+            if (start >= 0 && range.End.Value - start > maxChunkChars) Flush();
+            if (range.End.Value - range.Start.Value > maxChunkChars)
             {
+                AppendSplitLongParagraph(normalized[range], maxChunkChars, result);
                 continue;
             }
-
-            if (p.Length <= maxChunkChars)
-            {
-                paragraphs.Add(p);
-            }
-            else
-            {
-                AppendSplitLongParagraph(p, maxChunkChars, paragraphs);
-            }
+            if (start < 0) start = range.Start.Value;
+            end = range.End.Value;
         }
-
-        if (paragraphs.Count == 0)
-        {
-            return [];
-        }
-
-        var result = new List<string>();
-        var current = new StringBuilder(Math.Min(maxChunkChars, normalized.Length));
-        for (var i = 0; i < paragraphs.Count; i++)
-        {
-            var para = paragraphs[i];
-            if (current.Length == 0)
-            {
-                current.Append(para);
-            }
-            else if (current.Length + 2 + para.Length <= maxChunkChars)
-            {
-                current.Append("\n\n").Append(para);
-            }
-            else
-            {
-                result.Add(current.ToString());
-                current.Clear();
-                current.Append(para);
-            }
-        }
-
-        if (current.Length > 0)
-        {
-            result.Add(current.ToString());
-        }
-
+        Flush();
         return result;
     }
+
+    private static string[] Paragraphs(string normalized) =>
+        normalized.Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    internal static string NormalizeParagraphs(string text) => string.Join("\n\n", Paragraphs(NormalizeLineEndings(text)));
 
     private static void AppendSplitLongParagraph(string paragraph, int maxChunkChars, List<string> destination)
     {
@@ -164,6 +127,8 @@ public static class DocumentChunker
                 }
             }
 
+            // 预算以 UTF-16 单元计数。切点位于代理对中间时，两半均留到下一块。
+            if (start + len < paragraph.Length && char.IsSurrogatePair(paragraph, start + len - 1)) len--;
             var sliceSpan = paragraph.AsSpan(start, len).Trim();
             if (!sliceSpan.IsEmpty)
             {
@@ -197,54 +162,49 @@ public static class DocumentChunker
         return end;
     }
 
-    private static SourceLocatorPayload BuildLocator(string sourceKind, SourcePagePayload page) => sourceKind switch
-    {
-        LearnFastDomainConstants.SourceKinds.Pptx => new SourceLocatorPayload { Kind = "slide", Slide = page.PageNumber },
-        LearnFastDomainConstants.SourceKinds.Subtitle or LearnFastDomainConstants.SourceKinds.Audio => new SourceLocatorPayload
-        {
-            Kind = "time",
-            Start = page.StartSeconds,
-            End = page.EndSeconds
-        },
-        _ => new SourceLocatorPayload { Kind = "page", Page = page.PageNumber }
-    };
-
     /// <summary>拼合页面正文与用户在读取检查中修订的公式/图示标注，确保修订进入索引与指纹。</summary>
-    public static string BuildConfirmedPageText(SourcePagePayload page)
+    public static string BuildConfirmedPageText(SourcePagePayload page) => ComposePage(page, null);
+
+    /// <summary>仅在摘录唯一匹配时返回与之相交的行框及标注，偏移与切片使用同一套正文拼合规则。</summary>
+    public static IReadOnlyList<double[]> FindExcerptBoxes(SourcePagePayload page, string? excerpt)
     {
-        var baseText = NormalizeLineEndings(page.Text);
-        var hasFormulas = page.FormulaRegions is { Count: > 0 };
-        var hasFigures = page.FigureRegions is { Count: > 0 };
-        if (!hasFormulas && !hasFigures)
-        {
-            return baseText;
-        }
+        if (string.IsNullOrWhiteSpace(excerpt)) return [];
+        var regions = new List<(int Start, int End, double[] Box)>();
+        var text = ComposePage(page, regions);
+        var start = text.IndexOf(excerpt, StringComparison.Ordinal);
+        if (start < 0 || start != text.LastIndexOf(excerpt, StringComparison.Ordinal)) return [];
+        return regions.Where(r => r.Start < start + excerpt.Length && r.End > start).Select(r => r.Box).ToArray();
+    }
 
-        var sb = new StringBuilder(baseText);
-        if (hasFormulas)
+    private static string ComposePage(SourcePagePayload page, List<(int Start, int End, double[] Box)>? regions)
+    {
+        var body = NormalizeLineEndings(page.Text);
+        if (regions is not null && page.Lines.Count > 0)
         {
-            foreach (var f in page.FormulaRegions)
+            var offset = 0;
+            foreach (var line in page.Lines)
             {
-                if (!string.IsNullOrWhiteSpace(f.Latex))
-                {
-                    if (sb.Length > 0) sb.Append('\n');
-                    sb.Append(f.Latex.Trim());
-                }
+                var value = NormalizeLineEndings(line.Text);
+                if (offset > body.Length || !body.AsSpan(offset).StartsWith(value, StringComparison.Ordinal)) break;
+                if (value.Length > 0) regions.Add((offset, offset + value.Length, line.Box));
+                offset += value.Length;
+                if (offset == body.Length || body[offset] != '\n') break;
+                offset++;
             }
         }
+        if (page.FormulaRegions.Count == 0 && page.FigureRegions.Count == 0) return body;
 
-        if (hasFigures)
+        var sb = new StringBuilder(body);
+        void Append(string? value, double[] box)
         {
-            foreach (var fig in page.FigureRegions)
-            {
-                if (!string.IsNullOrWhiteSpace(fig.Caption))
-                {
-                    if (sb.Length > 0) sb.Append('\n');
-                    sb.Append(fig.Caption.Trim());
-                }
-            }
+            if (string.IsNullOrWhiteSpace(value)) return;
+            if (sb.Length > 0) sb.Append('\n');
+            var start = sb.Length;
+            sb.Append(value.Trim());
+            regions?.Add((start, sb.Length, box));
         }
-
+        foreach (var formula in page.FormulaRegions) Append(formula.Latex, formula.Box);
+        foreach (var figure in page.FigureRegions) Append(figure.Caption, figure.Box);
         return sb.ToString();
     }
 

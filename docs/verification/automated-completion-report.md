@@ -9,7 +9,7 @@
 - 工具链：.NET SDK `11.0.100`（`global.json` 原生 MTP 模式）、Windows 11 x64 Release NativeAOT。
 - **G1 构建**：`dotnet build LearnFast.slnx --no-restore` → **0 警告、0 错误**（全 7 工程；`LearnFast.App.csproj` 未改动、未开启 `/unsafe`）。
 - **G2 全量测试**：`dotnet test --solution LearnFast.slnx --no-build` → `Passed: 206, Failed: 0, Skipped: 0`（`LearnFast.Tests`: 113、`LearnFast.IntegrationTests`: 93，耗时 `15s 390ms`）。
-- **UI 硬编码中文零残留**：`UiViewsContainZeroHardcodedCjkStringLiterals` 通过（含新增 [MainPage.Actions.cs](../../src/LearnFast.App/UI/Pages/MainPage.Actions.cs)），四语言字典键集合 100% 对等。
+- **UI 硬编码中文零残留**：`UiViewsContainZeroHardcodedCjkStringLiterals` 通过（含新增 [MainPage.Actions.cs](../../src/LearnFast.UI/UI/Pages/MainPage.Actions.cs)），四语言字典键集合 100% 对等。
 - **密钥扫描**：新增与修改文件正则扫描无 API Key / 私钥命中。
 
 ## G5 性能微基准实测
@@ -41,7 +41,7 @@
 ## 已完成自动化改动
 
 1. **Windows 原生文件对话框实现**（[WindowsPlatformFileDialogService.cs](../../src/LearnFast.App/Platform/WindowsPlatformFileDialogService.cs)）：基于 `comdlg32.dll` `GetOpenFileNameW`/`GetSaveFileNameW`（单 `nint` 参数 `ExactSpelling` `DllImport`，免 `/unsafe`、零新增包、NativeAOT 零告警）；非 Windows 返回 `null`；含过滤器构造单测。
-2. **组合根与 `MainPage` 全动作接线**（[DesktopAppRuntime.cs](../../src/LearnFast.App/Composition/DesktopAppRuntime.cs)、[MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)、[MainPage.Actions.cs](../../src/LearnFast.App/UI/Pages/MainPage.Actions.cs)）：
+2. **组合根与 `MainPage` 全动作接线**（[DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs)、[MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)、[MainPage.Actions.cs](../../src/LearnFast.UI/UI/Pages/MainPage.Actions.cs)）：
    - `TabShare`（`EnhancersAndShareView`）：增强开关与隐私同意持久化、TTS 试听、录音离线转写（`FileDialogs`）、`.lfpack` 导出/安全导入。
    - `TabPhase3`（`Phase3WorkspaceView`）：LMS 只读提示（真实浏览器登录延期说明）、`.ics` 日历导出、Markdown 笔记导出、HTML 可打印试卷导出（`CourseExporter.ExportPrintableExamHtml`）、CSV / Anki TSV 导出与 CSV 导入、读取 `reviews.jsonl` 执行个人 FSRS-6 拟合与重置。
    - `StudyView`：`OnReadAloudStep` 调用 `TtsService.BuildSpeakableTextForBlock` + `SynthesizeAsync`。
@@ -55,6 +55,6 @@
 2. **真实桌面 GPU 窗口手测与字体视觉验收**：需人工打开 `LearnFast.exe` 核对中日韩英四语言字形、缩放、拖放与水彩动画观感。
 3. **真实语音模型权重与真人听感/WER**：需人工下载 `sherpa-onnx`（Kokoro/MeloTTS/SenseVoice/Zipformer）独立分包权重，并由真人朗读中英各 50 句测试口述延迟与字错率。
 4. **真实 OCR / BGE / Reranker 模型权重测评**：需准备真实印刷/手写白板照片测 OCR CER，及 BGE/Reranker ONNX 权重测重排耗时。
-5. **外部付费 API Key 与 200 页实测账单**：五协议文本模型、视觉/生图/在线 ASR/TTS 联调及真实 200 页做熟费用记录。
+5. **外部付费 API Key 与 200 页实测账单**：五协议文本模型、视觉/生图/在线 ASR/TTS 联调及真实 200 页课程生成费用记录。
 6. **外部官方文件补齐（如对外正式发布）**：仓库外官方 FSRS-6 JSON 测试向量文件（当前已完成公开 21 权重与闭式方程数学对拍）；少数未在 `.nupkg` 携带独立 LICENSE 文件的包（已完整收录 `.nuspec` 表达式与项目地址）需正式分发前按需补齐原文。
 7. **工作区待用户自行提交的文件**：`LICENSE`、`NOTICE.md`、`README.md`、`README.en.md`、`assets/` 等用户原有未提交修改未被本轮触碰；待你提交后 CI 将自动启用 `--dist` 全量打包校验。

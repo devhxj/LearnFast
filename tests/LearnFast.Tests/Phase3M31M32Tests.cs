@@ -41,6 +41,40 @@ public sealed class Phase3M31M32Tests
     }
 
     [Fact]
+    public void CountdownIncludesUnscheduledCoursesAndTreatsLeapDayAsALocalDate()
+    {
+        static CoursePlanInput Input(string id, string? exam) =>
+            new(new() { Id = id, Title = id, ExamDate = exam }, new(), new());
+        var plan = new DailyPlanScheduler(new BetaMasteryCalculator()).BuildPlan(
+            [Input("later", "2028-03-01"), Input("now", "2028-02-28"), Input("tomorrow", "2028-02-29"),
+                Input("unknown", null), Input("past", "2028-02-27"), Input("bad", "2029-02-29")],
+            new DateTimeOffset(2028, 2, 29, 2, 0, 0, TimeSpan.Zero), "2028-02-28", 5);
+        Assert.Empty(plan.Items);
+        Assert.Equal(["now", "tomorrow", "later"], plan.Exams.Select(e => e.CourseId));
+        Assert.Equal([0, 1, 2], plan.Exams.Select(e => e.DaysLeft));
+        Assert.Null(StudyDate.Parse("2028-02-28T00:00:00Z"));
+    }
+
+    [Fact]
+    public void CalendarConvertsEachDueTimeInItsOwnSeasonAndMovesOverdueCardsToToday()
+    {
+        var course = new CourseManifestPayload { Id = "c", Title = "Math", ExamDate = "2027-07-10" };
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var reviews = new ReviewsSnapshotPayload
+        {
+            Cards = new()
+            {
+                ["late"] = new() { CardId = "late", State = "review", DueUtc = BaseNow.AddDays(-1) },
+                ["dec"] = new() { CardId = "dec", State = "review", DueUtc = BaseNow.AddHours(18.5) },
+                ["jul"] = new() { CardId = "jul", State = "review", DueUtc = new(2027, 7, 2, 4, 30, 0, TimeSpan.Zero) }
+            }
+        };
+        var events = StudyCalendarBuilder.BuildEvents([new(course, new(), reviews)], BaseNow, "2026-12-25", zone);
+        Assert.Equal(["2026-12-25", "2027-07-02", "2027-07-10"], events.Select(e => e.LocalDate));
+        Assert.Equal([2, 1, 1], events.Select(e => e.Count));
+    }
+
+    [Fact]
     public void StudyCalendarBuilder_AggregatesEventsAndExportsRfc5545Ics()
     {
         var manifest = new CourseManifestPayload { Id = "c1", Title = "Math, Calc; 1", ExamDate = "2027-01-10" };

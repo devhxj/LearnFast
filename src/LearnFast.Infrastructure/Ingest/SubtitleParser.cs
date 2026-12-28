@@ -12,6 +12,16 @@ namespace LearnFast.Infrastructure.Ingest;
 public static partial class SubtitleParser
 {
     public const double DefaultSegmentTargetSeconds = 30.0;
+    public const int MaxBytes = 16 * 1024 * 1024;
+
+    /// <summary>伴随字幕在主进程读取，单独选择的字幕在读取进程读取。两条路径共享同一输入限制。</summary>
+    public static async Task<IReadOnlyList<SourcePagePayload>> ReadAsync(string path, CancellationToken cancellationToken)
+    {
+        if (new FileInfo(path).Length > MaxBytes) throw new InvalidDataException("字幕文件过大。");
+        var text = await File.ReadAllTextAsync(path, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Parse(text);
+    }
 
     public static IReadOnlyList<SourcePagePayload> Parse(string rawContent, double segmentTargetSeconds = DefaultSegmentTargetSeconds)
     {
@@ -62,6 +72,8 @@ public static partial class SubtitleParser
             return [];
         }
 
+        // 个别导出工具的字幕块乱序。同一起点仍保留文件中出现的先后顺序。
+        cues = cues.OrderBy(cue => cue.Start).ToList();
         // 将相邻短字幕合并到约 segmentTargetSeconds 的自然引用段，保留精确起止秒数。
         var segments = new List<SourcePagePayload>();
         var segStart = cues[0].Start;
@@ -83,6 +95,7 @@ public static partial class SubtitleParser
                     EndSeconds = Math.Round(segEnd, 3)
                 });
                 segStart = cue.Start;
+                segEnd = cue.End;
                 sb.Clear();
             }
             else if (sb.Length > 0)

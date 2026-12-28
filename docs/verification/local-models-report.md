@@ -2,6 +2,14 @@
 
 [文档导航](../architecture/README.md) · [验证清单与闸门](../architecture/06-verification-roadmap-and-acceptance-gates.md) · [M0 验证报告](m0-report.md) · [离线加固报告](offline-hardening-report.md)
 
+## Linux x64 开发版（2026-12-28）
+
+设置页支持按需下载、断点续传、离线目录导入和校验。[安装清单](../../src/LearnFast.Infrastructure/LocalModels/LocalModelPackage.cs)锁定每个文件或压缩包的版本、大小、来源和 SHA-256。Zipformer、SenseVoice、BGE Small 和 BGE Reranker 的内置下载使用 ModelScope 固定修订，Silero 与 Kokoro 使用 sherpa-onnx 的 GitHub 发布附件。下文 12 月 26 日的镜像获取步骤和当时尚未接入的语音功能仅作历史记录。
+
+安装目标为数据目录下的 `models/`。图形程序优先使用显式配置的路径，指定路径无效时提示修正。留空时依次检查数据目录与程序目录的 `models/`，Debug 开发版还可从仓库定位。显式执行 `--speech-test` 时从**命令所在目录**或程序目录的 `models/` 读取测试权重。可在仓库根目录运行解压包，也可在数据目录运行程序的绝对路径。
+
+本次本机清单的 388 个文件摘要全部匹配，六组模型离线导入及校验均通过。检索使用 ONNX Runtime 1.32.0 与 Tokenizers 3.0.0，独立语音进程使用 sherpa-onnx 2.0.4 随附的运行库。实测值与独立复现命令见[开发版验证记录](linux-development-2026-12-28.md#资料课程与本地模型)。测试使用合成音频，未测真人口述准确率。
+
 ## Linux x64 更新（2026-12-27）
 
 Ubuntu 24.04 CI 已在真实权重上验证 BGE、Silero VAD、Kokoro、Zipformer 和 SenseVoice。见 [Linux 测量记录](linux-0.1.0.md)。后面的 12 月 26 日结论保留当时的测试范围。

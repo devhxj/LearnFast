@@ -16,6 +16,10 @@ namespace LearnFast.Infrastructure.Enhancers;
 /// </remarks>
 public sealed class EnhancerClients : IDisposable
 {
+    // 限制整个响应体，包含分块传输和 base64 封装。文字转录与位图的正常大小相差数个数量级。
+    private const int MaxVisionResponse = 1024 * 1024;
+    private const int MaxImageResponse = 16 * 1024 * 1024;
+
     private static readonly FrozenSet<string> AllowedImageMimeTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "image/png", "image/jpeg", "image/webp"
@@ -102,26 +106,21 @@ public sealed class EnhancerClients : IDisposable
         req.Content = new ByteArrayContent(payloadBuffer.WrittenSpan.ToArray());
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-        {
-            return null;
-        }
-
         try
         {
-            var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(json);
+            using var doc = await ReadReplyAsync(req, MaxVisionResponse, cancellationToken).ConfigureAwait(false);
+            if (doc is null) return null;
             if (doc.RootElement.TryGetProperty("choices", out var choices)
                 && choices.ValueKind == JsonValueKind.Array
                 && choices.GetArrayLength() > 0
+                && (!choices[0].TryGetProperty("finish_reason", out var reason) || reason.GetString() is null or "stop")
                 && choices[0].TryGetProperty("message", out var msg)
                 && msg.TryGetProperty("content", out var content))
             {
                 return content.GetString();
             }
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return null;
         }
@@ -129,6 +128,25 @@ public sealed class EnhancerClients : IDisposable
         return null;
     }
 
+    /// <summary>用户主动发起的一次生成。仅发送用户填写的画面描述，下载和解码失败都不重试。</summary>
+    public async Task<CourseArtwork?> GenerateArtworkAsync(string description, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(description)) return null;
+        // 对外只区分用户取消、可用的位图和生成失败。异常可能含有服务端回显的私人描述，不能传给状态栏。
+        try
+        {
+            var data = await GenerateImageAsync(description.Trim(), ct).ConfigureAwait(false);
+            return data is null ? null : await Task.Run(() => CourseArtwork.Prepare(data, ct), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException
+            or InvalidDataException or ArgumentException or InvalidOperationException or OverflowException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>仅提取响应中的原始传输字节。保存或显示前必须经过 GenerateArtworkAsync 的受限解码。</summary>
     public async Task<byte[]?> GenerateImageAsync(string prompt, CancellationToken cancellationToken = default)
     {
         var card = _configProvider().ImageGeneration;
@@ -155,31 +173,37 @@ public sealed class EnhancerClients : IDisposable
         req.Content = new ByteArrayContent(payloadBuffer.WrittenSpan.ToArray());
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-        {
-            return null;
-        }
-
         try
         {
-            var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(json);
+            using var doc = await ReadReplyAsync(req, MaxImageResponse, cancellationToken).ConfigureAwait(false);
+            if (doc is null) return null;
             if (doc.RootElement.TryGetProperty("data", out var data)
                 && data.ValueKind == JsonValueKind.Array
                 && data.GetArrayLength() > 0
                 && data[0].TryGetProperty("b64_json", out var b64))
             {
-                var str = b64.GetString();
-                return string.IsNullOrWhiteSpace(str) ? null : Convert.FromBase64String(str);
+                return b64.TryGetBytesFromBase64(out var dataBytes) && dataBytes.Length > 0 ? dataBytes : null;
             }
         }
-        catch (Exception ex) when (ex is JsonException or FormatException)
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
         {
             return null;
         }
 
         return null;
+    }
+
+    private async Task<JsonDocument?> ReadReplyAsync(HttpRequestMessage request, int maxBytes, CancellationToken ct)
+    {
+        // ResponseHeadersRead 让我们在读取正文前限制大小，但 HttpClient.Timeout 只覆盖到响应头。
+        // 让同一个截止时间覆盖建连和分块正文，避免服务端发出响应头后停止发送，界面一直处于等待状态。
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(_http.Timeout);
+        var token = deadline.Token;
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) return null;
+        await response.Content.LoadIntoBufferAsync(maxBytes, token).ConfigureAwait(false);
+        return JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
     }
 
     public void Dispose()

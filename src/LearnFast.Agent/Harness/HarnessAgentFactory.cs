@@ -7,7 +7,7 @@ namespace LearnFast.Agent.Harness;
 /// 构造符合 LearnFast 安全与预算边界的精简 <see cref="HarnessAgent"/> 实例。
 /// </summary>
 /// <remarks>
-/// 做熟主流程必须关闭内置技能发现、网页搜索、文件记忆、待办、计划模式、自动审批、遥测与内置压缩：
+/// 课程生成主流程必须关闭内置技能发现、网页搜索、文件记忆、待办、计划模式、自动审批、遥测与内置压缩：
 /// 资料之外的内容无法溯源，且默认配置会在首轮引入额外提示词与工具 Schema 开销；上下文裁剪由宿主 <see cref="ContextTrimmer"/> 统一执行。
 /// </remarks>
 public static class HarnessAgentFactory
@@ -85,7 +85,7 @@ public static class HarnessAgentFactory
     /// 构造二期 M2.2 增量改课 <see cref="HarnessAgent"/> 实例。
     /// </summary>
     /// <remarks>
-    /// 遵循 04 约定：与做熟精简配置不同，增量改课开启计划模式（<c>AgentModeProvider</c>）与待办（<c>TodoProvider</c>），
+    /// 遵循 04 约定：与课程生成精简配置不同，增量改课开启计划模式（<c>AgentModeProvider</c>）与待办（<c>TodoProvider</c>），
     /// 同时继续禁用网页搜索、自动审批、内置文件记忆与遥测，写入始终经宿主审批协调器与路径白名单守卫。
     /// </remarks>
     public static HarnessAgent CreateIncrementalEditAgent(

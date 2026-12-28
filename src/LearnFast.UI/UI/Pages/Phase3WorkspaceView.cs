@@ -15,6 +15,7 @@ public sealed partial class Phase3WorkspaceView : Component
     public required ThemePalette Palette { get; init; }
     public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
     public IReadOnlyList<CalendarEventPayload> CalendarEvents { get; init; } = [];
+    public double? PersonalDecay { get; init; }
     public FsrsFitResultPayload? FitResult { get; init; }
     public string? StatusMessage { get; init; }
     public Action<string, string>? OnBrowseLms { get; init; }
@@ -23,6 +24,7 @@ public sealed partial class Phase3WorkspaceView : Component
     public Action? OnExportMarkdown { get; init; }
     public Action? OnExportExam { get; init; }
     public Action? OnExportAnki { get; init; }
+    public Action? OnExportCsv { get; init; }
     public Action? OnImportCsv { get; init; }
     public Action? OnFitFsrs { get; init; }
     public Action? OnResetFsrs { get; init; }
@@ -93,18 +95,25 @@ public sealed partial class Phase3WorkspaceView : Component
         var expRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_md"), UiButtonVariant.Primary, () => OnExportMarkdown?.Invoke()));
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_exam"), UiButtonVariant.Secondary, () => OnExportExam?.Invoke()));
+        expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_csv"), UiButtonVariant.Secondary, () => OnExportCsv?.Invoke()));
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.export_anki"), UiButtonVariant.Secondary, () => OnExportAnki?.Invoke()));
         expRow.Children.Add(UiPrimitives.Button(p, layout, AppStrings.Get("phase3.import_csv"), UiButtonVariant.Secondary, () => OnImportCsv?.Invoke()));
         root.Children.Add(UiPrimitives.SectionCard(p, layout, title: AppStrings.Get("phase3.export_heading"), children: [expRow]));
 
         // 4. FSRS-6 Personal Parameter Fitting
-        var fsrsChildren = new List<Node>();
+        var fsrsChildren = new List<Node>
+        {
+            UiPrimitives.Badge(p, PersonalDecay is { } decay ? AppStrings.Format("phase3.fsrs_personal", $"{decay:F4}")
+                : AppStrings.Get("phase3.fsrs_default"), PersonalDecay.HasValue ? UiTone.Success : UiTone.Info)
+        };
         if (FitResult is not null)
         {
             fsrsChildren.Add(UiPrimitives.AlertBanner(
                 p,
-                AppStrings.Format("phase3.fsrs_summary", FitResult.SampleCount, FitResult.MinRequiredSamples, $"{FitResult.LossBefore:F4}", $"{FitResult.LossAfter:F4}"),
-                UiTone.Info));
+                FitResult.Succeeded
+                    ? AppStrings.Format("phase3.fsrs_summary", FitResult.SampleCount, FitResult.MinRequiredSamples, $"{FitResult.LossBefore:F4}", $"{FitResult.LossAfter:F4}")
+                    : AppStrings.Format("phase3.fsrs_insufficient", FitResult.SampleCount, FitResult.MinRequiredSamples),
+                FitResult.Succeeded ? UiTone.Info : UiTone.Warning));
         }
 
         var fsrsRow = new Div { Style = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px;" };

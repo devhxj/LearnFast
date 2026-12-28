@@ -4,6 +4,16 @@
 
 **2026-12-27 平台调整**　v0.1.0 首发 Linux x64。下列历史批次与原始 Windows 验证目标保留用于追溯。Linux 命令、实测指标与未测项见 [Linux 验证记录](../verification/linux-0.1.0.md)。
 
+**2026-12-28 Linux 开发版复测**　[当前证据](../verification/linux-development-2026-12-28.md)补充了 Ubuntu 上的构建与测试、按不变量核对的行为、NativeAOT 分发、连续窗口画面、真实模型和离线基线。M0 中的早期「待补」状态保留其原始日期，当前验收请同时核对下表。
+
+| 范围 | 对应证据 | 仍需单独验证 |
+|---|---|---|
+| G1、G2、G7 | [Linux CI](../../.github/workflows/linux.yml)执行零警告构建、全量测试、延迟模拟模型、隔离的钥匙串和 ALSA null 设备、主程序与独立语音进程自检 | 真实付费模型与学校账号 |
+| G3、G6 | [资料与课程合同](05-data-contracts-and-engineering-standards.md#课程包契约)、[读取与工具白名单](04-module-architecture-and-boundaries.md#工具注册表)、分发清单、许可与摘要、导入导出、迁移及恢复 | 正式发布须独立验签，不以开发包摘要替代 |
+| G4、G5 | [桌面基准](../../scripts/benchmark_desktop.cs)在解压包上采样连续窗口画面与设置滚动，另在独立 Wayland 和 XWayland 会话记录 GPU、软件绘制耗时 | 不同设备的触控板、显示链路时延和刷新率 |
+| V5–V9、V15 | [200 页 PDF 基准](../../scripts/benchmark_pdf.cs)、印刷样图、[六组真实模型](../verification/local-models-report.md)的导入和本地推理 | 真实扫描和手写样本 CER、真人普通话与英语 WER、听感 |
+| V10、V13、V14 | 五协议离线契约、工具与纯文本提交、预算恢复、增强模型按项授权、模拟响应 | 真实供应商兼容性及 200 页付费生成费用 |
+
 ## M0 技术验证
 
 写功能之前先做一轮技术验证，一到两周。每一项都有明确的通过标准。不通过的要在这里记录结论和替代方案，并回写到对应文档。
@@ -22,7 +32,7 @@
 | V10 | 文本模型兼容 | 至少两家 OpenAI 兼容供应商跑通流式对话与工具调用，重点核实 OpenAI 带推理的工具调用是否必须走 Responses 接口。验证按供应商记忆已拒参数与签名推理内容。一家不支持工具调用的模型跑通单次提交/文本协议模式（离线契约与激进裁剪重试已通过，在线 Key 待补，见 [m0-report.md](../verification/m0-report.md)） |
 | V11 | 水彩动画 | 用 `DrawingSurface` 加图层做一个三幕样例：验证整数帧 8 FPS 时钟拖动与正播画面一致，实测校准中英文旁白停留公式，在无头环境下输出基准图并跑性质断言（对比度、强调色、墨迹检查）。弹簧动效在 60 帧下不掉帧（离线像素一致与对比度已通过，旁白语速与 60 FPS 待补，见 [m0-report.md](../verification/m0-report.md)） |
 | V12 | 封闭绘图原语与 SVG 子集 | 做一组对照小样比较「封闭绘图原语（JSON 结构）」与「文本模型直写受限 SVG」的稳定性和表现力，确定最终分工。验证导出走封闭预算序列化，含脚本、外链或超深嵌套的 SVG 被拒绝（封闭原语 + `AwAUI.Svg` + 红队拒收已通过，真实模型一次通过率待补，见 [m0-report.md](../verification/m0-report.md)） |
-| V13 | 做熟成本 | 用一门约 200 页的示例讲义完整做熟一次，记录耗时、Token 和费用（对比提示缓存命中前后），验证未知单价显示与全局每日预算模拟。据此确定课程规模三档的默认值和预算上限（200 页模拟基准与预算/缓存对比已通过，真实付费账单待补，见 [m0-report.md](../verification/m0-report.md)） |
+| V13 | 课程生成成本 | 用一门约 200 页的示例讲义完整生成一次课程，记录耗时、Token 和费用（对比提示缓存命中前后），验证未知单价显示与全局每日预算模拟。据此确定课程规模三档的默认值和预算上限（200 页模拟基准与预算/缓存对比已通过，真实付费账单待补，见 [m0-report.md](../verification/m0-report.md)） |
 | V14 | 增强模型接口 | 视觉、生图、语音识别的 OpenAI 兼容接口各接一家供应商，确认请求与响应的格式（端点契约与 SSRF 护栏已通过，真实供应商 Key 待补，见 [m0-report.md](../verification/m0-report.md)） |
 | V15 | 本地语音识别 | 用 sherpa-onnx 对着麦克风口述普通话和英语各 50 句，其中包含专业术语。记录字错率、首个中间结果的延迟和静音误触发。整段录音的转写结果与字幕比对。AOT 发布日志干净（AOT 链接探针 0 告警通过，真人 50 句口述与 WER 待补，见 [m0-report.md](../verification/m0-report.md)） |
 
@@ -36,7 +46,7 @@ V1–V15 按依赖拆成五个批次推进；Batch A 通过后，Batch B、C、D
 | Batch B：排版、绘图原语与水彩动画 | V3、V4、V11、V12 | Batch A | 公式/Mermaid/8 FPS 动画无头渲染基准、中英文停留公式校准、原语与 SVG 分工结论 | V3 若上游 `RaTeX` 包许可或二进制异常，改从上游源码自行编译 `ratex_ffi.dll`；V12 若模型直写 SVG 合格率过低，基线默认只开放封闭绘图原语与内置对象 |
 | Batch C：读取隔离、OCR 与混合检索 | V6、V7、V8、V9 | Batch A | `--ingest-worker` 原型、PDFium 选型、受限 Office 解析器、BGE + sqlite-vec 检索耗时基线 | V7 若现有 PDFium 托管包不兼容 AOT，改用 `LibraryImport` 直封 PDFium C 接口；V9 若随包 SQLite 未开 FTS5，直接启用 Core 纯托管倒排表 `inverted_postings` |
 | Batch D：模型协议与本地语音 | V5、V10、V14、V15 | Batch A | 五协议与 Responses 工具调用实测、WASAPI + `sherpa-onnx` 口述延迟与字错率、二期 TTS 选型 | V5 若 `KokoroSharp` 因 `NumSharp` 无法干净 AOT 发布，统一采用 `sherpa-onnx` 同时承担识别与合成 |
-| Batch E：全链路做熟成本与配额校准 | V13 | Batch B、C、D | 200 页示例讲义做熟耗时/Token/费用实测、提示缓存收益、三档课程规模默认参数定稿 | 若单轮修复返工率偏高，拆分更细的 `submit_*` 粒度并收紧 JSON Schema 提示示例 |
+| Batch E：全链路课程生成成本与配额校准 | V13 | Batch B、C、D | 200 页示例讲义课程生成耗时/Token/费用实测、提示缓存收益、三档课程规模默认参数定稿 | 若单轮修复返工率偏高，拆分更细的 `submit_*` 粒度并收紧 JSON Schema 提示示例 |
 
 - **实验记录约定。** M0 启动后在 `docs/verification/m0-report.md` 逐项登记实测结果（未执行的项严禁预填结果）。每条记录必须包含：硬件与系统版本、SDK 与包精确版本、复现命令、实测数值、NativeAOT 裁剪/动态代码告警数、通过与否，以及回写到 `01–05` 的具体条款。
 
@@ -57,9 +67,9 @@ flowchart LR
     M1_1 --> M1_2["M1.2 Core 纯领域逻辑与校验器"]
     M1_1 --> M1_3["M1.3 读取子进程、OCR 与混合检索"]
     M1_1 --> M1_5["M1.5 桌面壳、主题设置与本地口述"]
-    M1_2 --> M1_4["M1.4 模型层与 MAF 做熟流水线"]
+    M1_2 --> M1_4["M1.4 模型层与 MAF 课程生成流程"]
     M1_3 --> M1_4
-    M1_4 --> M1_6["M1.6 读取检查、大纲与做熟面板"]
+    M1_4 --> M1_6["M1.6 读取检查、大纲与课程生成进度页"]
     M1_5 --> M1_6
     M1_2 --> M1_7["M1.7 水彩学习、复习、模考与打包收口"]
     M1_6 --> M1_7
@@ -87,9 +97,9 @@ flowchart LR
 | **M1.1 工程骨架与持久化底座** | 全部 7 个工程、`global.json`、CPM | 建立 `LearnFast.slnx`、四层 `JsonSerializerContext`、领域常量、原子 JSON 与高版本拒存/未知键保留、加密配置、事件总线、`Program.cs` 五种启动参数路由及空壳 `--smoke-test`（**主干已落地**：契约、`PathSandbox`、`AtomicJsonStore`、`EncryptedConfigStore`含 DPAPI、`FileSystemCourseRepository` 已通过测试与 AOT 零告警发布；`LibGit2Sharp` 提交封装与 App `IDispatcher` 事件分发待 M1.4/M1.5 接入，见 [m1-1-m1-2-report.md](../verification/m1-1-m1-2-report.md)） | G1 零告警；`Release win-x64` 产出纯净 NativeAOT `LearnFast.exe` 并跑通 `--smoke-test` |
 | **M1.2 Core 纯领域逻辑与校验器** | `Contracts`、`Core`、`Tests` | 6 种题型五态判分器、数学表达式 AST 与采样引擎、FSRS-6 调度器（官方向量对拍）、带遗忘 Beta 掌握度与 80% 可信区间、今日计划调度器、75% 阶梯选题器、封闭绘图原语布局与预算序列化、`SvgProfileValidator`、`CourseValidator`（含答案自检与内容规则）（**代码与单测已落地**：80/80 单测通过，表达式 65 组用例全部通过；**待补**：FSRS-6 官方测试向量 JSON 逐位对拍，见 [m1-1-m1-2-report.md](../verification/m1-1-m1-2-report.md)） | `LearnFast.Tests` 100% 通过；FSRS-6 对拍零偏差；表达式 ≥60 组正反例与安全负面用例全部通过 |
 | **M1.3 读取子进程、OCR 与混合检索** | `Core`、`Infrastructure`、`IntegrationTests` | `--ingest-worker` stdio JSON-Lines 协议与崩溃恢复、PDFium 页图与坐标阅读顺序重排、受限 PPTX 解析、图片解码、`Sdcb.SimdPaddleOCR` 队列、字幕解析、`topic_seed` 生成、`index.sqlite`（FTS5/倒排 + sqlite-vec + RRF + 重排）（**主干已落地并通过验证**：108/108 测试与零告警 NativeAOT 发布通过，含真实 `pdfium.dll` 子进程读取、损坏 PDF/恶意 PPTX 隔离、`pending_ocr`、FTS5 43 ms 千段基准、`inverted_postings` 回退与 `sqlite-vec`/RRF/重排假模型链路；**待补**：真实 BGE/Reranker 权重耗时与真实手写/印刷 PDF CER，见 [m1-3-report.md](../verification/m1-3-report.md)） | 损坏 PDF/超限 ZIP/恶意 DTD 不拖垮主进程；原文件改字节后确认态自动失效；无嵌入时词法检索正常回退；跑通 G5 读取与检索微基准 |
-| **M1.4 模型层与 MAF 做熟流水线** | `Core`、`Infrastructure`、`Agent`、`IntegrationTests` | 五协议客户端、`FakeChatClient`（真实工具序列 + 可调延迟）、只读工具与 `submit_*` 工具、规划/写课/写练/审题/裁判运行器、无工具单次提交回退、Workflows 大纲暂停与检查点、`ReuseKey` 增量跳过、收尾优先并发调度、预算与全局限流停机、内置示例课程包生成与校验（**主干已落地并通过离线 G7 验收**：118/118 测试与零告警 NativeAOT 发布通过，含五协议编码/配置变更停发/已拒参数记忆、大纲确认暂停、宿主校验修复循环、收尾优先并发、渐进 `ready`、429 停机、未知单价记 `null`、`ReuseKey` 零重复续跑、无工具单次提交回退、`LibGit2Sharp` 快照与内置示例课《三角函数与单位圆》；**待补**：真实在线供应商 API Key 联调、`CookPipelineWorkflow` 与真实桌面端 `LEARNFAST_FAKE_AI=1` 接线及 `200` 页付费账单，见 [m1-4-report.md](../verification/m1-4-report.md)） | 在 `LEARNFAST_FAKE_AI=1` 且关闭所有增强/向量条件下，无界面驱动完整跑通「读取确认 → 规划 → 写作 → 审题裁判 → 装配定稿」并中断续跑成功（核心 G7 率先就位） |
+| **M1.4 模型层与 MAF 课程生成流程** | `Core`、`Infrastructure`、`Agent`、`IntegrationTests` | 五协议客户端、`FakeChatClient`（真实工具序列 + 可调延迟）、只读工具与 `submit_*` 工具、规划/写课/写练/审题/裁判运行器、无工具单次提交回退、Workflows 大纲暂停与检查点、`ReuseKey` 增量跳过、收尾优先并发调度、预算与全局限流停机、内置示例课程包生成与校验（**主干已落地并通过离线 G7 验收**：118/118 测试与零告警 NativeAOT 发布通过，含五协议编码/配置变更停发/已拒参数记忆、大纲确认暂停、宿主校验修复循环、收尾优先并发、渐进 `ready`、429 停机、未知单价记 `null`、`ReuseKey` 零重复续跑、无工具单次提交回退、`LibGit2Sharp` 快照与内置示例课《三角函数与单位圆》；**待补**：真实在线供应商 API Key 联调、`CookPipelineWorkflow` 与真实桌面端 `LEARNFAST_FAKE_AI=1` 接线及 `200` 页付费账单，见 [m1-4-report.md](../verification/m1-4-report.md)） | 在 `LEARNFAST_FAKE_AI=1` 且关闭所有增强/向量条件下，无界面驱动完整跑通「读取确认 → 规划 → 写作 → 审题裁判 → 装配定稿」并中断续跑成功（核心 G7 率先就位） |
 | **M1.5 桌面壳、主题设置与本地口述** | `App`、`Infrastructure`、`IntegrationTests` | 暖纸/松墨双主题令牌、顶部五入口骨架、首次启动五步向导（含示例课复制）、设置页（五协议连接与工具探测、检索、OCR、外观）、WASAPI 16kHz 采集 + `sherpa-onnx` 中英流式口述、`F9` 与框旁麦克风按钮、课程术语热词纠偏（**主干已落地**：双主题 WCAG ≥ 4.5:1、`AwAUI.Localization` 线程安全包装、五入口壳、五步向导、设置页、`DesktopAppRuntime` 加密配置/示例课恢复、`winmm.dll` 麦克风探针、`sherpa-onnx` 探测与降级提示、术语热词纠偏撤销已通过 126/126 测试与零告警 NativeAOT 发布；**待补**：独立分包 `sherpa-onnx` 真实流式解码与真人 50 句口述延迟/WER、表单输入控件与全局快捷键、G4 基准 PNG 归档，见 [m1-5-report.md](../verification/m1-5-report.md)） | `AwAUI.Headless` 首屏与设置页截图及对比度断言通过；无麦克风/缺模型降级提示清晰；本地中英口述流式出字延迟达标 |
-| **M1.6 读取检查、大纲与做熟面板** | `App`、`IntegrationTests` | 新建课程流、读取检查面板（页图叠框、朱砂低置信度描边、公式 LaTeX 补填、图示图注、排除/重识别/确认）、大纲确认与规模/费用预估、双泳道做熟监控面板（实时事件流、待确认裁决、暂停/续跑、「可先学」联动）（**主干已落地**：`IngestReviewState`/`OutlineEstimateCalculator`/`CookPanelState` 状态机、`IngestReviewView`/`NewCourseAndOutlineView`/`CookMonitorView` 与 `MainPage` 路由已通过 133/133 测试与零告警 NativeAOT 发布，含倒序+重复 `events.jsonl` 回放验证与整课未结束前「可先学」联动；**待补**：拖放/文件选择器、公式/图注弹窗输入与实时后台任务接线，见 [m1-6-report.md](../verification/m1-6-report.md)） | 回放录制事件与假模型延迟流式测试不丢帧不乱序；未确认资料页无法进入规划；已就绪主题在做熟未结束前即可点开学习 |
+| **M1.6 读取检查、大纲与课程生成进度页** | `App`、`IntegrationTests` | 新建课程流、读取检查面板（页图叠框、朱砂低置信度描边、公式 LaTeX 补填、图示图注、排除/重识别/确认）、大纲确认与规模/费用预估、双泳道课程生成进度（实时事件流、待确认裁决、暂停/续跑、「可先学」联动）（**主干已落地**：`IngestReviewState`/`OutlineEstimateCalculator`/`CookPanelState` 状态机、`IngestReviewView`/`NewCourseAndOutlineView`/`CookMonitorView` 与 `MainPage` 路由已通过 133/133 测试与零告警 NativeAOT 发布，含倒序+重复 `events.jsonl` 回放验证与整课未结束前「可先学」联动；**待补**：拖放/文件选择器、公式/图注弹窗输入与实时后台任务接线，见 [m1-6-report.md](../verification/m1-6-report.md)） | 回放录制事件与假模型延迟流式测试不丢帧不乱序；未确认资料页无法进入规划；已就绪主题在课程生成完成前即可点开学习 |
 | **M1.7 水彩学习、复习、模考与打包收口** | `App`、`scripts/`、全仓 | 学习页（三种走法、两答掌握换题、RaTeX 公式、Mermaid、函数图、内置水彩对象库、8 FPS 整帧动画双模式播放器、引用摘录侧栏）、单题五态答题卡与符号预览、FSRS 复习页（含 `Z` 撤销）、模拟考（组卷、实时草稿续考、报告、练薄弱点）、今日页、全局搜索、第三方许可全文生成、分包与安装自检（**代码主干、单文件 C# 许可/分包脚本与纯净分发包自检已落地**：141/141 测试 0 警告通过，`artifacts/dist-win-x64-core` 零告警剥离 `.pdb`/`.lib` 并附 `THIRD_PARTY_NOTICES.txt` 与 `SHA256SUMS.txt`，`--smoke-test` 5/5 PASS；**待补**：真实桌面窗口双模式启动、全局快捷键/拖拽/位图 SVG 精修、无 AVX2 核心包与外部条件验证项，见 [m1-7-report.md](../verification/m1-7-report.md)） | 一期 DoD 1–8 与 G1–G7 全量通过；Windows x64（AVX2 与无 AVX2 核心包）离线环境实装自检通过 |
 
 ### 二、三期阶段拆解与一期预留接缝
@@ -119,11 +129,11 @@ flowchart LR
 
 | 序号 | 完成定义（DoD） | 验收输入与动作 | 自动化 / 实测通过断言 |
 |---|---|---|---|
-| 1 | 仅靠文本模型把 PDF 讲义与照片做熟成课程包 | 导入含公式双栏 PDF + 手写白板照片，关闭全部增强模型，完成读取检查、大纲确认与做熟 | 产出合法 `course.json`、`topics/*.json`、术语表与公式表；所有 `refs` 均命中已确认页且带 `quote`；`.git` 生成初始定稿提交 |
+| 1 | 仅靠文本模型根据 PDF 讲义和照片生成课程包 | 导入含公式双栏 PDF + 手写白板照片，关闭全部增强模型，完成读取检查、大纲确认与课程生成 | 产出合法 `course.json`、`topics/*.json`、术语表与公式表；所有 `refs` 均命中已确认页且带 `quote`；`.git` 生成初始定稿提交 |
 | 2 | 学习页分步学完，含公式、示意图、函数图与水彩动画 | 在学习页以分步模式走完一课，切换暖纸/松墨主题并拖动动画进度条、切换逐页模式 | 「先猜一猜」作答前阻塞下一步；首答错触发换题再讲，两次独立答对标记掌握；动画拖动帧与正播帧像素一致；深浅色切换图形自动换色 |
 | 3 | 6 种题型本地判分，闪卡 FSRS 复习，模拟考出报告 | 依次作答 6 种题型（含格式错与形式错输入）；复习到期闪卡并按 `Z` 撤销；完成一套模拟考（中途关窗重开一次）并点「练薄弱点」 | 断网下判分 0 网络请求；`FormatError` 不扣尝试次数；`Z` 精确回滚 `reviews.json`；模拟考重开恢复剩余秒数与草稿，报告分主题得分准确并成功抽出失分主题练习 |
 | 4 | 今日页汇总跨课程到期内容 | 构造两门不同考期与掌握度的课程（含到期卡与到期错题），打开今日页并调整每日可用时长 | 清单总时长不超预算，复习 ≤40%、错题 ≤30%，考前 3–7 天与 ≤2 天阶段切换符合调度公式 |
-| 5 | 做熟可中断续跑，面板可见全过程事件与渐进先学 | 做熟中途强制取消或模拟 429 停机，先打开已 `ready` 的主题学习，再点「继续做熟」 | 已完成单元命中 `ReuseKey` 零重复请求跳过；`events.jsonl` 序号连续无乱序；就绪主题在定稿前可正常阅读答题 |
+| 5 | 课程生成可中断续跑，面板可见全过程事件与渐进先学 | 生成课程途中强制取消或模拟 429 停机，先打开已 `ready` 的主题学习，再点「继续生成课程」 | 已完成单元命中 `ReuseKey` 零重复请求跳过；`events.jsonl` 序号连续无乱序；就绪主题在定稿前可正常阅读答题 |
 | 6 | `LEARNFAST_FAKE_AI=1` 模拟模型跑通全流程并有集成测试 | 在 CI 无网络环境下开启 `LEARNFAST_FAKE_AI=1` 与流式延迟参数运行全套 `IntegrationTests` | 从新建课程（含零资料 `topic_seed` 与有资料两条路径）到模拟考交卷全链路断言 100% 通过 |
 | 7 | Windows x64 NativeAOT 安装包通过离线自检 | 在干净环境解压核心包与完整包，分别执行 `LearnFast.exe --smoke-test` 与 `--software` 启动 | 零裁剪/动态代码告警；无 `coreclr.dll`；产物与第三方许可全文齐全；离线打开内置示例课走完学/刷/考 |
 | 8 | 普通话和英语口述在四处入口可用 | 在新建课程描述、读取检查修改框、练习短答框、全局搜索框按 `F9` 及点按钮输入中英文（含课程术语） | 实时显示灰色中间结果，松开落字并带标点；启用文本模型时术语按本课 `glossary` 正确纠偏且可撤销 |
@@ -179,7 +189,7 @@ flowchart LR
 | 改动范围 | 重点回归 |
 |---|---|
 | 文本模型 | 五种协议的请求编码、流式读取、工具调用回传、配置变更后停止发送 |
-| 做熟 | 轮次上限、预算、取消、续跑、复用键、事件顺序、并行主题之间的隔离 |
+| 课程生成 | 轮次上限、预算、取消、续跑、复用键、事件顺序、并行主题之间的隔离 |
 | 课程校验 | 结构、引用与 `quote`、答案自检、内容规则（表情/容差/防泄答案/去重）、公式、Mermaid、绘图原语与兜底 SVG 各类不合法输入的退回与修复 |
 | 判分与 FSRS | 五态结论、各题型用例、语言「差一点」规则、表达式等价反例集、FSRS-6 官方向量对拍（勿混用 FSRS-4.5 向量） |
 | 掌握度与今日计划 | 带遗忘 Beta 分布、预期分数可信区间、闪卡权重封顶、时间预算占比、考前阶段规则、75% 选题阶梯 |
@@ -188,7 +198,7 @@ flowchart LR
 | 读取 | 各格式的样例文件、读取检查里的修改与重新确认、哈希变化后的失效 |
 | 检索 | 配置切换、重建索引、事务失败回滚、没有嵌入时的词法检索 |
 | 语音 | 普通话与英语口述的字错率、中间结果的延迟、静音误触发。中文朗读的试听、缓存命中、边生成边播放 |
-| 界面 | 学习页、做熟面板、读取检查、复习和模拟考的无头渲染 |
+| 界面 | 学习页、课程生成进度页、读取检查、复习和模拟考的无头渲染 |
 | 依赖与分发 | 重新发布目标平台 NativeAOT，检查告警，跑发布产物的自检 |
 
 ## 风险登记
@@ -199,10 +209,10 @@ flowchart LR
 | Windows 上的公式渲染依赖上游非官方的 `RaTeX` 绑定包 | 许可证或原生库有问题时公式无法显示 | V3 里核对许可证。必要时从 RaTeX 的源码自行构建原生库 |
 | AwAUI.Svg 不支持滤镜、蒙版和文本 | 水彩效果和图文混排受限 | 晕染用渐变和叠层实现，文字由文本组件叠加。滤镜需求反馈给 AwAUI |
 | 手写白板照片的 OCR 质量未知 | 最常见的一种资料读不准 | V6 实测。基线下靠读取检查和文本模型纠错，开启视觉理解后自动转写 |
-| 文本模型生成的结构化内容不合格率偏高 | 做熟返工多，费用高 | 宿主校验加修复循环，修复轮次有上限。V13 实测后调整提示词和课程规模 |
+| 文本模型生成的结构化内容不合格率偏高 | 生成课程时返工多，费用高 | 宿主校验加修复循环，修复轮次有上限。V13 实测后调整提示词和课程规模 |
 | 提示注入 | 资料里的指令被模型执行 | 只读工具加宿主校验，写入与校验分离，见 [04 · 安全边界](04-module-architecture-and-boundaries.md#安全边界) |
 | 本地模型的体积 | 安装包过大 | 按核心包、运行库、模型分包。重排模型按需下载 |
-| 做熟的费用不可控 | 用户不敢用 | 运行前显示预估，运行中显示已用，到预算上限暂停 |
+| 生成课程的费用不可控 | 用户不敢用 | 运行前显示预估，运行中显示已用，到预算上限暂停 |
 | 第三方许可 | 分发受阻 | 逐项核对 [05 · 第三方许可](05-data-contracts-and-engineering-standards.md#第三方许可)，许可全文随包生成、改编逐处列明。不引入 aula 和 AwA.Code 的任何代码 |
 | 原生解析器崩溃 | 损坏的 PDF 或图片导致整个桌面进程闪退 | 默认同二进制 `--ingest-worker` 子进程隔离读取与 OCR，主进程独占落盘（V7 验证） |
 | 表达式数值采样误判或漏判 | 个别恒等或非恒等式判错 | 定义域采样、整数函数限定与形式约束，并维护独立反例回归集 |
@@ -227,7 +237,7 @@ flowchart LR
 | 界面语言 | 仅简体中文，或默认支持多语言 | 默认支持中日韩英四语言（`zh-Hans` / `ja` / `ko` / `en` + 跟随系统），文案经 `AwAUI.Localization`（见 [i18n-cjk-en-report.md](../verification/i18n-cjk-en-report.md)） |
 | 产品名与后缀 | LearnFast 与 `.lfpack` | 按目录名暂定 |
 | 组件库 | AwAUI 加 AwA.Arc，或只用 AwAUI 加 Shadcn 并自研渲染 | AwAUI 加 AwA.Arc。Markdown、公式和图表都在 Arc 里 |
-| 做熟阶段 Harness 的配置 | 精简配置，或全部使用默认配置 | 精简配置，完整能力留给增量改课 |
+| 课程生成阶段 Harness 的配置 | 精简配置，或全部使用默认配置 | 精简配置，完整能力留给增量改课 |
 | OCR 的模型档位 | Small、Tiny 或 Medium | Small |
 | 嵌入与重排的实现 | 沿用 novelist 的本地模型，或只用在线服务 | 沿用 novelist |
 | 课程包结构 | `course.json` 清单加 `topics/<topicId>.json` 分文件，或单文件 `course.json` | 清单加分主题文件，便于并行落盘、渐进可用与三方合并 |

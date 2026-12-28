@@ -12,7 +12,7 @@
   - `NavigationHistoryStack` 去重、上限 32 裁剪、弹栈与重置；
   - `MainPage.HandleBackNavigation()` 优先级返回链（关闭引用抽屉 → 退回课程页 → 退回今日根页 → 交还系统返回 `false`）；
   - `ReviewGestureController` 轻触翻转、未翻面滑动拦截、四向滑动映射 FSRS 1–4 档与斜滑/抖动过滤；
-  - `AppLifecycleCoordinator` 切后台自动落盘未交卷模拟考草稿/剩余时间并暂停做熟、`OnLowMemory()` 清理回调与 `OnResuming()` 记录。
+  - `AppLifecycleCoordinator` 切后台自动落盘未交卷模拟考草稿/剩余时间并暂停课程生成、`OnLowMemory()` 清理回调与 `OnResuming()` 记录。
 - **本机 Android 环境探测**：`%LOCALAPPDATA%\Android\Sdk`（含 `adb.exe` 与 `android-24/25/29/34/35` 平台）已存在，但当前 `JAVA_HOME` 为 JDK 8 且 `dotnet workload list` 未安装 `android` 工作负载。
 - **G4 多形态无头渲染**（[AndroidReadinessAndResponsiveUiTests.cs](../../tests/LearnFast.IntegrationTests/AndroidReadinessAndResponsiveUiTests.cs)）：
   - 覆盖手机竖屏 `390×844`（学习/复习/读取检查/统计，暖纸与松墨双主题）、平板竖屏 `768×1024`、平板横屏 `1280×800` 与桌面 `1024×680` 共 7 组 `AwAUI.Headless` 实渲染断言，及动态 `MainPage.UpdateViewport(...)` 旋屏/展开切壳验证。
@@ -25,7 +25,7 @@
 ## 已落地代码
 
 1. **单一响应式规则源**：[AdaptiveLayoutProfile.cs](../../src/LearnFast.Core/Layout/AdaptiveLayoutProfile.cs)（`SafeAreaInsets`、`ViewportMetrics`、`FormFactorClass`、`NavigationChromeKind`、`AdaptiveLayoutProfile.Resolve`，遵循 Material 3 / Android WindowSizeClass `600dp` / `840dp` 断点、横屏矮手机高度保护、IME 软键盘底部避让 `EffectiveBottom` 与 48dp 触控热区）。
-2. **全视图自适应升级**：[ResponsiveLayoutStyle.cs](../../src/LearnFast.App/UI/Styles/ResponsiveLayoutStyle.cs)、[MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)（手机底部 5 入口导航栏 + 精简顶栏 / 平板 88dp 左侧导航轨 / 桌面顶栏 + 动态 `UpdateViewport`），以及 `StudyView`、`IngestReviewView`、`ReviewView`、`TutorView`、`MistakeBookAndStatsView`、`TodayAndSearchView`、`ExamView`、`CookMonitorView`、`NewCourseAndOutlineView`、`CourseHistoryAndEditView`、`EnhancersAndShareView`、`Phase3WorkspaceView` 全量接入 `AdaptiveLayoutProfile` 与折行/双栏切换。
+2. **全视图自适应升级**：[ResponsiveLayoutStyle.cs](../../src/LearnFast.UI/UI/Styles/ResponsiveLayoutStyle.cs)、[MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)（手机底部 5 入口导航栏 + 精简顶栏 / 平板 88dp 左侧导航轨 / 桌面顶栏 + 动态 `UpdateViewport`），以及 `StudyView`、`IngestReviewView`、`ReviewView`、`TutorView`、`MistakeBookAndStatsView`、`TodayAndSearchView`、`ExamView`、`CookMonitorView`、`NewCourseAndOutlineView`、`CourseHistoryAndEditView`、`EnhancersAndShareView`、`Phase3WorkspaceView` 全量接入 `AdaptiveLayoutProfile` 与折行/双栏切换。
 3. **无桌面原生依赖的 Android 底座接缝**：
    - [FileSnapshotCourseHistoryService.cs](../../src/LearnFast.Infrastructure/History/FileSnapshotCourseHistoryService.cs)（实现 `ICourseGitService` + `ICourseHistoryReader`，纯托管内容寻址 `.snapshots/`，无 `LibGit2Sharp` 依赖，已通过增量改课与三方合并撤销端到端测试；`DesktopAppRuntime` 在 Android/iOS 自动切换）。
    - [IngestWorkerProtocol.cs](../../src/LearnFast.Infrastructure/Ingest/IngestWorkerProtocol.cs) & [FileSystemIngestService.cs](../../src/LearnFast.Infrastructure/Ingest/FileSystemIngestService.cs)：抽象 `IIngestJobRunner` 并新增 `InProcessIngestJobRunner`（复用 `IngestWorkerHost`，绕开 Android SELinux/W^X 限制，已通过端到端无子进程字幕读取测试）。

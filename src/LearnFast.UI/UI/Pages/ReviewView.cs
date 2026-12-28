@@ -7,6 +7,9 @@ using LearnFast.App.UI.Illustrations;
 using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Styles;
 using LearnFast.Core.Layout;
+using LearnFast.Core.Scheduling;
+using LearnFast.Contracts.Course;
+using LearnFast.Core.Abstractions;
 
 namespace LearnFast.App.UI.Pages;
 
@@ -20,11 +23,20 @@ public sealed partial class ReviewView : Component
 
     public required ReviewSessionState State { get; init; }
     public required ThemePalette Palette { get; init; }
-    public AdaptiveLayoutProfile Layout { get; init; } = AdaptiveLayoutProfile.DesktopDefault;
+    /// <summary>同一复习会话内翻面、评分与撤销的更新版本。</summary>
+    public int Revision { get; set; }
+    public AdaptiveLayoutProfile Layout { get; set; } = AdaptiveLayoutProfile.DesktopDefault;
     public ArcMotionLevel MotionLevel { get; init; } = ArcMotionLevel.Full;
+    public ArcMotionLevel? DecorationLevel { get; init; }
     public Action<int>? OnRate { get; init; }
     public Action? OnUndo { get; init; }
-    public Action? OnFreeReview { get; init; }
+    public string? CourseTitle { get; init; }
+    public CourseManifestPayload? Manifest { get; init; }
+    public PagePreviewPixels? Cover { get; init; }
+    public ISourcePageReader? SourceReader { get; init; }
+    public IReadOnlyList<CoursePlanInput> Library { get; set; } = [];
+    public Action<string>? OnChooseCourse { get; init; }
+    public Action<int>? OnDailyLimit { get; init; }
     public Action? OnStateChanged { get; init; }
 
     protected override Node Build()
@@ -55,22 +67,18 @@ public sealed partial class ReviewView : Component
             leadingIcon: UiIconKind.Star,
             iconTone: UiTone.Warning));
 
+        root.Children.Add(ReviewSummary());
         var card = State.CurrentCard;
         if (card is null)
         {
-            root.Children.Add(UiPrimitives.EmptyPanel(
-                p,
-                layout,
-                AppStrings.Get("review.empty_title"),
-                AppStrings.Get("review.empty_desc"),
-                AppStrings.Get("review.free_mode"),
-                () => OnFreeReview?.Invoke()));
+            root.Children.Add(UiPrimitives.SectionCard(p, layout,
+                AppStrings.Get(State.IsFree ? "review.finished_free" : "review.empty_title"),
+                State.CardCatalog.Count == 0 ? AppStrings.Get("review.empty_desc") : null, children: [ReviewOptions()]));
             return root;
         }
 
-        // 顶部柔和渐变进度轨（与闪卡和 4 列评分卡严格左右齐平）
-        var total = Math.Max(1, State.RemainingCount + (State.CanUndo ? 1 : 0));
-        var progress = Math.Clamp((double)(total - State.RemainingCount) / total, 0.12, 1.0);
+        var total = State.RemainingCount + State.CompletedCount;
+        var progress = (double)State.CompletedCount / total;
         root.Children.Add(UiPrimitives.ProgressBar(p, progress, p.Moss, heightPx: 7));
 
         var cardPad = layout.IsCompactPhone ? 22 : 30;
@@ -83,18 +91,24 @@ public sealed partial class ReviewView : Component
         // 上半部：居中水彩胶囊 + 轻轻浮动的水彩小插画 + 居中醒目问题
         var frontArea = new Div { Style = "display: flex; flex-direction: column; align-items: center; gap: 13px; width: 100%;" };
         frontArea.Children.Add(UiPrimitives.Badge(p, AppStrings.Get("review.card_front_label"), UiTone.Info, centered: true));
-        frontArea.Children.Add(new ArcLivingFloat
+        if (card.FrontMedia?.ImageRef is null) frontArea.Children.Add(new ArcLivingFloat
         {
-            MotionLevel = MotionLevel,
+            MotionLevel = DecorationLevel ?? MotionLevel,
             Mode = LivingFloatMode.GentleBob,
             AmplitudePx = 3f,
             PeriodSeconds = 5.0,
-            Child = WatercolorIllustrations.CourseCoverArt(p, sizePx: layout.IsCompactPhone ? 74 : 90)
+            Child = CourseArtworkView.Cover(p, Cover, layout.IsCompactPhone ? 74 : 90)
         });
         frontArea.Children.Add(new Text(UiPrimitives.CleanInlineMarkdown(card.Front))
         {
             Style = $"font-size: {(layout.IsCompactPhone ? 18 : 23)}px; font-weight: 700; color: {p.Ink}; text-align: center; line-height: 1.45;"
         });
+        if (card.Cloze is { Count: > 0 })
+            frontArea.Children.Add(new Text(FlashcardContent.Sentence(card, State.Revealed))
+            {
+                Style = $"font-size:18px; color:{p.Indigo}; text-align:center; line-height:1.55; white-space:pre-wrap;"
+            });
+        AddMedia(frontArea, card, card.FrontMedia);
         flashInner.Children.Add(frontArea);
 
         // 下半部：柔线分隔 + 居中解答
@@ -109,10 +123,13 @@ public sealed partial class ReviewView : Component
             {
                 Style = $"font-size: {(layout.IsCompactPhone ? 16 : 20)}px; font-weight: 700; color: {p.MossText}; text-align: center; line-height: 1.5;"
             });
+            AddMedia(backArea, card, card.BackMedia);
         }
         else
         {
-            backArea.Children.Add(new Text(AppStrings.Get("review.flip_hint"))
+            backArea.Children.Add(new Text(State.Revealed < State.BlankCount
+                ? AppStrings.Format("review.cloze_hint", State.Revealed, State.BlankCount)
+                : AppStrings.Get("review.flip_hint"))
             {
                 Style = $"font-size: 13px; color: {p.MutedInk}; text-align: center;"
             });
@@ -131,7 +148,7 @@ public sealed partial class ReviewView : Component
         var flash = new Div
         {
             Class = "lf-flashcard",
-            Style = $"min-height: {cardMinHeight}px; border-radius: {UiDesignTokens.RadiusLg + 12}px; background-color: {p.ReadingPaper}; background-image: {p.FlashcardGradient}; backdrop-filter: blur(14px); border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowHero}; overflow: hidden; display: flex; flex-direction: column; cursor: pointer; width: 100%; box-sizing: border-box;",
+            Style = $"min-height: {cardMinHeight}px; border-radius: {UiDesignTokens.RadiusLg + 12}px; background-color: {p.ReadingPaper}; background-image: {p.FlashcardGradient}; {p.BackdropBlur(14)} border: 1px solid {p.BorderSoft}; box-shadow: {p.ShadowHero}; overflow: hidden; display: flex; flex-direction: column; cursor: pointer; width: 100%; box-sizing: border-box;",
             OnPointerDown = ev => _pointerDownPos = (ev.Position.X, ev.Position.Y),
             OnPointerUp = ev =>
             {
@@ -157,7 +174,7 @@ public sealed partial class ReviewView : Component
                 new Div { Style = $"height: 4px; width: 100%; background: linear-gradient(90deg, {p.Indigo} 0%, {p.Moss} 52%, {p.Ochre} 100%);" },
                 new ArcSpringStage
                 {
-                    TransitionKey = $"{card.Id}:{State.ShowingBack}",
+                    TransitionKey = $"{card.Id}:{State.Revealed}:{State.ShowingBack}",
                     MotionLevel = MotionLevel,
                     SpringPreset = ArcSpring.Snappy,
                     SlideDistancePx = 8f,
@@ -174,7 +191,7 @@ public sealed partial class ReviewView : Component
             root.Children.Add(UiPrimitives.Button(
                 p,
                 layout,
-                ResponsiveLayoutStyle.AdaptLabelForInputMode(layout, AppStrings.Get("review.flip")),
+                ResponsiveLayoutStyle.AdaptLabelForInputMode(layout, AppStrings.Get(State.Revealed < State.BlankCount ? "review.reveal" : "review.flip")),
                 UiButtonVariant.Primary,
                 () => { State.Flip(); OnStateChanged?.Invoke(); },
                 fullWidth: true,
@@ -191,9 +208,49 @@ public sealed partial class ReviewView : Component
                 RatingTile(p, layout, ResponsiveLayoutStyle.AdaptLabelForInputMode(cleanLayout, AppStrings.Get("review.good")), UiIconKind.Sprout, "3", UiTone.Success, () => OnRate?.Invoke(3)),
                 RatingTile(p, layout, ResponsiveLayoutStyle.AdaptLabelForInputMode(cleanLayout, AppStrings.Get("review.easy")), UiIconKind.Rocket, "4", UiTone.Info, () => OnRate?.Invoke(4))
             ]));
+            AddSources(root, card);
         }
 
+        root.Children.Add(ReviewOptions());
         return root;
+    }
+
+    private void AddMedia(Div side, CardPayload card, CardMediaPayload? media)
+    {
+        if (media?.Latex is { } latex) side.Children.Add(FormulaView.Build(latex, Palette));
+        if (media?.ImageRef is not { } id || !card.Refs.Contains(id, StringComparer.Ordinal) ||
+            Manifest is null || !Manifest.Citations.TryGetValue(id, out var citation)) return;
+        side.Children.Add(new SourceCitationView
+        {
+            Key = (Manifest.Id, id), CourseId = Manifest.Id, Citation = citation, Reader = SourceReader,
+            Layout = Layout, Palette = Palette, PictureOnly = true
+        });
+    }
+
+    private void AddSources(Div root, CardPayload card)
+    {
+        if (Manifest is null) return;
+        var choices = Row();
+        foreach (var id in card.Refs.Distinct(StringComparer.Ordinal))
+        {
+            if (!Manifest.Citations.TryGetValue(id, out var item)) continue;
+            choices.Children.Add(UiPrimitives.Button(Palette, Layout, SourceLabel.Format(item.SourceId, item.Locator),
+                UiButtonVariant.Secondary, () => Select(State.ActiveCitationId == id ? null : id), compact: true));
+        }
+        root.Children.Add(choices);
+        if (State.ActiveCitationId is { } active && card.Refs.Contains(active, StringComparer.Ordinal) &&
+            Manifest.Citations.TryGetValue(active, out var citation))
+            root.Children.Add(new SourceCitationView
+            {
+                Key = (Manifest.Id, active), CourseId = Manifest.Id, Citation = citation,
+                Palette = Palette, Layout = Layout, Reader = SourceReader, OnClose = () => Select(null)
+            });
+
+        void Select(string? id)
+        {
+            State.ActiveCitationId = id;
+            OnStateChanged?.Invoke();
+        }
     }
 
     private static Node RatingTile(ThemePalette p, AdaptiveLayoutProfile layout, string text, UiIconKind icon, string keyCap, UiTone tone, Action onClick)
@@ -218,7 +275,7 @@ public sealed partial class ReviewView : Component
         return new Div
         {
             Class = "lf-rating-tile",
-            Style = $"height: {height}px; padding: 9px 10px; border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {tileBg}; backdrop-filter: blur(10px); border: 1px solid {UiPrimitives.SoftHexBorder(border, 0.34)}; box-shadow: {p.ShadowCard}; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;",
+            Style = $"height: {height}px; padding: 9px 10px; border-radius: {UiDesignTokens.RadiusLg + 6}px; background-color: {tileBg}; {p.BackdropBlur(10)} border: 1px solid {UiPrimitives.SoftHexBorder(border, 0.34)}; box-shadow: {p.ShadowCard}; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;",
             OnClick = _ => onClick(),
             Children =
             {

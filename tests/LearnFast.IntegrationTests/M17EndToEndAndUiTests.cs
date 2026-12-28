@@ -5,6 +5,7 @@ using AwAUI.Render;
 using AwAUI.Text.Testing;
 using AwAUI.UI;
 using LearnFast.App.State;
+using LearnFast.App.UI.Localization;
 using LearnFast.App.UI.Pages;
 using LearnFast.Contracts;
 using LearnFast.Contracts.App;
@@ -92,7 +93,8 @@ public sealed class M17EndToEndAndUiTests
 
             var exprCard = new ExerciseCardState(topics[1].Exercises[2], grading);
             exprCard.InputText = "sin(x)^2 + cos(x)^2";
-            Assert.Contains("有效", exprCard.GetLiveParsePreview(), StringComparison.Ordinal);
+            using (AppStrings.PushScopedCulture("zh-Hans"))
+                Assert.Contains("有效", exprCard.GetLiveParsePreview(), StringComparison.Ordinal);
 
             // 2. FSRS 复习会话：评分 + Z 撤销精确回滚 + 自由复习
             var allCards = topics.SelectMany(t => t.Cards).ToDictionary(c => c.Id, StringComparer.Ordinal);
@@ -149,6 +151,7 @@ public sealed class M17EndToEndAndUiTests
             Assert.NotEmpty(plan.Items);
 
             var retrieval = new HybridRetrievalService(repo, new DisabledEmbeddingClient(), new EmbeddingRequestOptions(), new RerankService(new RerankConfigPayload { Mode = "disabled" }));
+            await repo.SaveSourceAsync(manifest.Id, seedSource, TestContext.Current.CancellationToken);
             await retrieval.RebuildCourseIndexAsync(manifest.Id, [seedSource], cancellationToken: TestContext.Current.CancellationToken);
             var hits = await retrieval.SearchAsync(manifest.Id, "参考角", topK: 3, cancellationToken: TestContext.Current.CancellationToken);
             Assert.NotEmpty(hits);
@@ -169,7 +172,8 @@ public sealed class M17EndToEndAndUiTests
     public void HeadlessRendersAllM17ViewsAcrossBothThemes(string tab, string themeMode)
     {
         using var culture = LearnFast.App.UI.Localization.AppStrings.PushScopedCulture("zh-Hans");
-        var platform = new HeadlessPlatform();
+        using var headless = new LearnFast.App.HeadlessSession();
+        var platform = headless.Platform;
         var options = new WindowOptions { Title = "LearnFast M1.7", Size = new Size(1024, 680) };
         var window = platform.CreateWindow(options);
         using var backend = new SoftwareRenderBackend();

@@ -29,7 +29,7 @@
   - [GradingEngine.cs](../../src/LearnFast.Core/Grading/GradingEngine.cs)：补充 `ordering`、`matching`、`diagram_labeling`（绑定封闭绘图原语 `part_id`）、`curve_prediction` 四类本地判分（含部分分与格式错区分），以及 `open_ended` 本地细则自检与「需评分细则/自评」分流。
   - [ExerciseTemplateEngine.cs](../../src/LearnFast.Core/Exercises/ExerciseTemplateEngine.cs)：固定种子确定性实例化题目与计算答案（复用 `MathExpressionEngine.TryParse` / `TryEvaluate`），零模型调用。
 - **Infrastructure 开放题评分服务**（[OpenEndedGradingService.cs](../../src/LearnFast.Infrastructure/Grading/OpenEndedGradingService.cs)）：默认单评分者，可选多评分者取中位数并在分歧 > `0.25` 时调用裁判，支持无模型时 `CreateSelfGraded` 自评。
-- **App 视图**（[MistakeBookAndStatsView.cs](../../src/LearnFast.App/UI/Pages/MistakeBookAndStatsView.cs)）：错题本与学习统计/热力图视图，接入 `MainPage`（`TabMistakes` / `TabStats`）。
+- **App 视图**（[MistakeBookAndStatsView.cs](../../src/LearnFast.UI/UI/Pages/MistakeBookAndStatsView.cs)）：错题本与学习统计/热力图视图，接入 `MainPage`（`TabMistakes` / `TabStats`）。
 
 ### M2.4 本地朗读、录音离线转写、增强模型接入与 `.lfpack` 分享
 
@@ -40,7 +40,7 @@
 - **`.lfpack` 封闭导出与红队安全导入**（[LfpackArchiveService.cs](../../src/LearnFast.Infrastructure/Packaging/LfpackArchiveService.cs)）：
   - 导出仅包含封闭清单内允许的文件（进度可选），严格排除 `.git/`、`runs/`、`edits/`、`index.sqlite*`、`tts-cache/`、`*.enc`/`.exe`/`.dll`/脚本等，且重置 `origin = "local"` 不传播外部标记。
   - 导入强校验封闭清单 SHA-256、`schema_version`（拒高版本）、条目数上限、实测解压字节上限、绝对路径/`..`/盘符与 Unix 符号链接（`S_IFLNK = 0xA000`），强制打上 `origin = "external"` 并在本机重建 `index.sqlite`。
-- **App 组合根与 UI**：[EnhancersAndShareView.cs](../../src/LearnFast.App/UI/Pages/EnhancersAndShareView.cs)、[DesktopAppRuntime.cs](../../src/LearnFast.App/Composition/DesktopAppRuntime.cs)（`SaveEnhancersConfigAsync` 加密落盘至 `enhancers/config.enc` 并更新 `BuildCapabilitySnapshot()`）、[StudyView.cs](../../src/LearnFast.App/UI/Pages/StudyView.cs)（「朗读」入口）、[MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)（`TabShare`）。
+- **App 组合根与 UI**：[EnhancersAndShareView.cs](../../src/LearnFast.UI/UI/Pages/EnhancersAndShareView.cs)、[DesktopAppRuntime.cs](../../src/LearnFast.UI/Composition/DesktopAppRuntime.cs)（`SaveEnhancersConfigAsync` 加密落盘至 `enhancers/config.enc` 并更新 `BuildCapabilitySnapshot()`）、[StudyView.cs](../../src/LearnFast.UI/UI/Pages/StudyView.cs)（「朗读」入口）、[MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)（`TabShare`）。
 
 ### 自动化测试
 

@@ -17,16 +17,16 @@
 
 ## 已落地范围
 
-- **状态机与预估逻辑**（[CourseWorkflowState.cs](../../src/LearnFast.App/State/CourseWorkflowState.cs)）：
+- **状态机与预估逻辑**（[CourseWorkflowState.cs](../../src/LearnFast.UI/State/CourseWorkflowState.cs)）：
   - `IngestReviewState`：低置信度阈值 `0.80` 标出朱砂色描边行；支持文字行人工改写（标记 `EditedByUser`）、公式 LaTeX 补填、图示图注编辑、页序上下调整、排除/恢复、单页与批量确认（排除/失败页不被强行确认），并以 `CanEnterPlanning()` 强制执行「未确认任何资料页禁止进入规划」（不变量 3）。
   - `OutlineEstimateCalculator`：按精简 / 标准 / 深入三档计算预估题量、卡量、耗时与 Token；单价未知时显式返回 `PriceKnown = false`、`EstimatedCost = null`（界面显示「未知」，绝不显示 `0`）。
   - `CookPanelState`：消费实时事件与 `events.jsonl` 回放；对全局序号去重排序，对同一 `runKey` 仅接受严格递增代理序号，保证乱序或重复回放不丢帧不乱序；维护每主题「课 / 练」双泳道状态、待确认列表与 `CanOpenTopicForEarlyStudy(topicId)`（整课未结束时，已 `ready` 主题即可打开先学）。
 - **模块化 AwAUI 视图与本地化**：
-  - [AppStrings.cs](../../src/LearnFast.App/UI/Localization/AppStrings.cs)：补齐新建课程、读取检查、大纲确认与做熟面板简体中文文案。
-  - [IngestReviewView.cs](../../src/LearnFast.App/UI/Pages/IngestReviewView.cs)：左清单 + 右归一化叠框预览（朱砂低置信度描边、靛青虚线公式框、藤黄虚线图示框）+ 页序/排除/重识别/确认按钮与底部规划门禁条。
-  - [NewCourseAndOutlineView.cs](../../src/LearnFast.App/UI/Pages/NewCourseAndOutlineView.cs)：资料/零资料 `topic_seed` 切换、三档课程规模与费用预估、主题权重微调与「开始做熟」审批入口。
-  - [CookMonitorView.cs](../../src/LearnFast.App/UI/Pages/CookMonitorView.cs)：五阶段进度条、控制栏（暂停/继续/取消/并发 `1..8`/费用）、双泳道主题卡与「可先学」按钮、待确认与人工处理区（含独立复核免责提示）。
-  - [MainPage.cs](../../src/LearnFast.App/UI/Pages/MainPage.cs)：保持顶部五主入口不变，内部接入 `TabNewCourse`、`TabIngestReview`、`TabOutline`、`TabCookPanel` 与 `OnOpenReadyTopic` 回调。
+  - [AppStrings.cs](../../src/LearnFast.UI/UI/Localization/AppStrings.cs)：补齐新建课程、读取检查、大纲确认与课程生成进度页简体中文文案。
+  - [IngestReviewView.cs](../../src/LearnFast.UI/UI/Pages/IngestReviewView.cs)：左清单 + 右归一化叠框预览（朱砂低置信度描边、靛青虚线公式框、藤黄虚线图示框）+ 页序/排除/重识别/确认按钮与底部规划门禁条。
+  - [NewCourseAndOutlineView.cs](../../src/LearnFast.UI/UI/Pages/NewCourseAndOutlineView.cs)：资料/零资料 `topic_seed` 切换、三档课程规模与费用预估、主题权重微调与「生成课程」审批入口。
+  - [CookMonitorView.cs](../../src/LearnFast.UI/UI/Pages/CookMonitorView.cs)：五阶段进度条、控制栏（暂停/继续/取消/并发 `1..8`/费用）、双泳道主题卡与「可先学」按钮、待确认与人工处理区（含独立复核免责提示）。
+  - [MainPage.cs](../../src/LearnFast.UI/UI/Pages/MainPage.cs)：保持顶部五主入口不变，内部接入 `TabNewCourse`、`TabIngestReview`、`TabOutline`、`TabCookPanel` 与 `OnOpenReadyTopic` 回调。
 - **测试**（[CookWorkflowUiM16Tests.cs](../../tests/LearnFast.IntegrationTests/CookWorkflowUiM16Tests.cs)）：
   - `IngestReviewState` 门禁、编辑、排序、排除与费用未知状态断言。
   - 真实 `CookOrchestrator` + `ScriptedCookFakeChatClient`（`chunkDelay: 5 ms`）经 `InProcessEventBus` 驱动 `CookPanelState`，断言整课未完成前已观测到主题 `ready`「可先学」，并将落盘 `events.jsonl` 倒序+重复回放验证零丢帧与全局序号严格递增。

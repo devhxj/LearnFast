@@ -78,9 +78,7 @@ public static partial class LmsActionSafetyClassifier
                 $"已拦截回环、私网或本地主机地址：{target.Host}。");
         }
 
-        if (!string.Equals(target.Scheme, origin.Scheme, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(target.DnsSafeHost.TrimEnd('.'), origin.DnsSafeHost.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
-            || target.Port != origin.Port)
+        if (!PublicNetworkAddressPolicy.SameOrigin(target, origin))
         {
             return new LmsActionClassificationPayload(
                 LearnFastDomainConstants.LmsActionVerdicts.BlockUnsafeUrl,
