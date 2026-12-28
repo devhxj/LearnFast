@@ -32,6 +32,8 @@ From the start, the design followed one clear principle: **every feature must wo
 > [!NOTE]
 > **v0.1.0 targets Linux x64.** Try the sample course offline. Configure a text model to generate courses from your materials. Speech and vector search weights are separate downloads. See [Quick Start](#quick-start).
 
+The features below describe `main`. If v0.1.0 flickers or pauses while scrolling, use the [source build](#from-source) for the Linux display fixes. The signed December 27 release is unchanged. See the [development report](docs/verification/linux-development-2026-12-28.md) for the measurements.
+
 ## Interface Preview
 
 Designed around **modern Chinese watermark woodblock prints and serene open-canvas composition**, LearnFast ships two living `AwA.Arc`-animated full-canvas themes — **Warm Paper** (*Birch Sky & Misty Lake*) and **Pine Ink** (*Snowy Night Clocktower*) — where translucent xuan-paper veils and hairline editorial layouts merge organically with the artwork (all screenshots rendered directly via `AwAUI.Headless`):
@@ -81,8 +83,6 @@ Designed around **modern Chinese watermark woodblock prints and serene open-canv
 
 ## Quick Start
 
-The features above describe `main`. If the signed December 27 release flickers or freezes while scrolling, use the [source build](#from-source) for the Linux display fixes. The [development report](docs/verification/linux-development-2026-12-28.md) lists changes since v0.1.0.
-
 Download the Linux x64 archive, checksums and signature from the [GitHub release](https://github.com/devhxj/LearnFast/releases/tag/v0.1.0). The Ubuntu 24.04 build runs without a separate .NET installation. [Verify the signature](docs/verification/linux-0.1.0.md#验证下载包) before extracting it.
 
 ```bash
@@ -130,7 +130,7 @@ artifacts/dist-linux-x64/LearnFast --smoke-test
 
 ## Current Status
 
-On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 736 tests passed (193 unit and 543 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
+On December 28, 2026, all nine projects built on Ubuntu with zero warnings or errors. All 745 tests passed (193 unit and 552 integration). The Linux NativeAOT package includes a separate speech process and seven offline application checks. See the [development report](docs/verification/linux-development-2026-12-28.md), [signed release verification](docs/verification/linux-0.1.0.md) and [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门).
 
 Desktop tests covered shortcuts, scrolling and window closure on isolated Wayland, XWayland and X11 displays. Local model checks covered retrieval, narration and 50 recorded utterances each in Mandarin and English. OCR checks used two multicolumn scans and eight handwritten whiteboards in English. Classroom handouts, physical microphones and cameras, human listening tests, school accounts, paid APIs and a paid 200-page course run remain unverified. The reports below describe individual milestones.
 

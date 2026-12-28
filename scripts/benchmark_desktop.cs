@@ -49,11 +49,11 @@ foreach (var mode in new[] { "--software", "--desktop" })
             var data = home.CreateSubdirectory("data").CreateSubdirectory("LearnFast");
             await File.WriteAllTextAsync(Path.Join(config.FullName, "onboarding.json"),
                 """{"schema_version":1,"completed":true,"current_step":5}""", ct);
-            // 即便软件模式默认静止，也要覆盖用户手动开启全部背景动画的场景。
+            // 两组固定使用同一语言，避免宿主区域设置与缺字回退开销混入动效对照。
             var fullMotion = iteration != 2;
-            if (fullMotion)
-                await File.WriteAllTextAsync(Path.Join(config.FullName, "ui-theme.json"),
-                    """{"schema_version":1,"language":"zh-Hans","motion_level":"full"}""", ct);
+            var motion = fullMotion ? "full" : "system";
+            await File.WriteAllTextAsync(Path.Join(config.FullName, "ui-theme.json"),
+                $$"""{"schema_version":1,"language":"zh-Hans","motion_level":"{{motion}}"}""", ct);
             await BuiltinSampleCourseFactory.SaveIntoRepositoryAsync(new FileSystemCourseRepository(data.FullName), ct);
             var start = new ProcessStartInfo(executable)
             {
@@ -86,7 +86,7 @@ foreach (var mode in new[] { "--software", "--desktop" })
                     await WaitForPageAsync(process, "today", ct);
                     await CheckPresentationAsync(process, id, ct);
                 }
-                else await MeasureScrollAsync(process, id, mode, fullMotion ? "full" : "system", ct);
+                else await MeasureScrollAsync(process, id, mode, motion, ct);
                 // 继续排空逐帧日志，否则死锁的可能是重定向管道，并非窗口退出逻辑。
                 var drain = process.StandardOutput.ReadToEndAsync(ct);
                 var closing = Stopwatch.StartNew();
@@ -112,9 +112,11 @@ return results.Max() < 800 ? 0 : 1;
 static async Task MeasureScrollAsync(Process app, string window, string mode, string motion, CancellationToken ct)
 {
     await XdotoolAsync(ct, "key", "--clearmodifiers", "ctrl+comma");
-    await WaitForPageAsync(app, "settings", ct);
+    var first = await WaitForPageAsync(app, "settings", ct) ?? throw new InvalidDataException("缺少设置页首帧计时。");
+    Console.WriteLine(FormattableString.Invariant(
+        $"[G5] {mode} {motion} settings layout={first.LayoutMs:F2}ms raster={first.RasterMs:F2}ms total={first.TotalMs:F2}ms"));
     await XdotoolAsync(ct, "mousemove", "--window", window, "512", "380");
-    var samples = new List<ScrollFrame>();
+    var samples = new List<FrameTiming>();
     // 先消费管道，避免逐帧输出写满管道时阻塞正在测量的 UI 线程。切回今日页标记采样结束。
     var reader = WaitForPageAsync(app, "today", ct, samples);
     await Task.Delay(400, ct);
@@ -129,8 +131,9 @@ static async Task MeasureScrollAsync(Process app, string window, string mode, st
     if (down.Length < 2 || up.Length < 2) throw new InvalidDataException("未能在两个方向采集到连续滚动的帧。");
     var elapsed = samples.Select(frame => frame.TotalMs).Order().ToArray();
     var intervals = Intervals(down).Concat(Intervals(up)).Order().ToArray();
+    // 60 Hz 下 25 ms 是一帧与两帧的中点。单列长间隔次数，避免少量停顿隐没在 P95 中。
     Console.WriteLine(FormattableString.Invariant(
-        $"[G5] {mode} {motion} scrolling frames={samples.Count} median={Percentile(elapsed, 0.5):F2}ms p95={Percentile(elapsed, 0.95):F2}ms max={elapsed[^1]:F2}ms interval_p95={Percentile(intervals, 0.95)}ms interval_max={intervals[^1]}ms"));
+        $"[G5] {mode} {motion} scrolling frames={samples.Count} median={Percentile(elapsed, 0.5):F2}ms p95={Percentile(elapsed, 0.95):F2}ms max={elapsed[^1]:F2}ms interval_p95={Percentile(intervals, 0.95)}ms interval_max={intervals[^1]}ms gaps_gt_25ms={intervals.Count(gap => gap > 25)}/{intervals.Length}"));
 
     async Task RollAsync(string button)
     {
@@ -138,7 +141,7 @@ static async Task MeasureScrollAsync(Process app, string window, string mode, st
         await Task.Delay(400, ct);
     }
 
-    static IEnumerable<long> Intervals(ScrollFrame[] frames) =>
+    static IEnumerable<long> Intervals(FrameTiming[] frames) =>
         frames.Zip(frames.Skip(1), (earlier, later) => later.Tick - earlier.Tick);
 
     static T Percentile<T>(T[] sorted, double fraction) => sorted[(int)Math.Ceiling(sorted.Length * fraction) - 1];
@@ -199,20 +202,25 @@ static async Task<byte[][]> SampleAsync(string window, int count, CancellationTo
     finally { if (!child.HasExited) child.Kill(); }
 }
 
-static async Task WaitForPageAsync(Process process, string tab, CancellationToken ct, List<ScrollFrame>? scrolling = null)
+static async Task<FrameTiming?> WaitForPageAsync(Process process, string tab, CancellationToken ct,
+    List<FrameTiming>? scrolling = null)
 {
+    FrameTiming? last = null;
     while (await process.StandardOutput.ReadLineAsync(ct) is { } line)
     {
-        // --trace-timings 的后端名可能含空格。末尾八列固定为单调时钟、是否滚动、各阶段耗时和总耗时。
-        if (scrolling is not null && line.StartsWith("[timing] ", StringComparison.Ordinal))
+        // 同一帧先由主机输出计时，随后由 MainPage 确认画面。后端名可能含空格，数值从末尾读取。
+        if (line.StartsWith("[timing] ", StringComparison.Ordinal))
         {
             var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (fields[^7] == "1") scrolling.Add(new ScrollFrame(long.Parse(fields[^8], CultureInfo.InvariantCulture),
-                double.Parse(fields[^1], CultureInfo.InvariantCulture)));
+            var timing = new FrameTiming(long.Parse(fields[^8], CultureInfo.InvariantCulture),
+                double.Parse(fields[^4], CultureInfo.InvariantCulture), double.Parse(fields[^2], CultureInfo.InvariantCulture),
+                double.Parse(fields[^1], CultureInfo.InvariantCulture));
+            if (fields[^7] == "1") scrolling?.Add(timing);
+            last = timing;
         }
         if (!line.StartsWith("[frame] ", StringComparison.Ordinal)) continue;
         if (line != $"[frame] {tab} 1") throw new InvalidDataException(line);
-        return;
+        return last;
     }
     throw new IOException("桌面进程在呈现目标页面前退出。");
 }
@@ -233,4 +241,4 @@ static async Task<string> XdotoolAsync(CancellationToken ct, params string[] arg
 }
 
 /// <summary>应用完成一帧的单调时间与该帧处理耗时。两次完成的间隔还包括调度和等待。</summary>
-readonly record struct ScrollFrame(long Tick, double TotalMs);
+readonly record struct FrameTiming(long Tick, double LayoutMs, double RasterMs, double TotalMs);

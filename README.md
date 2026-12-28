@@ -130,7 +130,7 @@ artifacts/dist-linux-x64/LearnFast --smoke-test
 
 ## 当前状态
 
-2026-12-28，Ubuntu 上的 9 个工程构建零警告、零错误，736 项测试全部通过（193 项单元测试、543 项集成测试）。Linux NativeAOT 包含独立语音进程，主程序离线自检覆盖 7 项。参阅[开发版验收记录](docs/verification/linux-development-2026-12-28.md)、[正式版签名与验证](docs/verification/linux-0.1.0.md)和 [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门)。
+2026-12-28，Ubuntu 上的 9 个工程构建零警告、零错误，745 项测试全部通过（193 项单元测试、552 项集成测试）。Linux NativeAOT 包含独立语音进程，主程序离线自检覆盖 7 项。参阅[开发版验收记录](docs/verification/linux-development-2026-12-28.md)、[正式版签名与验证](docs/verification/linux-0.1.0.md)和 [G1–G7](docs/architecture/06-verification-roadmap-and-acceptance-gates.md#验收闸门)。
 
 已在隔离的 Wayland、XWayland 和 X11 环境中检查快捷键、滚动和正常关窗。本地权重实测包括检索、朗读、普通话和英语各 50 句真人录音回放。另测了 2 页多栏英文扫描件和 8 张手写白板。课堂讲义、实体麦克风和相机、朗读听感、学校账户、付费接口和 200 页付费生成仍待验证。下表保留各阶段当时的验证记录。
 

@@ -20,8 +20,9 @@ public sealed partial class TextModelSettingsView : Component
     public bool Shared { get; set; }
     public bool Busy { get; set; }
     public string? Feedback { get; set; }
-    public Action<bool>? OnSelectRole { get; init; }
-    public Action<TextModelAction>? OnApply { get; init; }
+    // 页面重绘会产生新的操作闭包。让 AwAUI 就地更新回调，只有编辑草稿的 Key 改变才替换输入框。
+    public Action<bool>? OnSelectRole { get; set; }
+    public Action<TextModelAction>? OnApply { get; set; }
 
     protected override Node Build()
     {

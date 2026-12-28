@@ -17,8 +17,8 @@ public sealed partial class RetrievalSettingsView : Component
     public string? CourseTitle { get; set; }
     public bool Busy { get; set; }
     public string? Feedback { get; set; }
-    public Action<RetrievalEditor, bool>? OnApply { get; init; }
-    public Action? OnRebuild { get; init; }
+    public Action<RetrievalEditor, bool>? OnApply { get; set; }
+    public Action? OnRebuild { get; set; }
 
     protected override Node Build()
     {

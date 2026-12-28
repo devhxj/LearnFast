@@ -145,6 +145,55 @@ public sealed class LocalModelsAndWiringTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [InlineData("settings.provider", null)]
+    [InlineData("settings.local_dir", "settings.retrieval.mode_local_bge")]
+    [InlineData("speech.zipformer", null)]
+    public void LanguageChangesKeepTheSettingsDraftCaretAndScrollPosition(string fieldKey, string? enable)
+    {
+        var previous = AppStrings.CurrentCulture;
+        using var ui = new InteractionWindow(1280, 800);
+        try
+        {
+            AppStrings.SetCulture("zh-Hans");
+            var page = new MainPage
+            {
+                InitialTab = MainPage.TabSettings, SoftwareMode = true, SystemPrefersReducedMotion = true
+            };
+            ui.Mount(page);
+            if (enable is not null)
+            {
+                ui.Reveal(AppStrings.Get(enable), "button");
+                ui.Click(AppStrings.Get(enable));
+            }
+            var scroll = ui.Reveal(AppStrings.Get(fieldKey), "textbox");
+            ui.Type(AppStrings.Get(fieldKey), "draft");
+            var field = Assert.IsType<InputElement>(ui.Host.Root.FocusManager.FocusedElement);
+            var value = field.Value;
+            var caret = field.SelectionStart;
+            Assert.Contains("draft", value);
+            scroll.JumpTo(0, scroll.OffsetY + 64);
+            ui.Frame();
+            var offset = scroll.OffsetY;
+            Assert.True(offset > 0);
+            foreach (var language in new[] { "ja", "ko", "en", "zh-Hans" })
+            {
+                page.SetLanguage(language);
+                ui.Frame();
+                var name = AppStrings.GetForCulture(fieldKey, language);
+                var editor = ui.Host.Root.Accessibility.FindByName(name).First(n => n.Role == "textbox");
+                Assert.Same(field, editor.Element);
+                Assert.Same(field, ui.Host.Root.FocusManager.FocusedElement);
+                Assert.Equal(value, field.Value);
+                Assert.Equal(caret, field.SelectionStart);
+                Assert.Equal(offset, scroll.OffsetY);
+                if (OperatingSystem.IsLinux())
+                    Assert.Equal(["system-ui", "sans-serif"], field.ComputedStyle!.FontFamily.Families.Select(f => f.Name));
+            }
+        }
+        finally { AppStrings.SetCulture(previous); }
+    }
+
     [Fact]
     public void SwitchingLanguageUpdatesHostWindowTitleImmediatelyWithoutRestart()
     {

@@ -8,6 +8,10 @@
     <!-- 可执行文件与窗口的图标，随 NativeAOT 发布一并保留；修改版必须换成自己的图标，见 NOTICE.md。 -->
     <ApplicationIcon>..\..\assets\brand\learnfast.ico</ApplicationIcon>
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <!-- Linux x64 调试版在首次滚动时，动态 PGO 的预热会拖慢软件绘制。
+         保留分层编译和显式覆盖。升级运行时后复测首轮连续滚动，差异消失即可移除。 -->
+    <TieredPGO Condition="'$(Configuration)' == 'Debug' And '$(PublishAot)' != 'true' And '$(TieredPGO)' == ''
+                          And ('$(RuntimeIdentifier)' == 'linux-x64' Or ('$(RuntimeIdentifier)' == '' And '$(NETCoreSdkRuntimeIdentifier)' == 'linux-x64'))">false</TieredPGO>
     <IlcInstructionSet Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' == 'win-x64'">avx2</IlcInstructionSet>
     <OptimizationPreference Condition="'$(Configuration)' == 'Release'">Size</OptimizationPreference>
     <PublishAot Condition="'$(Configuration)' == 'Release' And ('$(RuntimeIdentifier)' == 'win-x64' Or '$(RuntimeIdentifier)' == 'linux-x64')">true</PublishAot>

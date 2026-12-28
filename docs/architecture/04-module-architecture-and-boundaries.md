@@ -517,6 +517,9 @@ new HarnessAgent(client, new HarnessAgentOptions
 - `LinuxRendering` 在 AwAUI 初始化前设置 X11 软件帧的提交方式。AwAUI.X11 0.3.27–0.3.28 下默认禁用单缓冲的 MIT-SHM，避免服务端读帧时缓冲已被复用。无 DRI3 的纯 X11 主动选择软件模式。Wayland 保留原生渲染，`WaylandTextInputRegistration` 在窗口获得焦点前完成输入对象注册，使首次点入文本框就可组字。上游修复后分别复测连续画面和首次组字，再移除临时处理。
 - Linux 主窗口选择软件后端后，[SoftwareRasterPolicy](../../src/LearnFast.App/Platform/SoftwareRasterPolicy.cs) 按实际帧缓冲面积计算绘制线程上限。每 4 MiB RGBA 像素分配一个线程，向上取整，最多使用 8 个线程和三分之二的逻辑核。计算结果不超过 4 时保持或恢复 AwAUI 自动调度。显式线程设置与 GPU 路径不受影响。
 - `MainPage` 在实际布局后的帧末调用 [ScrollFrameSync](../../src/LearnFast.UI/UI/Styles/ScrollFrameSync.cs)，仅在滚动容器集合变化时更新订阅。水平和垂直偏移直接触发一次合并的布局回调，使纯合成帧也能应用位移。页面卸载时释放订阅。
+- 三种导航布局共用主工作区。[WorkspaceScroll](../../src/LearnFast.UI/UI/Styles/WorkspaceScroll.cs) 在同页刷新时保留滚动控制器，切页时换用显式归零的控制器，隔离上一页未结束的惯性。开启动效时，普通纵向滚轮的下一个刻度按界面时钟补算前一段的位移，再累加到目标值。AwAUI 负责缓动曲线和后续绘制。其他操作打断后旧目标失效。精确像素输入、带手势相位或修饰键的事件、横向滚动和嵌套列表保留框架的路由。减弱或关闭动效时，`MainPage` 临时禁用宿主平滑滚动，恢复全部动效或卸载时还原宿主原有的设置。
+- [Linux x64 桌面工程](../../src/LearnFast.App/LearnFast.App.csproj)在 Debug 下默认关闭动态 PGO，减轻第一次连续滚动期间软件绘制的预热开销。保留分层编译，允许 `-p:TieredPGO=true` 覆盖。Release、NativeAOT 和其他平台不使用此默认值。升级运行时后按[开发版验证记录](../verification/linux-development-2026-12-28.md#第三轮定位与对照)复测。
+- Linux 根样式使用 `system-ui, sans-serif`，由系统匹配字体和补齐缺字，避免首次排版中日韩长表单时反复查询不存在的字体族。文本模型、检索和语音设置按编辑草稿标识输入区，重绘只更新操作回调。切换语言保留编辑焦点、光标和滚动位置，切换草稿时重新绑定输入区。
 - `DesktopWorkspaceHost` 在 Linux 关闭实时背景模糊，实际渲染后端决定软件模式。[WatercolorAtmosphereBackdrop](../../src/LearnFast.UI/UI/Illustrations/WatercolorAtmosphereBackdrop.Paper.cs) 按窗口比例缓存长边 512 像素的纸面。GPU 用最近邻采样，软件模式由同一底图生成至多 128 条横向色带。只对部分有动效的复合渐变和细枝预绘透明位图，按显示缩放重建，最高 2 倍。缓存随组件释放。整页过渡仅平移，课内步骤和卡片使用局部过渡。
 - 课程库、课程会话、Git 差异与生成前的资料准备在后台执行，界面只接收当前操作的结果。进度和导师回复合并刷新，可见区域之外的资料行按需挂载。
 - `BuildVisualCapabilities` 只解析已保存的视觉与生图授权，页面重建不探测本地语音和向量目录。课程及导师任务在此基础上补齐完整能力快照。

@@ -76,8 +76,14 @@ public static class LearnFastStyleSheet
         var gentle = ArcMotionPresets.Get(ArcSpring.Gentle).ToCssLinear(12);
         var morph = ArcMotionPresets.Get(ArcSpring.Morph).ToCssLinear(12);
 
+        // AwAUI 0.3.28 默认的 Segoe UI 在多数 Linux 系统上不存在。每个新字形都会重试这个
+        // 具体族名，长表单首次布局明显变慢。只声明通用族，让 fontconfig 处理缺字与用户偏好。
+        // 上游缓存缺失族名后，可用中日韩设置页的首次切换耗时复核并移除此覆盖。
+        var systemFonts = OperatingSystem.IsLinux() ? ".lf-root { font-family: system-ui, sans-serif; }" : string.Empty;
+
         // AwAUI.Controls 的 Slider 用轨道实际宽度换算指针位置。只有滑杆外框有宽度时，键盘可操作但拖动无效。
         return $$"""
+            {{systemFonts}}
             .aw-slider { display:flex; align-items:center; height:36px; width:100%; padding:0 10px; box-sizing:border-box; cursor:pointer; }
             .aw-slider [data-slot="slider-track"] { width:100%; height:6px; border-radius:3px; background-color:{{ThemePalette.WarmPaper.Border}}; }
             .aw-slider [data-slot="slider-range"] { border-radius:3px; background-color:{{ThemePalette.WarmPaper.Indigo}}; }

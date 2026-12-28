@@ -122,6 +122,192 @@ public sealed class DesktopInputTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void RepeatedWheelNotchesAtFrameBoundariesKeepMovingThePage(int framesBetweenNotches)
+    {
+        using var ui = new InteractionWindow(1024, 680);
+        var host = ui.Host;
+        var window = Assert.IsType<HeadlessWindow>(host.Window);
+        var clock = new ManualUIClock();
+        host.Root.Clock = clock;
+        ui.Mount(new MainPage { InitialTab = MainPage.TabSettings, AllowBackdropBlur = false });
+        clock.Advance(TimeSpan.FromSeconds(1));
+        host.RunFrame();
+        var field = Descendants(host.Root.RootElement).OfType<InputElement>().First();
+        var scroll = InteractionWindow.VerticalScrollContainer(field).ScrollController;
+        var top = field.GetBoundingClientRect().Top;
+        var notch = WheelDeltas.NotchesToPixels(1, WheelDeltas.DefaultLinesPerNotch);
+        const int steps = 8;
+        Assert.True(scroll.MaxOffset.Y > steps * notch);
+
+        foreach (var direction in new[] { 1, -1 })
+        {
+            void SendNotch() => window.SendPointer(RawPointerEvent.CreateWheel(new Point(512, 390), 0,
+                -direction * notch, WheelDeltaMode.Line, false, ScrollPhase.None, ScrollPhase.None,
+                PointerButtons.None, default, clock.Now));
+            SendNotch();
+            for (var i = 1; i < steps * framesBetweenNotches; i++)
+            {
+                var before = scroll.OffsetY;
+                clock.Advance(TimeSpan.FromSeconds(1d / 60));
+                // 新刻度在时钟推进之后、帧绘制之前到达。前一段动画经过的时间仍然有效。
+                if (i % framesBetweenNotches == 0) SendNotch();
+                host.RunFrame();
+                Assert.True((scroll.OffsetY - before) * direction > 0,
+                    $"Frame {i}, direction {direction}: {before} -> {scroll.OffsetY}");
+                // 1x 屏幕上的实际绘制和命中位置按物理像素取整。
+                Assert.Equal(top - Math.Round(scroll.OffsetY), field.GetBoundingClientRect().Top, 1);
+            }
+            Assert.True(scroll.IsScrolling);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            host.RunFrame();
+            Assert.Equal(direction > 0 ? steps * notch : 0, scroll.Offset.Y);
+            Assert.False(scroll.IsScrolling);
+        }
+    }
+
+    [Fact]
+    public void WheelRespectsTheControllerAndDiscardsInterruptedTargets()
+    {
+        using var ui = new InteractionWindow(1280, 800);
+        var host = ui.Host;
+        var window = Assert.IsType<HeadlessWindow>(host.Window);
+        var clock = new ManualUIClock();
+        host.Root.Clock = clock;
+        var page = new MainPage { InitialTab = MainPage.TabSettings, SoftwareMode = true };
+        ui.Mount(page);
+        Advance(500);
+        var field = Descendants(host.Root.RootElement).OfType<InputElement>().First();
+        var scroll = InteractionWindow.VerticalScrollContainer(field).ScrollController;
+        scroll.WheelAnimation = new ScrollAnimation(TimeSpan.FromMilliseconds(100), ScrollEasing.Linear);
+        Wheel(80);
+        Advance(25);
+        Assert.Equal(20, scroll.OffsetY, 3);
+        Wheel(20);
+        Wheel(40);
+        Advance(50);
+        Assert.Equal(80, scroll.OffsetY, 3);
+        scroll.JumpTo(0, 300);
+        Wheel(-40);
+        Advance(120);
+        Assert.Equal(260, scroll.OffsetY, 3);
+
+        // 精确手势直接接管，后续不得回到旧动画目标。
+        Wheel(80);
+        Advance(25);
+        window.SendPointer(RawPointerEvent.CreateWheel(new Point(512, 390), 0, 16, WheelDeltaMode.Pixel, true,
+            ScrollPhase.Began, ScrollPhase.None, PointerButtons.None, default, clock.Now, PointerType.Touch));
+        Advance(500);
+        Assert.Equal(264, scroll.OffsetY, 3);
+        Wheel(80, KeyModifiers.Shift);
+        Advance(120);
+        Assert.Equal(264, scroll.OffsetY, 3);
+
+        host.Pipeline.SmoothScrolling = false;
+        Wheel(80);
+        Assert.Equal(344, scroll.OffsetY, 3);
+        host.Pipeline.SmoothScrolling = true;
+        scroll.JumpTo(0, scroll.MaxOffset.Y - 20);
+        Wheel(80);
+        Advance(120);
+        Assert.Equal(scroll.MaxOffset.Y, scroll.Offset.Y);
+        Wheel(-80);
+        Assert.True(scroll.IsScrolling);
+        page.NavigateTo(MainPage.TabToday);
+        Assert.False(scroll.IsScrolling);
+
+        void Wheel(float delta, KeyModifiers modifiers = default) =>
+            window.SendPointer(RawPointerEvent.CreateWheel(new Point(512, 390), 0, -delta, WheelDeltaMode.Line,
+                false, ScrollPhase.None, ScrollPhase.None, PointerButtons.None, modifiers, clock.Now));
+
+        void Advance(int milliseconds)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(milliseconds));
+            host.RunFrame();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReducedMotionScrollsImmediatelyAndRestoresTheHostPreference(bool smoothing)
+    {
+        using var ui = new InteractionWindow(1280, 800);
+        var host = ui.Host;
+        var window = Assert.IsType<HeadlessWindow>(host.Window);
+        var clock = new ManualUIClock();
+        host.Root.Clock = clock;
+        host.Pipeline.SmoothScrolling = smoothing;
+        ui.Mount(new MainPage { InitialTab = MainPage.TabSettings, SystemPrefersReducedMotion = true });
+        var field = Descendants(host.Root.RootElement).OfType<InputElement>().First();
+        var scroll = InteractionWindow.VerticalScrollContainer(field).ScrollController;
+        Wheel();
+        Assert.Equal(60, scroll.OffsetY);
+        ui.Frame();
+
+        var full = AppStrings.Get("settings.motion.full");
+        ui.Reveal(full, "button");
+        ui.Click(full);
+        Assert.Equal(smoothing, host.Pipeline.SmoothScrolling);
+        Wheel();
+        Assert.Equal(smoothing, scroll.IsScrolling);
+        ui.Click(AppStrings.Get("settings.motion.off"));
+        Assert.False(scroll.IsScrolling);
+        var before = scroll.OffsetY;
+        Wheel();
+        Assert.Equal(before + 60, scroll.OffsetY);
+        ui.Mount(new Div());
+        Assert.Equal(smoothing, host.Pipeline.SmoothScrolling);
+
+        void Wheel() => window.SendPointer(RawPointerEvent.CreateWheel(new Point(512, 390), 0, -60,
+            WheelDeltaMode.Line, false, ScrollPhase.None, ScrollPhase.None, PointerButtons.None, default, clock.Now));
+    }
+
+    [Fact]
+    public void SwitchingBetweenLongPagesDoesNotCarryOverThePreviousScrollOffset()
+    {
+        using var ui = new InteractionWindow(900, 500);
+        var host = ui.Host;
+        var window = Assert.IsType<HeadlessWindow>(host.Window);
+        var clock = new ManualUIClock();
+        host.Root.Clock = clock;
+        var page = new MainPage { InitialTab = MainPage.TabSettings };
+        ui.Mount(page);
+        var field = Descendants(ui.Host.Root.RootElement).OfType<InputElement>().First();
+        var scroll = InteractionWindow.VerticalScrollContainer(field).ScrollController;
+        scroll.JumpTo(0, 300);
+        ui.Frame();
+        page.NavigateTo(MainPage.TabSettings);
+        ui.Frame();
+        Assert.Equal(300, scroll.OffsetY);
+        Touchpad(ScrollPhase.Began, ScrollPhase.None);
+        Touchpad(ScrollPhase.Ended, ScrollPhase.None);
+        Touchpad(ScrollPhase.None, ScrollPhase.Began);
+        Assert.True(scroll.OffsetY > 300);
+        page.NavigateTo(MainPage.TabNewCourse);
+        ui.Frame();
+        var nextField = Descendants(ui.Host.Root.RootElement).OfType<InputElement>().First();
+        var next = InteractionWindow.VerticalScrollContainer(nextField).ScrollController;
+        Assert.True(next.MaxOffset.Y > 0);
+        Assert.Equal(0, next.OffsetY);
+        // 触控板惯性包可能在切页后才送达，只有新手势能移动新页面。
+        Touchpad(ScrollPhase.None, ScrollPhase.Changed);
+        Assert.Equal(0, next.OffsetY);
+        Touchpad(ScrollPhase.Began, ScrollPhase.None);
+        Assert.True(next.OffsetY > 0);
+
+        void Touchpad(ScrollPhase phase, ScrollPhase momentum)
+        {
+            window.SendPointer(RawPointerEvent.CreateWheel(new Point(450, 250), 0,
+                phase == ScrollPhase.Ended ? 0 : -20, WheelDeltaMode.Pixel, true, phase, momentum,
+                PointerButtons.None, default, clock.Now, PointerType.Touch));
+            clock.Advance(TimeSpan.FromMilliseconds(17));
+            host.RunFrame();
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void OpeningLongSettingsKeepsTextOpaqueAtItsOriginalScale(bool reduced)
@@ -193,10 +379,7 @@ public sealed class DesktopInputTests
         // 等到切页动画结束，只有背景仍在合成。输入每 17 ms 到达一次，手势中间没有空帧。
         for (var i = 0; i < 25; i++) Frame(static () => { });
         var field = Descendants(host.Root.RootElement).OfType<InputElement>().First();
-        Element container = field;
-        while (container.Parent is { } parent && container.ScrollController.MaxOffset.Y == 0)
-            container = parent;
-        var scroll = container.ScrollController;
+        var scroll = InteractionWindow.VerticalScrollContainer(field).ScrollController;
         var initial = field.GetBoundingClientRect().Top;
         const int distance = 16;
         const int steps = 12;
@@ -272,8 +455,7 @@ public sealed class DesktopInputTests
 
         var label = AppStrings.Format("ingest.page_item", 2);
         Element Row() => host.Root.Accessibility.FindFirstByName(label)!.Element;
-        var list = Row();
-        while (list.Parent is { } parent && list.ScrollController.MaxOffset.Y == 0) list = parent;
+        var list = InteractionWindow.VerticalScrollContainer(Row());
         var top = Row().GetBoundingClientRect().Top;
         var listTop = list.GetBoundingClientRect().Top;
         Assert.True(list.ScrollController.MaxOffset.Y > 40);
@@ -282,6 +464,16 @@ public sealed class DesktopInputTests
         host.RunFrame();
         Assert.Equal(listTop, list.GetBoundingClientRect().Top, 1);
         Assert.Equal(top - 32, Row().GetBoundingClientRect().Top, 1);
+
+        // 指针落在子列表时，连续滚轮只能交给列表。外层工作区不能截走事件。
+        var point = Row().GetBoundingClientRect().Center;
+        Assert.InRange(point.Y, 1, options.Size.Height);
+        Assert.IsType<HeadlessWindow>(window).SendPointer(RawPointerEvent.CreateWheel(point, 0, -40,
+            WheelDeltaMode.Line, false, ScrollPhase.None, ScrollPhase.None, PointerButtons.None, default, clock.Now));
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        host.RunFrame();
+        Assert.Equal(72, list.ScrollController.Offset.Y);
+        Assert.Equal(listTop, list.GetBoundingClientRect().Top, 1);
     }
 
     [Fact]
@@ -306,9 +498,7 @@ public sealed class DesktopInputTests
         var tree = ui.Host.Root.Accessibility;
         Assert.True(ui.Has(first));
         Assert.False(ui.Has(last));
-        var element = tree.FindFirstByName(first)!.Element;
-        while (element.Parent is { } parent && element.ScrollController.MaxOffset.Y == 0) element = parent;
-        var scroll = element.ScrollController;
+        var scroll = InteractionWindow.VerticalScrollContainer(tree.FindFirstByName(first)!.Element).ScrollController;
         Assert.True(scroll.MaxOffset.Y > ui.Layout.Viewport.HeightDp);
         // 模拟拖动滚动条到列表尾部，等待变高行测量后再定位。
         scroll.JumpTo(scroll.MaxOffset);

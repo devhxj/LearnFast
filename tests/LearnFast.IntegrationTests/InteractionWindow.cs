@@ -42,6 +42,26 @@ internal ref struct InteractionWindow
 
     public bool Has(string name) => Host.Root.Accessibility.FindFirstByName(name) is not null;
 
+    /// <summary>从实际内容向上寻找有垂直滚动范围的最近一层，兼容不同窗口的导航布局和内嵌列表。</summary>
+    public static Element VerticalScrollContainer(Element content)
+    {
+        for (Element? node = content; node is not null; node = node.Parent)
+            if (node.ScrollController.MaxOffset.Y > 0) return node;
+        throw new InvalidOperationException("No vertically scrollable ancestor.");
+    }
+
+    /// <summary>把指定控件移至其滚动视口中央，后续点击仍走窗口的真实命中测试。</summary>
+    public ScrollController Reveal(string name, string role)
+    {
+        var target = Host.Root.Accessibility.FindByName(name).First(node => node.Role == role).Element;
+        var container = VerticalScrollContainer(target);
+        var scroll = container.ScrollController;
+        var delta = target.GetBoundingClientRect().Center.Y - container.GetBoundingClientRect().Center.Y;
+        scroll.JumpTo(scroll.OffsetX, scroll.OffsetY + delta);
+        Frame();
+        return scroll;
+    }
+
     public Rect Bounds(string name, string? role = null)
     {
         var target = Host.Root.Accessibility.FindByName(name).FirstOrDefault(node => role is null || node.Role == role);

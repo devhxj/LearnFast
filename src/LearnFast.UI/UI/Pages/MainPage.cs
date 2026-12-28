@@ -47,6 +47,7 @@ public sealed partial class MainPage : Component
 
     private readonly State<string> _activeTab = new(TabToday);
     private readonly ScrollFrameSync _scrollFrames = new();
+    private readonly WorkspaceScroll _workspaceScroll = new();
     private readonly State<string> _themeMode = new("warm_paper");
     private readonly State<int> _onboardingStep = new(1);
     private readonly State<string> _statusBanner = new(string.Empty);
@@ -111,6 +112,7 @@ public sealed partial class MainPage : Component
 
     private void LeavePage()
     {
+        _workspaceScroll.ChangePage();
         StopReading();
         LeaveInput();
         CancelMaterialRead();
@@ -393,6 +395,21 @@ public sealed partial class MainPage : Component
             root.RootElement.FirstChild?.Focus();
     }
 
+    // 将动效级别的闭包留在这里。直接在 Build 中捕获局部变量会让同一作用域内的页面回调
+    // 也绑定到新闭包，AwAUI 比较 init 属性时就会替换搜索框，打断正在进行的输入。
+    private void UseScrollMotion(ArcMotionLevel motionLevel)
+    {
+        UseEffect(() =>
+        {
+            // AwAUI 的平滑滚动独立于 CSS 动效。只在减少动效期间临时关闭，保留宿主原有的选择。
+            if (motionLevel == ArcMotionLevel.Full || Root?.Host?.Pipeline is not { SmoothScrolling: true } pipeline)
+                return null;
+            _workspaceScroll.Stop();
+            pipeline.SmoothScrolling = false;
+            return () => pipeline.SmoothScrolling = true;
+        }, [motionLevel]);
+    }
+
     protected override Node Build()
     {
         _ = _workflowVersion.Value;
@@ -401,8 +418,9 @@ public sealed partial class MainPage : Component
         using var cultureScope = !string.IsNullOrWhiteSpace(InitialLanguage) ? AppStrings.PushScopedCulture(_language.Value) : null;
         var palette = ThemePalette.Resolve(_themeMode.Value, disableBlur: SoftwareMode || !AllowBackdropBlur);
         var layout = AdaptiveLayoutProfile.Resolve(_viewport.Value);
-        if (_dataTask is { } dataTask) return BuildDataDialog(palette, layout, dataTask);
         var motionLevel = CurrentMotion;
+        UseScrollMotion(motionLevel);
+        if (_dataTask is { } dataTask) return BuildDataDialog(palette, layout, dataTask);
         var decoration = DecorationMotion;
         var rootClass = ArcMotionPolicy.RootClassFor(motionLevel, palette.IsDark);
         var tab = _activeTab.Value;
@@ -524,6 +542,26 @@ public sealed partial class MainPage : Component
         {
             Palette = palette, MotionLevel = decoration, SoftwareMode = SoftwareMode
         };
+        var workspaceStyle = layout.NavigationChrome switch
+        {
+            NavigationChromeKind.BottomBar => $"width: 100%; padding: {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Left)}px;",
+            NavigationChromeKind.NavigationRail => $"padding: {(int)(layout.ContentPaddingVerticalPx + safe.Top)}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {(int)(layout.ContentPaddingVerticalPx + safe.EffectiveBottom)}px {layout.ContentPaddingHorizontalPx}px;",
+            _ => "width: 100%; padding: 24px 32px;"
+        };
+        var workspace = new Div
+        {
+            ScrollController = _workspaceScroll.Controller,
+            Style = $"flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; {workspaceStyle}",
+            OnWheel = motionLevel == ArcMotionLevel.Full ? _workspaceScroll.OnWheel : null,
+            Children =
+            {
+                new Div
+                {
+                    Style = UiDesignTokens.WorkspaceContainerStyle(layout),
+                    Children = { stagedBody, BuildDictation(palette, layout), BuildStatusFooter(palette) }
+                }
+            }
+        };
 
         if (layout.NavigationChrome == NavigationChromeKind.BottomBar)
         {
@@ -543,22 +581,7 @@ public sealed partial class MainPage : Component
                         Children =
                         {
                             BuildPhoneTopHeader(palette, layout, tab, decoration),
-                            new Div
-                            {
-                                Style = $"flex: 1; min-height: 0; overflow-y: auto; width: 100%; box-sizing: border-box; padding: {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {layout.ContentPaddingVerticalPx}px {(int)(layout.ContentPaddingHorizontalPx + safe.Left)}px;",
-                                Children =
-                                {
-                                    new Div
-                                    {
-                                        Style = UiDesignTokens.WorkspaceContainerStyle(layout),
-                                        Children =
-                                        {
-                                            stagedBody,
-                                            BuildDictation(palette, layout), BuildStatusFooter(palette)
-                                        }
-                                    }
-                                }
-                            },
+                            workspace,
                             BuildPhoneBottomBar(palette, layout, tab)
                         }
                     }
@@ -584,22 +607,7 @@ public sealed partial class MainPage : Component
                         Children =
                         {
                             BuildTabletNavigationRail(palette, layout, tab, decoration),
-                            new Div
-                            {
-                                Style = $"flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; padding: {(int)(layout.ContentPaddingVerticalPx + safe.Top)}px {(int)(layout.ContentPaddingHorizontalPx + safe.Right)}px {(int)(layout.ContentPaddingVerticalPx + safe.EffectiveBottom)}px {layout.ContentPaddingHorizontalPx}px;",
-                                Children =
-                                {
-                                    new Div
-                                    {
-                                        Style = UiDesignTokens.WorkspaceContainerStyle(layout),
-                                        Children =
-                                        {
-                                            stagedBody,
-                                            BuildDictation(palette, layout), BuildStatusFooter(palette)
-                                        }
-                                    }
-                                }
-                            }
+                            workspace
                         }
                     }
                 }
@@ -621,22 +629,7 @@ public sealed partial class MainPage : Component
                     Children =
                     {
                         BuildTopBar(palette, layout, tab, decoration),
-                        new Div
-                        {
-                            Style = "flex: 1; min-height: 0; overflow-y: auto; width: 100%; box-sizing: border-box; padding: 24px 32px;",
-                            Children =
-                            {
-                                new Div
-                                {
-                                    Style = UiDesignTokens.WorkspaceContainerStyle(layout),
-                                    Children =
-                                    {
-                                        stagedBody,
-                                        BuildDictation(palette, layout), BuildStatusFooter(palette)
-                                    }
-                                }
-                            }
-                        }
+                        workspace
                     }
                 }
             }

@@ -33,6 +33,7 @@ public sealed partial class MainPage
     {
         if (Root is { } root) root.LayoutCompleted -= OnDesktopLayout;
         if (Root?.Host is { } host) host.FrameCompleted -= OnCompletedFrame;
+        _workspaceScroll.Stop();
         _scrollFrames.Dispose();
         if (_systemMotion is not null) _systemMotion.PrefersReducedMotionChanged -= OnSystemMotionChanged;
         _systemMotion = null;

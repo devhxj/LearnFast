@@ -17,9 +17,9 @@ public sealed partial class SpeechSettingsView : Component
     public bool Testing { get; set; }
     public bool Processing { get; set; }
     public string? Feedback { get; set; }
-    public Action? OnProbeDevice { get; init; }
-    public Action<bool>? OnApply { get; init; }
-    public Action? OnStop { get; init; }
+    public Action? OnProbeDevice { get; set; }
+    public Action<bool>? OnApply { get; set; }
+    public Action? OnStop { get; set; }
 
     protected override Node Build()
     {
